@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using MongoDB.Driver;
 using NerdHub.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using NerdHub.Models;
@@ -198,6 +199,7 @@ namespace NerdHub.Controllers
         [HttpPost("add-or-update-user-mapping")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(400)] // Bad Request
+        [ProducesResponseType(409)] // Account already linked
         [ProducesResponseType(500)] // Internal Server Error
         public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping, CancellationToken token)
         {
@@ -210,7 +212,7 @@ namespace NerdHub.Controllers
                 if (string.IsNullOrEmpty(userMapping.DiscordId) || !userMapping.DiscordId.All(char.IsAsciiDigit))
                     return BadRequest("A valid Discord ID is required.");
                 if (!await _userMappingService.LinkAsync(userMapping, token))
-                    return Conflict("This Steam account is already linked to another Discord account.");
+                    return Conflict("The Steam or Discord account is already linked to a different account.");
                 return Ok(new { message = "Steam account linked." });
             }
 
@@ -225,6 +227,10 @@ namespace NerdHub.Controllers
                 );
                 _logger.LogInformation("From Controller: Successfully added or updated user mapping for SteamId: {SteamId}", userMapping.SteamId);
                 return Ok(new { message = $"User mapping for SteamId {userMapping.SteamId} updated successfully." });
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                return Conflict("This Discord account is already linked to another Steam account.");
             }
             catch (Exception ex)
             {

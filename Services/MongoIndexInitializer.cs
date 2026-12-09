@@ -76,7 +76,12 @@ public class MongoIndexInitializer : IHostedService
                 ], cancellationToken: cancellationToken);
                 await mappings.Indexes.CreateOneAsync(new CreateIndexModel<UserMapping>(
                     Builders<UserMapping>.IndexKeys.Ascending(mapping => mapping.DiscordId),
-                    new CreateIndexOptions { Name = "discord_mapping" }), cancellationToken: cancellationToken);
+                    new CreateIndexOptions<UserMapping>
+                    {
+                        Name = "unique_linked_discord_account",
+                        Unique = true,
+                        PartialFilterExpression = UserMappingService.LinkedDiscordAccounts
+                    }), cancellationToken: cancellationToken);
                 await jobs.Indexes.CreateManyAsync([
                     new CreateIndexModel<UpdateJob>(Builders<UpdateJob>.IndexKeys.Ascending(job => job.ExpiresAt),
                         new CreateIndexOptions { Name = "expire_completed_jobs", ExpireAfter = TimeSpan.Zero }),

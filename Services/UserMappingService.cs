@@ -8,6 +8,9 @@ namespace NerdHub.Services
 {
     public class UserMappingService
     {
+        internal static readonly FilterDefinition<UserMapping> LinkedDiscordAccounts =
+            Builders<UserMapping>.Filter.Gt(account => account.DiscordId, "");
+
         private readonly IMongoCollection<UserMapping> _userMappings;
         private readonly ILogger<UserMappingService> _logger;
 
@@ -28,7 +31,8 @@ namespace NerdHub.Services
             if (participants.Length == 0) return Task.FromResult(new List<UserMapping>());
             var filter = Builders<UserMapping>.Filter;
             if (discordIds)
-                return _userMappings.Find(filter.In(account => account.DiscordId, participants)).ToListAsync(token);
+                return _userMappings.Find(LinkedDiscordAccounts & filter.In(account => account.DiscordId, participants))
+                    .ToListAsync(token);
 
             var names = new BsonRegularExpression("^(?:" + string.Join("|", participants.Select(Regex.Escape)) + ")$", "i");
             return _userMappings.Find(filter.In(account => account.SteamId, participants) |
