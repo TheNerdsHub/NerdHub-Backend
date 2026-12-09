@@ -133,6 +133,10 @@ The Docker end-to-end suite also exercises the real database, browser, and Disco
 > CI uses the official SDK image and is unaffected.
 ## Unified Deployment and Access
 
+The standalone `ghcr.io/thenerdshub/nerdhub-backend` package is deprecated. Use
+`ghcr.io/thenerdshub/nerdhub-app` for production through the
+[NerdHub-Docker setup](https://github.com/TheNerdsHub/NerdHub-Docker#fresh-production-install).
+
 The unified app image builds from this checkout and NerdHub-Frontend through the
 [NerdHub-Docker](https://github.com/TheNerdsHub/NerdHub-Docker) repository. It serves the SvelteKit build
 alongside the API. The original game endpoints remain available for the Discord bot.
