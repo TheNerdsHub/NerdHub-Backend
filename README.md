@@ -1,6 +1,6 @@
 # NerdHub-Backend
 
-This repository contains the .NET 8 backend for the NerdHub application. It serves as a RESTful API for managing game data, user information, and application versioning.
+This repository contains the .NET 10 backend for the NerdHub application. It serves as a RESTful API for managing game data, user information, and application versioning.
 
 ## Features
 
@@ -13,14 +13,79 @@ This repository contains the .NET 8 backend for the NerdHub application. It serv
 
 - `Controllers/GamesController.cs`: Manages all game-related API endpoints.
 - `Services/SteamService.cs`: Handles all interactions with the Steam Web API.
-- `Models/GameDetails.cs`: Defines the data model for game details.
+- `Models/GameDetails.cs`: The persisted game document and the shape served to clients.
+- `Models/Steam/`: Steam's wire format, mapped into the domain model on ingest. Keep the
+  two separate — merging them is what previously let Steam's naming and type quirks leak
+  into the API contract.
 - `Program.cs`: The main entry point and configuration for the application.
+
+## Game identity
+
+A game is its own entity, identified by an ObjectId `_id`. Storefront identifiers are
+**attributes** of that entity, not its identity:
+
+| Field | Meaning |
+|---|---|
+| `_id` | The game's identity. Independent of any storefront. |
+| `appid` | Steam's app id. Null for games that are not on Steam. |
+
+This shape exists so non-Steam titles can be added without a second collection, and so a
+game owned by different people on different stores stays a single document — the Discord
+`/sharedgame` command and playtime aggregation both depend on that.
+
+> **`appid` uniqueness is enforced by a sparse unique index** (`ux_appid`), created at
+> startup by `Services/MongoIndexInitializer.cs`. It was previously a free side effect of
+> `appid` being `_id`. The guarantee is equally strong, but it now lives in an index —
+> **do not drop `ux_appid`**.
+>
+> Two details are load-bearing, both verified against a real server with `explain()`:
+>
+> - The index is **sparse, not partial**. A partial index is only consulted when the query
+>   predicate contains its filter expression, and every lookup here is a bare equality
+>   (`{appid: 220}`). A `$type`-partial index produced a `COLLSCAN`; the sparse index
+>   produces an `EXPRESS_IXSCAN`.
+> - `GameDetails.Appid` is `[BsonIgnoreIfNull]`, so a non-Steam game **omits** the element
+>   rather than storing `appid: null`. A sparse index skips missing fields but still
+>   indexes explicit nulls, so storing null would let only one Steam-less game exist —
+>   the second would fail with a duplicate-key error.
+
+### Migrating a pre-ObjectId database
+
+Documents keyed by an int `_id` are deliberately **not** readable by the current model —
+they throw on first read rather than half-working. Migrate with the stack stopped:
+
+```js
+// 1. Back up first:  mongodump --db NH-Games --collection games
+db.games.aggregate([
+  { $set:   { appid: "$_id" } },
+  { $unset: "_id" },
+  { $out:   "games_v2" }
+])
+
+// 2. Verify counts match, and that no app id is duplicated:
+db.games_v2.aggregate([
+  { $group: { _id: "$appid", n: { $sum: 1 } } },
+  { $match: { n: { $gt: 1 } } }
+])   // must return nothing
+
+// 3. Swap, keeping the original until a full update cycle has run cleanly:
+db.games.renameCollection("games_old")
+db.games_v2.renameCollection("games")
+```
+
+## Wire contracts
+
+`Tests/Fixtures/*.snapshot.txt` pin two contracts that cannot be broken silently: the JSON
+served to the frontend and Discord bot, and the BSON element names already stored in Mongo.
+If a change to `Models/` makes those tests fail, the diff is telling you which clients or
+which stored documents you are about to break. Update the snapshots deliberately, never
+by pasting in whatever the code now emits.
 
 ## Getting Started
 
 ### Prerequisites
 
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 - A running MongoDB instance
 - A Steam Web API Key
 
@@ -43,4 +108,58 @@ To run the backend service locally, execute the following command from the root 
 dotnet run
 ```
 
-The API will be available at `https://localhost:5172`.
+The API will be available at `http://localhost:5172`. In Development the OpenAPI document
+is served at `/openapi/v1.json` and an interactive reference at `/scalar`.
+
+### Running the tests
+
+```sh
+dotnet test
+```
+
+The endpoint tests run the ASP.NET Core request pipeline in-process with MongoDB and
+Steam test doubles. The OpenAPI coverage check requires a case for every registered API
+operation. The request matrix covers anonymous callers, members, administrators, and
+Discord bots. AutoFixture generates values for xUnit theories alongside explicit cases
+for malformed JSON, invalid types, edge values, and business rules. No Docker or external
+credentials are required.
+
+Run just the endpoint tests with `dotnet test --filter FullyQualifiedName~Endpoints`.
+The Docker end-to-end suite also exercises the real database, browser, and Discord handlers.
+
+> **Arch/CachyOS note:** the distro `dotnet-sdk` package ships without `PrunePackageData`,
+> which fails the build with `NETSDK1226`. Work around it locally with a (gitignored)
+> `Directory.Build.props` setting `<AllowMissingPrunePackageData>true</AllowMissingPrunePackageData>`.
+> CI uses the official SDK image and is unaffected.
+## Unified deployment and access
+
+The unified app image builds from this checkout and NerdHub-Frontend through the
+[NerdHub-Docker](https://github.com/TheNerdsHub/NerdHub-Docker) repository. It serves the SvelteKit build
+alongside the API. The original game endpoints remain available for the Discord bot.
+The web library uses `/api/catalog`, and the quote archive uses `/api/Quotes/page`.
+
+Set `Auth__Authority`, `Auth__ClientId`, and `Auth__ClientSecret` to enable OIDC.
+Set `Auth__AdminSubject` to the authenticated administrator's `sub` claim.
+The Discord process uses `Auth__DiscordApiToken` as its bearer credential.
+For HTTPS termination, set `Auth__TrustedProxy` to the immediate trusted proxy IP.
+Mount `Auth__DataProtectionPath` to preserve login sessions across container rebuilds.
+
+Background library, price, and metadata requests create jobs in `NH-Games.updateJobs`.
+A worker can reclaim unfinished work when its lease expires. Jobs retry from the
+beginning after an interruption, and completed results expire after six hours.
+
+## Steam and update APIs
+
+Both Steam Store requests use `Steam__StoreCountry` and `Steam__StoreCurrency`
+(`us` and `USD` by default). The app stores Steam's original amounts, regional scope and
+observation time. A failed lookup keeps the last known amount with stale status.
+Legacy prices without an observation stay unverified until a successful price refresh.
+
+`POST /api/update-jobs` accepts `kind` (`libraries`, `prices`, or `metadata`).
+It returns `202 Accepted` and a status URL. Poll that URL for progress, terminal
+status and the result. Identical active requests share one job. Existing game
+and update routes remain available for older clients.
+
+The Discord bot's bounded game queries live under `/api/game-lookup`.
+`/api/Version` reports the deployed app build from local metadata.
+`/api/Version/health` checks process liveness, and `/api/Version/ready` checks MongoDB.

@@ -1,26 +1,31 @@
 # Base image for runtime
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS base
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
 WORKDIR /app
-EXPOSE 80
+EXPOSE 8080
 
 # Copy buildtime arguments to environment variables
 ARG VERSION
 ENV VERSION=$VERSION
 
 # Build stage
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 # Copy csproj and restore NuGet packages
 COPY ["NerdHub-Backend.csproj", "./"]
 RUN dotnet restore "NerdHub-Backend.csproj"
 
-# Copy all source files and publish
+# Copy all source files and publish. The test project is excluded from this
+# assembly by the csproj, and from the build context by .dockerignore.
 COPY . .
-RUN dotnet publish "NerdHub-Backend.csproj" -c Release -o /app/publish
+RUN dotnet publish "NerdHub-Backend.csproj" -c Release -o /app/publish --no-restore
 
 # Final stage
 FROM base AS final
 WORKDIR /app
 COPY --from=build /app/publish .
+
+# The aspnet image ships a non-root "app" user; use it rather than running as root.
+USER $APP_UID
+
 ENTRYPOINT ["dotnet", "NerdHub-Backend.dll"]

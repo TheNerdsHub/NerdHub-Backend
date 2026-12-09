@@ -1,4 +1,6 @@
 using MongoDB.Driver;
+using MongoDB.Bson;
+using System.Text.RegularExpressions;
 using NerdHub.Models;
 using Microsoft.Extensions.Logging;
 
@@ -6,30 +8,54 @@ namespace NerdHub.Services
 {
     public class UserMappingService
     {
+        internal static readonly FilterDefinition<UserMapping> LinkedDiscordAccounts =
+            Builders<UserMapping>.Filter.Gt(account => account.DiscordId, "");
+
         private readonly IMongoCollection<UserMapping> _userMappings;
-        private readonly IConfiguration _configuration;
         private readonly ILogger<UserMappingService> _logger;
 
-        public UserMappingService(IMongoClient client, IConfiguration configuration, ILogger<UserMappingService> logger)
+        public UserMappingService(IMongoClient client, ILogger<UserMappingService> logger)
         {
-            _configuration = configuration;
             _logger = logger;
 
             var database = client.GetDatabase("NH-Games");
             _userMappings = database.GetCollection<UserMapping>("UserMappings");
         }
 
-        public async Task<UserMapping?> GetUserMappingAsync(string steamId)
+        public Task<List<UserMapping>> GetUserMappingsAsync(IEnumerable<string> steamIds, CancellationToken token) =>
+            _userMappings.Find(Builders<UserMapping>.Filter.In(account => account.SteamId,
+                steamIds.Distinct(StringComparer.Ordinal))).ToListAsync(token);
+
+        public Task<List<UserMapping>> ResolveParticipantsAsync(string[] participants, bool discordIds, CancellationToken token)
         {
+            if (participants.Length == 0) return Task.FromResult(new List<UserMapping>());
+            var filter = Builders<UserMapping>.Filter;
+            if (discordIds)
+                return _userMappings.Find(LinkedDiscordAccounts & filter.In(account => account.DiscordId, participants))
+                    .ToListAsync(token);
+
+            var names = new BsonRegularExpression("^(?:" + string.Join("|", participants.Select(Regex.Escape)) + ")$", "i");
+            return _userMappings.Find(filter.In(account => account.SteamId, participants) |
+                filter.Regex(account => account.Username, names) | filter.Regex(account => account.Nickname, names))
+                .ToListAsync(token);
+        }
+
+        public async Task<bool> LinkAsync(UserMapping account, CancellationToken token)
+        {
+            var filter = Builders<UserMapping>.Filter;
+            var claim = filter.Eq(mapping => mapping.SteamId, account.SteamId) &
+                filter.Or(filter.Eq(mapping => mapping.DiscordId, account.DiscordId), filter.Eq(mapping => mapping.DiscordId, null),
+                    filter.Eq(mapping => mapping.DiscordId, ""));
+            var update = Builders<UserMapping>.Update.Set(mapping => mapping.DiscordId, account.DiscordId)
+                .Set(mapping => mapping.Username, account.Username).Set(mapping => mapping.Nickname, account.Nickname);
             try
             {
-                _logger.LogInformation("Fetching user mapping for SteamId: {SteamId}", steamId);
-                return await _userMappings.Find(mapping => mapping.SteamId == steamId).FirstOrDefaultAsync();
+                await _userMappings.UpdateOneAsync(claim, update, new UpdateOptions { IsUpsert = true }, token);
+                return true;
             }
-            catch (Exception ex)
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
-                _logger.LogError(ex, "An error occurred while fetching user mapping for SteamId: {SteamId}", steamId);
-                throw; // Re-throw the exception to be handled by the caller
+                return false;
             }
         }
 

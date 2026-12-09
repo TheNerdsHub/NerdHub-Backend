@@ -1,7 +1,7 @@
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
 
-namespace NerdHub_Backend.Models
+namespace NerdHub.Models
 {
     public class Quote
     {
@@ -30,6 +30,9 @@ namespace NerdHub_Backend.Models
         [BsonElement("messageId")]
         public string MessageId { get; set; } = string.Empty;
         
+        [BsonIgnoreIfNull]
+        public DateTime? IngestedAt { get; set; }
+
         [BsonElement("timestamp")]
         public DateTime Timestamp { get; set; } = DateTime.UtcNow;
     }

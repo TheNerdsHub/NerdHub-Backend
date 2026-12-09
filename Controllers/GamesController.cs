@@ -1,8 +1,9 @@
-using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using MongoDB.Driver;
+using NerdHub.Authentication;
+using Microsoft.AspNetCore.Mvc;
 using NerdHub.Models;
 using NerdHub.Services;
-using NerdHub.Services.Interfaces;
 
 namespace NerdHub.Controllers
 {
@@ -13,27 +14,18 @@ namespace NerdHub.Controllers
         private readonly SteamService _steamService;
         private readonly UserMappingService _userMappingService;
         private readonly ILogger<GamesController> _logger;
-        private readonly IMongoCollection<GameDetails> _games;
-        private readonly IProgressTracker _progressTracker;
+        private readonly UpdateJobs _jobs;
 
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> _updateResults = new();
-
-        public GamesController(
-            SteamService steamService,
-            UserMappingService userMappingService,
-            IMongoClient client,
-            ILogger<GamesController> logger,
-            IProgressTracker progressTracker)
+        public GamesController(SteamService steamService, UserMappingService userMappingService,
+            ILogger<GamesController> logger, UpdateJobs jobs)
         {
             _steamService = steamService;
             _userMappingService = userMappingService;
             _logger = logger;
-            _progressTracker = progressTracker;
-
-            var database = client.GetDatabase("NH-Games");
-            _games = database.GetCollection<GameDetails>("games");
+            _jobs = jobs;
         }
-        
+
+        [Authorize(Policy = Access.Admin)]
         [HttpPost("update-owned-games")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(400)] // Bad Request
@@ -46,11 +38,15 @@ namespace NerdHub.Controllers
                 return BadRequest("Steam IDs cannot be null or empty.");
             }
 
+            try { _ = SteamService.ParseSteamIds(steamIds); }
+            catch (ArgumentException ex) { return BadRequest(ex.Message); }
+            if (appIdsToUpdate?.Any(id => id <= 0) == true) return BadRequest("App IDs must be positive.");
+
             try
             {
                 // Call the service method and capture the result
                 var operationId = Guid.NewGuid().ToString();
-                var result = await _steamService.UpdateOwnedGamesAsync(steamIds, overrideExisting, appIdsToUpdate, operationId);
+                var result = await _steamService.UpdateOwnedGamesAsync(steamIds, overrideExisting, appIdsToUpdate is { Count: > 0 } ? appIdsToUpdate : null, operationId);
 
                 // Return a detailed response
                 return Ok(new
@@ -71,73 +67,45 @@ namespace NerdHub.Controllers
             }
         }
 
+        [Authorize(Policy = Access.Admin)]
         [HttpPost("start-update")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(400)] // Bad Request
         [ProducesResponseType(500)] // Internal Server Error
-        public IActionResult StartUpdate([FromBody] string steamIds, [FromQuery] bool overrideExisting = false, [FromQuery] List<int>? appIdsToUpdate = null)
+        public async Task<IActionResult> StartUpdate([FromBody] string steamIds,
+            [FromQuery] bool overrideExisting = false, [FromQuery] List<int>? appIdsToUpdate = null,
+            CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrWhiteSpace(steamIds))
+            if (string.IsNullOrWhiteSpace(steamIds)) return BadRequest("Steam IDs cannot be null or empty.");
+
+            string[] accounts;
+            try { accounts = SteamService.ParseSteamIds(steamIds); }
+            catch (ArgumentException ex) { return BadRequest(ex.Message); }
+            if (appIdsToUpdate?.Any(id => id <= 0) == true) return BadRequest("App IDs must be positive.");
+
+            return await Enqueue(new UpdateJob
             {
-                _logger.LogWarning("Invalid input: steamIds is null or empty.");
-                return BadRequest("Steam IDs cannot be null or empty.");
-            }
-
-            try
-            {
-                // Generate a unique operation ID
-                var operationId = Guid.NewGuid().ToString();
-
-                // Initialize progress tracking
-                _progressTracker.SetProgress(operationId, 0, "Initializing", "Starting the update process...");
-
-                // Start the update process asynchronously (fire-and-forget)
-                Task.Run(async () =>
-                {
-                    try
-                    {
-                        var result = await _steamService.UpdateOwnedGamesAsync(steamIds, overrideExisting, appIdsToUpdate, operationId);
-
-                        // Store the result for later retrieval
-                        _updateResults[operationId] = new
-                        {
-                            Message = "Owned games update completed.",
-                            result.UpdatedGamesCount,
-                            result.SkippedGamesCount,
-                            result.FailedGamesCount,
-                            result.FailedToFetchGameDetails,
-                            result.SkippedNotInUpdateList,
-                            result.SkippedDueToBlacklist
-                        };
-
-                        _progressTracker.SetProgress(operationId, 100, "Completed", "Update process completed.");
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(ex, "An error occurred during the update process for operationId: {OperationId}", operationId);
-                        _progressTracker.SetProgress(operationId, 100, "Failed", "An error occurred during the update process.");
-                        _updateResults[operationId] = new { Error = "An error occurred during the update process." };
-                    }
-                });
-
-                // Immediately return the operation ID to the client
-                return Ok(new { operationId });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "An error occurred while starting the update process for Steam IDs: {SteamIds}", steamIds);
-                return StatusCode(500, "An error occurred while starting the update process.");
-            }
+                Kind = UpdateJobKind.Libraries,
+                SteamIds = string.Join(",", accounts.Order(StringComparer.Ordinal)),
+                OverrideExisting = overrideExisting,
+                AppIds = appIdsToUpdate is { Count: > 0 } ? appIdsToUpdate.Distinct().Order().ToList() : null
+            }, cancellationToken);
         }
 
+        /// <summary>
+        /// Returns the game list. The response is a slim projection: descriptions,
+        /// requirements, screenshots and movies are only served by the detail endpoint.
+        /// The total match count is returned in the X-Total-Count header.
+        /// </summary>
         [HttpGet]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> GetAllGames()
+        public async Task<IActionResult> GetAllGames([FromQuery] GameListQuery query, CancellationToken cancellationToken)
         {
             try
             {
-                var games = await _steamService.GetAllGamesAsync();
+                var (games, totalCount) = await _steamService.GetAllGamesAsync(query, cancellationToken);
+                Response.Headers["X-Total-Count"] = totalCount.ToString();
                 return Ok(games);
             }
             catch (Exception ex)
@@ -151,11 +119,11 @@ namespace NerdHub.Controllers
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(404)] // Not Found
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> GetGameById(int appid)
+        public async Task<IActionResult> GetGameById(int appid, CancellationToken token)
         {
             try
             {
-                var game = await _steamService.GetGameByIdAsync(appid);
+                var game = await _steamService.GetGameByIdAsync(appid, token);
                 if (game == null)
                 {
                     return NotFound($"Game with AppID {appid} not found.");
@@ -170,15 +138,16 @@ namespace NerdHub.Controllers
             }
         }
 
+        [Authorize(Policy = Access.Admin)]
         [HttpPost("update-game-info/{appid}")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(404)] // Not Found
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> UpdateGameInfo(int appid)
+        public async Task<IActionResult> UpdateGameInfo(int appid, CancellationToken token)
         {
             try
             {
-                var updatedGame = await _steamService.UpdateGameInfoAsync(appid);
+                var updatedGame = await _steamService.UpdateGameInfoAsync(appid, token);
                 if (updatedGame == null)
                 {
                     return NotFound(new { message = $"Game with AppID {appid} not found or could not be updated." });
@@ -186,6 +155,8 @@ namespace NerdHub.Controllers
 
                 return Ok(new { message = $"Game with AppID {appid} updated successfully." });
             }
+            catch (BlacklistedAppIdException) { return Conflict("This game is excluded from Steam updates."); }
+            catch (HttpRequestException) { return StatusCode(502, "Steam could not provide the game details."); }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "An error occurred while updating the game with AppID {appid}.", appid);
@@ -195,15 +166,20 @@ namespace NerdHub.Controllers
 
         [HttpPost("get-usernames")]
         [ProducesResponseType(200)] // OK
+        [ProducesResponseType(400)] // Bad Request
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> GetUsernames([FromBody] List<string> steamIds)
+        public async Task<IActionResult> GetUsernames([FromBody] List<string> steamIds, CancellationToken token)
         {
             try
             {
+                if (steamIds.Count > 500) return BadRequest("Too many Steam IDs.");
+                if (steamIds.Any(id => id is null)) return BadRequest("Steam IDs cannot be null.");
+                var mappings = (await _userMappingService.GetUserMappingsAsync(steamIds, token))
+                    .ToDictionary(mapping => mapping.SteamId);
                 var usernames = new Dictionary<string, object>();
-                foreach (var steamId in steamIds)
+                foreach (var steamId in steamIds.Distinct())
                 {
-                    var mapping = await _userMappingService.GetUserMappingAsync(steamId);
+                    mappings.TryGetValue(steamId, out var mapping);
                     usernames[steamId] = new
                     {
                         username = mapping?.Username ?? "Unknown User",
@@ -219,16 +195,25 @@ namespace NerdHub.Controllers
             }
         }
 
+        [Authorize(Policy = Access.AdminOrBot)]
         [HttpPost("add-or-update-user-mapping")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(400)] // Bad Request
+        [ProducesResponseType(409)] // Account already linked
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping)
+        public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping, CancellationToken token)
         {
-            if (userMapping == null || string.IsNullOrEmpty(userMapping.SteamId) || string.IsNullOrEmpty(userMapping.Username))
+            if (userMapping.SteamId.Length != 17 || !userMapping.SteamId.All(char.IsAsciiDigit) ||
+                string.IsNullOrWhiteSpace(userMapping.Username) || userMapping.Username.Length > 80)
+                return BadRequest("A valid Steam ID and username are required.");
+
+            if (Access.IsBot(User))
             {
-                _logger.LogWarning("Invalid user mapping data received. SteamId and Username are required.");
-                return BadRequest("Invalid user mapping data. SteamId and Username are required.");
+                if (string.IsNullOrEmpty(userMapping.DiscordId) || !userMapping.DiscordId.All(char.IsAsciiDigit))
+                    return BadRequest("A valid Discord ID is required.");
+                if (!await _userMappingService.LinkAsync(userMapping, token))
+                    return Conflict("The Steam or Discord account is already linked to a different account.");
+                return Ok(new { message = "Steam account linked." });
             }
 
             try
@@ -243,6 +228,10 @@ namespace NerdHub.Controllers
                 _logger.LogInformation("From Controller: Successfully added or updated user mapping for SteamId: {SteamId}", userMapping.SteamId);
                 return Ok(new { message = $"User mapping for SteamId {userMapping.SteamId} updated successfully." });
             }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                return Conflict("This Discord account is already linked to another Steam account.");
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "An error occurred while adding or updating the user mapping for SteamId: {SteamId}", userMapping.SteamId);
@@ -250,6 +239,7 @@ namespace NerdHub.Controllers
             }
         }
 
+        [Authorize(Policy = Access.AdminOrBot)]
         [HttpGet("get-all-usernames")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(500)] // Internal Server Error
@@ -275,95 +265,55 @@ namespace NerdHub.Controllers
             }
         }
 
+        [Authorize(Policy = Access.Admin)]
         [HttpGet("update-progress/{operationId}")]
-        [ProducesResponseType(200)] // OK
-        [ProducesResponseType(404)] // Not Found
-        public IActionResult GetUpdateProgress(string operationId)
+        public async Task<IActionResult> GetUpdateProgress(string operationId, CancellationToken cancellationToken)
         {
-            if (!_progressTracker.TryGetProgress(operationId, out var progressInfo) || progressInfo == null)
-            {
-                _logger.LogWarning("Progress not found for operationId: {OperationId}", operationId);
-                return NotFound(new { message = "Operation not found." });
-            }
-
-            _logger.LogInformation("Returning progress for operationId: {OperationId} - {ProgressInfo}", operationId, progressInfo);
-            if (progressInfo.Phase == "Rate Limited")
-            {
-                return Ok(new {
-                    progress = progressInfo.Progress,
-                    phase = progressInfo.Phase,
-                    message = progressInfo.Message,
-                    retryAfterSeconds = progressInfo.RetryAfterSeconds
-                });
-            }
-
-            return Ok(progressInfo);
+            var job = await _jobs.GetAsync(operationId, cancellationToken);
+            return job is null ? NotFound("Operation not found.") : Ok(job.Progress);
         }
 
+        [Authorize(Policy = Access.Admin)]
         [HttpGet("update-result/{operationId}")]
-        [ProducesResponseType(200)]
-        [ProducesResponseType(404)]
-        public IActionResult GetUpdateResult(string operationId)
+        public async Task<IActionResult> GetUpdateResult(string operationId, CancellationToken cancellationToken)
         {
-            if (_updateResults.TryGetValue(operationId, out var result))
-            {
-                return Ok(result);
-            }
-            return NotFound(new { message = "Result not found for this operation." });
+            var job = await _jobs.GetAsync(operationId, cancellationToken);
+            return job?.ResultJson is { } json ? Content(json, "application/json") : NotFound("Result not found.");
         }
 
+        [Authorize(Policy = Access.Admin)]
         [HttpPost("start-price-update")]
-        [ProducesResponseType(200)] // OK
-        [ProducesResponseType(500)] // Internal Server Error
-        public IActionResult StartPriceUpdate([FromQuery] int batchSize = 400)
+        public async Task<IActionResult> StartPriceUpdate([FromQuery] int batchSize = 400,
+            CancellationToken cancellationToken = default)
         {
-            // Validate batch size range
-            if (batchSize < 1 || batchSize > 500)
-            {
-                return BadRequest("Batch size must be between 1 and 500.");
-            }
+            if (batchSize is < 1 or > 500) return BadRequest("Batch size must be between 1 and 500.");
 
-            try
-            {
-                var operationId = Guid.NewGuid().ToString();
-                _progressTracker.SetProgress(operationId, 0, "Initializing", "Starting price update process...");
+            return await Enqueue(new UpdateJob { Kind = UpdateJobKind.Prices, BatchSize = batchSize },
+                cancellationToken);
+        }
 
-                Task.Run(async () =>
-                {
-                    try
-                    {
-                        var result = await _steamService.UpdateAllGamePricesAsync(operationId, batchSize);
-                        _progressTracker.SetProgress(operationId, 100, "Completed", "Price update process completed.");
-                        _updateResults[operationId] = result;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(ex, "An error occurred during the price update process for operationId: {OperationId}", operationId);
-                        _progressTracker.SetProgress(operationId, 100, "Failed", "An error occurred during the price update process.");
-                        _updateResults[operationId] = new { Error = "An error occurred during the price update process." };
-                    }
-                });
+        [Authorize(Policy = Access.Admin)]
+        [HttpPost("start-game-info-update")]
+        public Task<IActionResult> StartGameInfoUpdate(CancellationToken cancellationToken) =>
+            Enqueue(new UpdateJob { Kind = UpdateJobKind.Metadata }, cancellationToken);
 
-                return Ok(new { operationId });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "An error occurred while starting the price update process.");
-                return StatusCode(500, "An error occurred while starting the price update process.");
-            }
+        private async Task<IActionResult> Enqueue(UpdateJob job, CancellationToken cancellationToken)
+        {
+            var operationId = await _jobs.EnqueueAsync(job, cancellationToken);
+            return Ok(new { operationId });
         }
 
         [HttpGet("{appId}/playtime")]
         [ProducesResponseType(200)]
         [ProducesResponseType(404)]
         [ProducesResponseType(500)]
-        public async Task<IActionResult> GetGamePlaytime(int appId)
+        public async Task<IActionResult> GetGamePlaytime(int appId, CancellationToken token)
         {
             try
             {
                 _logger.LogInformation("Received request to get playtime data for game with AppID {AppId}.", appId);
 
-                var game = await _steamService.GetGameByIdAsync(appId);
+                var game = await _steamService.GetPlaytimeAsync(appId, token);
                 if (game == null)
                 {
                     _logger.LogWarning("Game with AppID {AppId} not found.", appId);
@@ -372,8 +322,8 @@ namespace NerdHub.Controllers
 
                 var playtimeResponse = new
                 {
-                    appId = game.appid,
-                    name = game.name,
+                    appId = game.Appid,
+                    name = game.Name,
                     total_playtime_minutes = game.TotalPlaytimeMinutes,
                     total_playtime_formatted = game.TotalPlaytimeFormatted,
                     last_played_date = game.LastPlayedDate,

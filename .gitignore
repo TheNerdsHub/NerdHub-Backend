@@ -360,3 +360,5 @@ FodyWeavers.xsd
 # local env files
 .env
 .env.test
+# Local toolchain workaround (Arch SDK missing PrunePackageData)
+Directory.Build.props

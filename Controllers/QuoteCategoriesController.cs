@@ -1,8 +1,10 @@
+using Microsoft.AspNetCore.Authorization;
+using NerdHub.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Driver;
-using NerdHub_Backend.Models;
+using NerdHub.Models;
 
-namespace NerdHub_Backend.Controllers
+namespace NerdHub.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
@@ -18,6 +20,7 @@ namespace NerdHub_Backend.Controllers
             _quoteCategories = database.GetCollection<QuoteCategory>("quote-categories");
         }
 
+        [Authorize(Policy = Access.AdminOrBot)]
         [HttpGet]
         [ProducesResponseType(200)]
         [ProducesResponseType(500)]
@@ -37,6 +40,7 @@ namespace NerdHub_Backend.Controllers
             }
         }
 
+        [Authorize(Policy = Access.AdminOrBot)]
         [HttpPost]
         [ProducesResponseType(201)]
         [ProducesResponseType(400)]
@@ -45,30 +49,31 @@ namespace NerdHub_Backend.Controllers
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(category.CategoryId))
+                if (string.IsNullOrWhiteSpace(category.GuildId) || string.IsNullOrWhiteSpace(category.CategoryId) ||
+                    category.ChannelType is not (null or "single" or "category"))
                 {
-                    return BadRequest("Category ID cannot be empty");
+                    return BadRequest("A guild, channel ID, and valid monitoring type are required.");
                 }
 
-                // Check if category already exists for this guild
-                var existing = await _quoteCategories.Find(c => 
-                    c.GuildId == category.GuildId && c.CategoryId == category.CategoryId)
-                    .FirstOrDefaultAsync();
-                
-                if (existing != null)
-                {
-                    // Update existing category
-                    existing.CategoryName = category.CategoryName;
-                    existing.UpdatedAt = DateTime.UtcNow;
-                    
-                    await _quoteCategories.ReplaceOneAsync(c => c.Id == existing.Id, existing);
-                    return Ok(existing);
-                }
+                var now = DateTime.UtcNow;
+                var existing = await _quoteCategories.FindOneAndUpdateAsync(
+                    current => current.GuildId == category.GuildId,
+                    Builders<QuoteCategory>.Update
+                        .Set(current => current.CategoryId, category.CategoryId)
+                        .Set(current => current.CategoryName, category.CategoryName)
+                        .Set(current => current.ChannelType, category.ChannelType)
+                        .Set(current => current.UpdatedAt, now),
+                    new FindOneAndUpdateOptions<QuoteCategory>
+                    {
+                        Sort = Builders<QuoteCategory>.Sort.Descending(current => current.UpdatedAt),
+                        ReturnDocument = ReturnDocument.After
+                    });
+                if (existing is not null) return Ok(existing);
 
-                category.CreatedAt = DateTime.UtcNow;
-                category.UpdatedAt = DateTime.UtcNow;
+                category.CreatedAt = now;
+                category.UpdatedAt = now;
                 await _quoteCategories.InsertOneAsync(category);
-                
+
                 return CreatedAtAction(nameof(GetQuoteCategories), new { id = category.Id }, category);
             }
             catch (Exception ex)
@@ -78,6 +83,7 @@ namespace NerdHub_Backend.Controllers
             }
         }
 
+        [Authorize(Policy = Access.AdminOrBot)]
         [HttpGet("guild/{guildId}")]
         [ProducesResponseType(200)]
         [ProducesResponseType(404)]
@@ -87,7 +93,7 @@ namespace NerdHub_Backend.Controllers
             try
             {
                 var category = await _quoteCategories.Find(c => c.GuildId == guildId)
-                    .FirstOrDefaultAsync();
+                    .SortByDescending(c => c.UpdatedAt).FirstOrDefaultAsync();
                 
                 if (category == null)
                 {
@@ -103,6 +109,7 @@ namespace NerdHub_Backend.Controllers
             }
         }
 
+        [Authorize(Policy = Access.AdminOrBot)]
         [HttpDelete("guild/{guildId}")]
         [ProducesResponseType(204)]
         [ProducesResponseType(404)]
@@ -111,7 +118,7 @@ namespace NerdHub_Backend.Controllers
         {
             try
             {
-                var result = await _quoteCategories.DeleteOneAsync(c => c.GuildId == guildId);
+                var result = await _quoteCategories.DeleteManyAsync(c => c.GuildId == guildId);
                 if (result.DeletedCount == 0)
                 {
                     return NotFound("Quote category not found for this guild");

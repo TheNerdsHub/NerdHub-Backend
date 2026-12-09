@@ -1,7 +1,7 @@
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
 
-namespace NerdHub_Backend.Models
+namespace NerdHub.Models
 {
     public class QuoteCategory
     {
@@ -18,6 +18,9 @@ namespace NerdHub_Backend.Models
         [BsonElement("categoryName")]
         public string CategoryName { get; set; } = string.Empty;
         
+        [BsonIgnoreIfNull]
+        public string? ChannelType { get; set; }
+
         [BsonElement("createdAt")]
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         

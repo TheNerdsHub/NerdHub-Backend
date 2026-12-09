@@ -1,0 +1,250 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using AutoFixture.Xunit2;
+using MongoDB.Bson;
+using MongoDB.Driver;
+using Moq;
+using NerdHub.Models;
+
+namespace NerdHub.Tests.Endpoints;
+
+public sealed class EndpointPersistenceTests : IDisposable
+{
+    private const string SteamId = "76561198000000001";
+    private readonly EndpointHost _host = new();
+
+    [Theory]
+    [InlineAutoData(-1, 0)]
+    [InlineAutoData(0, 0)]
+    [InlineAutoData(2, 48)]
+    [InlineAutoData(int.MaxValue, int.MaxValue)]
+    public async Task QuotePagePreservesRepeatedFiltersAndConvertsDateOffsets(int page, int skip, Guid tag)
+    {
+        using var client = await _host.ClientAsync(Actor.Bot);
+        var path = $"/api/Quotes/page?page={page}&sort=submitter&descending=false&search={tag}" +
+            "&persons=Alice&persons=Bob&submitters=Carol&channels=lounge" +
+            "&from=2024-02-29T02%3A00%3A00%2B02%3A00&before=2024-02-29T15%3A00%3A00-05%3A00";
+        var response = await client.GetFromJsonAsync<PageResult<Quote>>(path);
+        Assert.Equal(0, response!.Total);
+        Assert.False(response.HasMore);
+        var find = Assert.Single(_host.Quotes.Invocations, call => call.Method.Name == "FindAsync");
+        var rendered = ((FilterDefinition<Quote>)find.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Quotes));
+        Assert.Equal(new BsonArray(new[] { "Alice", "Bob" }), rendered["quotedPersons"]["$in"]);
+        Assert.Equal("Carol", rendered["submitter"]["$in"].AsBsonArray[0].AsString);
+        Assert.Equal("lounge", rendered["channelName"]["$in"].AsBsonArray[0].AsString);
+        Assert.Equal(new DateTime(2024, 2, 29, 0, 0, 0, DateTimeKind.Utc), rendered["timestamp"]["$gte"].ToUniversalTime());
+        Assert.Equal(new DateTime(2024, 2, 29, 20, 0, 0, DateTimeKind.Utc), rendered["timestamp"]["$lt"].ToUniversalTime());
+        var options = (FindOptions<Quote, Quote>)find.Arguments[1];
+        Assert.Equal(skip, options.Skip);
+        Assert.Equal(QuoteQuery.PageSize + 1, options.Limit);
+        Assert.Equal(new BsonDocument { { "submitter", 1 }, { "_id", 1 } },
+            options.Sort.Render(EndpointHost.RenderArgs(_host.Quotes)));
+    }
+
+    [Theory]
+    [InlineAutoData(false)]
+    [InlineAutoData(true)]
+    public async Task QuotePersonSortUsesProjectionWithoutExposingInternalFields(bool includeTotal, Guid tag)
+    {
+        var quotes = Enumerable.Range(0, QuoteQuery.PageSize + 1)
+            .Select(index => new Quote { QuoteText = $"{tag} no. {index}", QuotedPersons = ["Alice", "Bob"] }).ToArray();
+        EndpointHost.Aggregate(_host.Quotes, quotes);
+        using var client = await _host.ClientAsync(Actor.Bot);
+        var response = await client.GetFromJsonAsync<JsonElement>($"/api/Quotes/page?sort=quotedPersons&includeTotal={includeTotal}");
+        Assert.Equal(QuoteQuery.PageSize, response.GetProperty("items").GetArrayLength());
+        Assert.True(response.GetProperty("hasMore").GetBoolean());
+        Assert.Equal(includeTotal ? JsonValueKind.Number : JsonValueKind.Null, response.GetProperty("total").ValueKind);
+        Assert.False(response.GetProperty("items")[0].TryGetProperty("firstPerson", out _));
+        var aggregate = Assert.Single(_host.Quotes.Invocations, call => call.Method.Name == "AggregateAsync");
+        var pipeline = ((PipelineDefinition<Quote, Quote>)aggregate.Arguments[0])
+            .Render(EndpointHost.RenderArgs(_host.Quotes)).Documents;
+        Assert.Equal(-1, pipeline.Single(stage => stage.Contains("$sort"))["$sort"]["firstPerson"].AsInt32);
+        Assert.Equal("firstPerson", pipeline[^1]["$unset"].AsString);
+    }
+
+    [Theory]
+    [InlineAutoData(true, false)]
+    [InlineAutoData(true, true)]
+    [InlineAutoData(false, false)]
+    public async Task QuoteCreationKeepsOnlyTrustedPastTimestampsAndDeduplicates(bool bot, bool future, Guid messageId)
+    {
+        using var client = await _host.ClientAsync(bot ? Actor.Bot : Actor.Admin);
+        var requestedTime = future ? DateTime.UtcNow.AddDays(1) : new DateTime(2004, 2, 29, 12, 0, 0, DateTimeKind.Utc);
+        var payload = new Quote
+        {
+            Id = "unused-client-id", QuoteText = $" \"{messageId}\" — 测试 📝 ", QuotedPersons = ["A", "B"],
+            MessageId = messageId.ToString(), Timestamp = requestedTime,
+        };
+        var before = DateTime.UtcNow;
+        using var created = await client.PostAsJsonAsync("/api/Quotes", payload);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var saved = (await created.Content.ReadFromJsonAsync<Quote>())!;
+        Assert.True(ObjectId.TryParse(saved.Id, out _));
+        Assert.Equal(payload.QuoteText, saved.QuoteText);
+        Assert.Equal(payload.QuotedPersons, saved.QuotedPersons);
+        Assert.InRange(saved.IngestedAt!.Value, before, DateTime.UtcNow);
+        if (bot && !future) Assert.Equal(requestedTime, saved.Timestamp);
+        else Assert.Equal(saved.IngestedAt, saved.Timestamp);
+
+        EndpointHost.Find(_host.Quotes, saved);
+        payload.QuoteText = "Different text with the same message ID";
+        using var repeated = await client.PostAsJsonAsync("/api/Quotes", payload);
+        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        Assert.Equal(saved.Id, (await repeated.Content.ReadFromJsonAsync<Quote>())!.Id);
+        _host.Quotes.Verify(collection => collection.InsertOneAsync(It.IsAny<Quote>(), It.IsAny<InsertOneOptions>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineAutoData("")]
+    [InlineAutoData(" \t\r\n")]
+    [InlineAutoData("\u00a0\u2003")]
+    public async Task BlankQuotesAndInvalidIdsNeverReachMongo(string quoteText, Guid invalidId)
+    {
+        using var client = await _host.ClientAsync(Actor.Admin);
+        using var create = await client.PostAsJsonAsync("/api/Quotes", new { quoteText });
+        Assert.Equal(HttpStatusCode.BadRequest, create.StatusCode);
+        using var delete = await client.DeleteAsync($"/api/Quotes/{invalidId}");
+        Assert.Equal(HttpStatusCode.BadRequest, delete.StatusCode);
+        Assert.Empty(_host.Quotes.Invocations);
+    }
+
+    [Theory, AutoData]
+    public async Task QuoteSelectionAndDeleteReturnTheExpectedWireShape(Guid value)
+    {
+        var quote = new Quote { Id = ObjectId.GenerateNewId().ToString(), QuoteText = value.ToString() };
+        EndpointHost.Find(_host.Quotes, quote);
+        EndpointHost.Find<Quote, string?>(_host.Quotes, quote.Id);
+        EndpointHost.Aggregate(_host.Quotes, quote);
+        EndpointHost.Delete(_host.Quotes, 1);
+        using var client = await _host.ClientAsync(Actor.Admin);
+        var all = await client.GetFromJsonAsync<Quote[]>("/api/Quotes");
+        Assert.Equal(quote.Id, Assert.Single(all!).Id);
+        foreach (var path in new[] { "/api/Quotes/random", "/api/Quotes/daily" })
+            Assert.Equal(quote.Id, (await client.GetFromJsonAsync<Quote>(path))!.Id);
+        using var deleted = await client.DeleteAsync($"/api/Quotes/{quote.Id}");
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        Assert.Empty(await deleted.Content.ReadAsByteArrayAsync());
+    }
+
+    [Theory]
+    [InlineAutoData(null)]
+    [InlineAutoData("single")]
+    [InlineAutoData("category")]
+    public async Task QuoteCategoryUpsertAndDeletePreserveUnicodeAndLargeSnowflakes(string? channelType, Guid label)
+    {
+        var category = new QuoteCategory
+        {
+            Id = ObjectId.GenerateNewId().ToString(), GuildId = "18446744073709551615", CategoryId = "9007199254740993",
+            CategoryName = $"archivé-{label}", ChannelType = channelType
+        };
+        EndpointHost.Find(_host.Categories, category);
+        EndpointHost.Delete(_host.Categories, 2);
+        _host.Categories.Setup(collection => collection.FindOneAndUpdateAsync(
+            It.IsAny<FilterDefinition<QuoteCategory>>(), It.IsAny<UpdateDefinition<QuoteCategory>>(),
+            It.IsAny<FindOneAndUpdateOptions<QuoteCategory, QuoteCategory>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(category);
+
+        using var client = await _host.ClientAsync(Actor.Bot);
+        using var saved = await client.PostAsJsonAsync("/api/QuoteCategories", category);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var current = await saved.Content.ReadFromJsonAsync<QuoteCategory>();
+        Assert.Equal(category.CategoryId, current!.CategoryId);
+        Assert.Equal(channelType, current.ChannelType);
+        Assert.Equal(category.CategoryName,
+            (await client.GetFromJsonAsync<QuoteCategory>($"/api/QuoteCategories/guild/{category.GuildId}"))!.CategoryName);
+        using var deletion = await client.DeleteAsync($"/api/QuoteCategories/guild/{category.GuildId}");
+        Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
+        _host.Categories.Verify(collection => collection.InsertOneAsync(It.IsAny<QuoteCategory>(),
+            It.IsAny<InsertOneOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineAutoData("", "37", "single")]
+    [InlineAutoData("12", "", "category")]
+    [InlineAutoData("12", "37", "CATEGORY")]
+    [InlineAutoData("12", "37", "")]
+    public async Task InvalidCategoryDoesNotWrite(string guildId, string categoryId, string channelType, Guid label)
+    {
+        using var client = await _host.ClientAsync(Actor.Admin);
+        using var response = await client.PostAsJsonAsync("/api/QuoteCategories",
+            new QuoteCategory { GuildId = guildId, CategoryId = categoryId, ChannelType = channelType, CategoryName = label.ToString() });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_host.Categories.Invocations);
+    }
+
+    [Theory]
+    [InlineAutoData("LiNuX", "linux", -1, 0)]
+    [InlineAutoData("windows", "windows", 11, 1)]
+    [InlineAutoData("MAC", "mac", 0, 500)]
+    [InlineAutoData("custom", null, 2, -1)]
+    public async Task ListAndDetailKeepFiltersAndPlaytimeDistinct(string platform, string? field, int skip, int take, Guid seed)
+    {
+        var game = new GameDetails
+        {
+            Appid = 42, Name = seed.ToString(), ShortDescription = "Fixture",
+            PlaytimeByUser = new() { [SteamId] = new() { PlaytimeForever = 125 } }
+        };
+        await ExerciseGameList(game, platform, field, skip, take, seed);
+        using var client = await _host.ClientAsync(Actor.Anonymous);
+        var detail = await client.GetFromJsonAsync<JsonElement>("/api/Games/42");
+        Assert.Equal(game.Name, detail.GetProperty("name").GetString());
+        var playtime = await client.GetFromJsonAsync<JsonElement>("/api/Games/42/playtime");
+        Assert.Equal(125, playtime.GetProperty("total_playtime_minutes").GetInt32());
+        Assert.Equal(JsonValueKind.Null, playtime.GetProperty("last_played_date").ValueKind);
+    }
+
+    private async Task ExerciseGameList(GameDetails game, string platform, string? platformField, int skip, int take, Guid seed)
+    {
+        EndpointHost.Find(_host.Games, game);
+        _host.Games.Setup(collection => collection.CountDocumentsAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+            It.IsAny<CountOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(19);
+        using var client = await _host.ClientAsync(Actor.Anonymous);
+        var genre = $"{seed} (Action) .+";
+        using var response = await client.GetAsync(
+            $"/api/Games?genre={Uri.EscapeDataString(genre)}&platform={platform}&skip={skip}&take={take}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(skip > 0 || take > 0 ? "19" : "1", response.Headers.GetValues("X-Total-Count").Single());
+        var found = await response.Content.ReadFromJsonAsync<JsonElement[]>();
+        Assert.Equal(42, Assert.Single(found!).GetProperty("appid").GetInt32());
+        var find = Assert.Single(_host.Games.Invocations, call => call.Method.Name == "FindAsync");
+        var options = (FindOptions<GameDetails, GameDetails>)find.Arguments[1];
+        Assert.Equal(skip > 0 ? skip : null, options.Skip);
+        Assert.Equal(take > 0 ? take : null, options.Limit);
+        var filter = ((FilterDefinition<GameDetails>)find.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Games));
+        Assert.Equal("^" + System.Text.RegularExpressions.Regex.Escape(genre) + "$",
+            filter["genres"]["$elemMatch"]["description"].AsBsonRegularExpression.Pattern);
+        if (platformField is not null) Assert.True(filter[$"platforms.{platformField}"].AsBoolean);
+        else Assert.Single(filter);
+    }
+
+    [Theory]
+    [InlineAutoData(200, 200)]
+    [InlineAutoData(403, 502)]
+    [InlineAutoData(0, 409)]
+    public async Task MetadataRefreshDistinguishesSteamRejectionFromBlocklistAndSavesValidGames(int steamStatus, int expected, int appId)
+    {
+        if (steamStatus == 0) EndpointHost.Find<BlacklistedAppId, int>(_host.Blacklist, appId);
+        _host.SteamResponse = _ => new HttpResponseMessage((HttpStatusCode)steamStatus)
+        {
+            Content = JsonContent.Create(new Dictionary<int, object>
+            {
+                [appId] = new { success = true, data = new { name = "Generated game", is_free = true } }
+            })
+        };
+        _host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+            It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        using var client = await _host.ClientAsync(Actor.Admin);
+        using var response = await client.PostAsync($"/api/Games/update-game-info/{appId}", null);
+        Assert.Equal(expected, (int)response.StatusCode);
+        if (steamStatus == 0) Assert.Empty(_host.SteamRequests);
+        else Assert.Contains($"appids={appId}&l=english&cc=us", Assert.Single(_host.SteamRequests));
+        _host.Games.Verify(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+            It.IsAny<UpdateDefinition<GameDetails>>(), It.Is<UpdateOptions>(options => options.IsUpsert),
+            It.IsAny<CancellationToken>()), expected == 200 ? Times.Once() : Times.Never());
+    }
+
+    public void Dispose() => _host.Dispose();
+}
