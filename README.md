@@ -19,7 +19,7 @@ This repository contains the .NET 10 backend for the NerdHub application. It ser
   into the API contract.
 - `Program.cs`: The main entry point and configuration for the application.
 
-## Game identity
+## Game Identity
 
 A game is its own entity, identified by an ObjectId `_id`. Storefront identifiers are
 **attributes** of that entity, not its identity:
@@ -49,7 +49,7 @@ game owned by different people on different stores stays a single document — t
 >   indexes explicit nulls, so storing null would let only one Steam-less game exist —
 >   the second would fail with a duplicate-key error.
 
-### Migrating a pre-ObjectId database
+### Migrating a Pre-ObjectId Database
 
 Documents keyed by an int `_id` are deliberately **not** readable by the current model —
 they throw on first read rather than half-working. Migrate with the stack stopped:
@@ -73,7 +73,7 @@ db.games.renameCollection("games_old")
 db.games_v2.renameCollection("games")
 ```
 
-## Wire contracts
+## Wire Contracts
 
 `Tests/Fixtures/*.snapshot.txt` pin two contracts that cannot be broken silently: the JSON
 served to the frontend and Discord bot, and the BSON element names already stored in Mongo.
@@ -111,7 +111,7 @@ dotnet run
 The API will be available at `http://localhost:5172`. In Development the OpenAPI document
 is served at `/openapi/v1.json` and an interactive reference at `/scalar`.
 
-### Running the tests
+### Running the Tests
 
 ```sh
 dotnet test
@@ -131,7 +131,7 @@ The Docker end-to-end suite also exercises the real database, browser, and Disco
 > which fails the build with `NETSDK1226`. Work around it locally with a (gitignored)
 > `Directory.Build.props` setting `<AllowMissingPrunePackageData>true</AllowMissingPrunePackageData>`.
 > CI uses the official SDK image and is unaffected.
-## Unified deployment and access
+## Unified Deployment and Access
 
 The unified app image builds from this checkout and NerdHub-Frontend through the
 [NerdHub-Docker](https://github.com/TheNerdsHub/NerdHub-Docker) repository. It serves the SvelteKit build
@@ -148,7 +148,7 @@ Background library, price, and metadata requests create jobs in `NH-Games.update
 A worker can reclaim unfinished work when its lease expires. Jobs retry from the
 beginning after an interruption, and completed results expire after six hours.
 
-## Steam and update APIs
+## Steam and Update APIs
 
 Both Steam Store requests use `Steam__StoreCountry` and `Steam__StoreCurrency`
 (`us` and `USD` by default). The app stores Steam's original amounts, regional scope and
