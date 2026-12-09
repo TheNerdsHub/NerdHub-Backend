@@ -1,13 +1,21 @@
+using System.Net;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
+using NerdHub.Authentication;
 using DotNetEnv;
 using MongoDB.Driver;
+using NerdHub.Models;
 using NerdHub.Services;
 using NerdHub.Services.Interfaces;
-using Microsoft.OpenApi.Models;
+using Scalar.AspNetCore;
 
+// Must run before the first document is serialized — see MongoMapping.
+MongoMapping.Register();
+
+// Load local configuration before the environment provider takes its snapshot.
+Env.NoClobber().Load();
 var builder = WebApplication.CreateBuilder(args);
-
-// Load environment variables from .env
-DotNetEnv.Env.Load();
 
 // Override configuration with .env values
 builder.Configuration["MongoDB:ConnectionString"] = Environment.GetEnvironmentVariable("BACKEND_MONGO_URI");
@@ -16,15 +24,42 @@ builder.Configuration["Version"] = Environment.GetEnvironmentVariable("VERSION")
 builder.Configuration["Cors:Origins"] = Environment.GetEnvironmentVariable("BACKEND_CORS_ORIGINS");
 
 // Add services to the container.
-builder.Services.AddControllers();
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(c =>
+builder.Services
+    .AddControllers()
+    .AddJsonOptions(options => JsonDefaults.Apply(options.JsonSerializerOptions));
+builder.Services.AddMemoryCache();
+builder.Services.AddResponseCompression(options => options.EnableForHttps = true);
+builder.AddNerdHubAccess();
+var keyDirectory = builder.Configuration["Auth:DataProtectionPath"];
+if (!string.IsNullOrWhiteSpace(keyDirectory))
+    builder.Services.AddDataProtection().SetApplicationName("NerdHub")
+        .PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
+
+if (IPAddress.TryParse(builder.Configuration["Auth:TrustedProxy"], out var trustedProxy))
 {
-    c.SwaggerDoc("v1", new OpenApiInfo 
-    { 
-        Title = "NerdHub API", 
-        Version = "v1",
-        Description = "The NerdHub backend API for games, users, and quotes"
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        options.KnownProxies.Add(trustedProxy);
+    });
+}
+
+
+// Steam's store and web APIs. Pooled: the service used to new up an HttpClient per
+// operation and never dispose it, which exhausts sockets under repeated updates.
+builder.Services.AddHttpClient("steam", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+}).RemoveAllLoggers();
+
+builder.Services.AddOpenApi(options =>
+{
+    options.AddDocumentTransformer((document, context, cancellationToken) =>
+    {
+        document.Info.Title = "NerdHub API";
+        document.Info.Version = "v1";
+        document.Info.Description = "The NerdHub backend API for games, users, and quotes";
+        return Task.CompletedTask;
     });
 });
 
@@ -35,12 +70,30 @@ builder.Services.AddSingleton<IMongoClient, MongoClient>(sp =>
     return new MongoClient(connectionString);
 });
 
+// Singleton: Steam rate-limits per client, so the budget must be process-wide. As a field
+// on the scoped SteamService it gave each operation a private limiter, which throttled
+// nothing across concurrent updates.
+builder.Services.AddSingleton<ISteamRateLimiter>(_ => new SteamRateLimiter());
+
 // Register SteamService
+builder.Services.AddSingleton<SteamStoreRegion>();
 builder.Services.AddScoped<SteamService>();
 // Register UserMappingService
 builder.Services.AddScoped<UserMappingService>();
+// Registered explicitly rather than relying on the container honouring an optional
+// constructor parameter — the singleton is created lazily, so a resolution failure would
+// only surface as a 500 on the first update request.
+builder.Services.AddSingleton(TimeProvider.System);
+
 // Register ProgressTracker
 builder.Services.AddSingleton<IProgressTracker, ProgressTracker>();
+
+// Creates the partial unique index that enforces Steam app id uniqueness now that it is
+// no longer the primary key. Startup fails loudly if this cannot be established.
+builder.Services.AddHostedService<MongoIndexInitializer>();
+
+builder.Services.AddSingleton<UpdateJobs>();
+builder.Services.AddHostedService(services => services.GetRequiredService<UpdateJobs>());
 
 builder.Services.AddCors(options =>
 {
@@ -55,6 +108,10 @@ builder.Services.AddCors(options =>
         policy.WithOrigins(allowedOrigins)
               .AllowAnyHeader()
               .AllowAnyMethod()
+              // AllowAnyHeader covers *request* headers only. Response headers are hidden
+              // from cross-origin JS unless named here, so without this the game list's
+              // total count is unreadable by the frontend.
+              .WithExposedHeaders("X-Total-Count")
               .AllowCredentials(); // Allow credentials for authentication
     });
 });
@@ -64,34 +121,80 @@ var app = builder.Build();
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
-    app.UseSwagger();
-    app.UseSwaggerUI(c =>
-    {
-        c.SwaggerEndpoint("/swagger/v1/swagger.json", "NerdHub API v1");
-        c.RoutePrefix = string.Empty; // This makes Swagger UI available at the root
-    });
+    // OpenAPI document at /openapi/v1.json, interactive reference at /scalar.
+    // Deliberately not mounted at "/" so the service-info endpoint below
+    // behaves identically in every environment.
+    app.MapOpenApi();
+    app.MapScalarApiReference();
 }
 
+app.UseForwardedHeaders();
+app.UseResponseCompression();
 app.UseCors("AllowFrontend");
+app.UseAuthentication();
 
-app.UseHttpsRedirection();
+// No UseHttpsRedirection: the container listens on plain HTTP behind a reverse proxy,
+// so it only ever logged "failed to determine the https port" and redirected nothing.
 app.UseAuthorization();
+app.Use(async (context, next) =>
+{
+    if (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
+        context.User.Identity?.IsAuthenticated is true && !Access.IsBot(context.User))
+    {
+        var antiforgery = context.RequestServices.GetRequiredService<IAntiforgery>();
+        if (!await antiforgery.IsRequestValidAsync(context))
+        {
+            context.Response.Headers["X-NerdHub-CSRF"] = "refresh";
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+    }
 
-// Add a simple health check endpoint at root when not in development
-app.MapGet("/", () => new
+    await next(context);
+});
+
+// Service info / liveness at the root.
+app.MapGet("/api/info", (IConfiguration configuration) => new
 {
     service = "NerdHub API",
-    version = "1.0.0",
+    version = configuration["Version"] ?? "unknown",
     status = "running",
     timestamp = DateTime.UtcNow,
     endpoints = new
     {
-        swagger = "/swagger",
+        openapi = "/openapi/v1.json",
+        reference = "/scalar",
         games = "/api/Games",
         quotes = "/api/Quotes",
-        health = "/health"
+        health = "/api/Version/health",
+        readiness = "/api/Version/ready"
     }
 }).WithName("GetApiInfo");
 
 app.MapControllers();
+app.MapNerdHubSession();
+app.MapFallback("/api/{**path}", () => Results.NotFound());
+var webRoot = app.Environment.WebRootPath ?? "wwwroot";
+if (File.Exists(Path.Combine(webRoot, "200.html")))
+{
+    var staticFiles = new StaticFileOptions
+    {
+        OnPrepareResponse = context =>
+        {
+            context.Context.Response.Headers.CacheControl = context.Context.Request.Path.StartsWithSegments("/_app/immutable")
+                ? "public, max-age=31536000, immutable"
+                : "no-cache";
+        }
+    };
+    app.UseStaticFiles(staticFiles);
+    app.MapFallbackToFile("/", "index.html", staticFiles);
+    app.MapFallbackToFile("/games", "games.html", staticFiles);
+    app.MapFallbackToFile("/about", "about.html", staticFiles);
+    app.MapFallbackToFile("200.html", staticFiles);
+}
+else
+{
+    app.MapGet("/", () => Results.Redirect("/api/info"));
+}
+
 app.Run();

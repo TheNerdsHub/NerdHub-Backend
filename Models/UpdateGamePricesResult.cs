@@ -5,6 +5,8 @@ namespace NerdHub.Models
         public int TotalGamesCount { get; set; }
         public int UpdatedGamesCount { get; set; }
         public int SkippedGamesCount { get; set; }
+        public int UnavailableGamesCount { get; set; }
+        public int FreeGamesCount { get; set; }
         public int FailedGamesCount { get; set; }
         public List<int> UpdatedAppIds { get; set; } = new List<int>();
         public List<int> SkippedAppIds { get; set; } = new List<int>();

@@ -1,0 +1,201 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using MongoDB.Bson;
+using MongoDB.Driver;
+using Moq;
+using NerdHub.Authentication;
+using NerdHub.Models;
+using NerdHub.Services;
+
+namespace NerdHub.Tests.Endpoints;
+
+internal enum Actor { Anonymous, Member, Admin, Bot }
+
+internal sealed class EndpointHost : WebApplicationFactory<Program>
+{
+    private const string BotToken = "endpoint-test-token";
+    private const string AdminSubject = "endpoint-test-admin";
+    private readonly Mock<IMongoClient> _mongo = new(MockBehavior.Strict);
+    private readonly Mock<IMongoDatabase> _gamesDb = new(MockBehavior.Strict);
+    private readonly Mock<IMongoDatabase> _quotesDb = new(MockBehavior.Strict);
+    private readonly Mock<IMongoDatabase> _adminDb = new(MockBehavior.Strict);
+
+    public Mock<IMongoCollection<GameDetails>> Games { get; }
+    public Mock<IMongoCollection<Quote>> Quotes { get; }
+    public Mock<IMongoCollection<QuoteCategory>> Categories { get; }
+    public Mock<IMongoCollection<UserMapping>> Mappings { get; }
+    public Mock<IMongoCollection<UpdateJob>> Jobs { get; }
+    public Mock<IMongoCollection<BlacklistedAppId>> Blacklist { get; }
+    public List<string> SteamRequests { get; } = [];
+    public Func<Uri, HttpResponseMessage> SteamResponse { get; set; } = _ =>
+        new(HttpStatusCode.OK) { Content = new StringContent("""{"response":{"game_count":0,"games":[]}}""") };
+
+    public EndpointHost()
+    {
+        _mongo.Setup(client => client.GetDatabase("NH-Games", null)).Returns(_gamesDb.Object);
+        _mongo.Setup(client => client.GetDatabase("NH-Quotes", null)).Returns(_quotesDb.Object);
+        _mongo.Setup(client => client.GetDatabase("admin", null)).Returns(_adminDb.Object);
+        SetPingResult(true);
+        Games = Collection<GameDetails>(_gamesDb, "games");
+        Quotes = Collection<Quote>(_quotesDb, "quotes");
+        Categories = Collection<QuoteCategory>(_quotesDb, "quote-categories");
+        Mappings = Collection<UserMapping>(_gamesDb, "UserMappings");
+        Jobs = Collection<UpdateJob>(_gamesDb, "updateJobs");
+        Blacklist = Collection<BlacklistedAppId>(_gamesDb, "appBlacklist");
+        Find<Quote, string?>(Quotes);
+        Find<BlacklistedAppId, int>(Blacklist);
+        Aggregate<GameDetails, CatalogCard>(Games);
+        Aggregate<GameDetails, GameDetails>(Games);
+        Aggregate<Quote, Quote>(Quotes);
+        Delete(Quotes, 0);
+        Delete(Categories, 0);
+        Categories.Setup(collection => collection.FindOneAndUpdateAsync(
+            It.IsAny<FilterDefinition<QuoteCategory>>(), It.IsAny<UpdateDefinition<QuoteCategory>>(),
+            It.IsAny<FindOneAndUpdateOptions<QuoteCategory, QuoteCategory>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((QuoteCategory)null!);
+        Mappings.Setup(collection => collection.UpdateOneAsync(
+            It.IsAny<FilterDefinition<UserMapping>>(), It.IsAny<UpdateDefinition<UserMapping>>(),
+            It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+    }
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Development");
+        builder.UseWebRoot(Path.Combine(AppContext.BaseDirectory, "endpoint-test-web-root"));
+        builder.UseSetting("Auth:AdminSubject", AdminSubject);
+        builder.UseSetting("Auth:DiscordApiToken", BotToken);
+        builder.UseSetting("Auth:Authority", "");
+        builder.UseSetting("Auth:ClientId", "");
+        builder.UseSetting("Auth:ClientSecret", "");
+        builder.UseSetting("Auth:DataProtectionPath", "");
+        builder.ConfigureLogging(logging => logging.ClearProviders());
+        builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Steam:ApiKey"] = "fixture-key", ["Version"] = "endpoint-tests" }));
+        builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IMongoClient>();
+            services.AddSingleton(_mongo.Object);
+            // The unit harness supplies Mongo results and inspects queued jobs directly.
+            services.RemoveAll<IHostedService>();
+            services.AddHttpClient("steam").ConfigurePrimaryHttpMessageHandler(() => new SteamHandler(this));
+        });
+    }
+
+    public async Task<HttpClient> ClientAsync(Actor actor, bool csrf = true, string botToken = BotToken)
+    {
+        var client = CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = false,
+            BaseAddress = new Uri("https://localhost")
+        });
+        if (actor == Actor.Bot)
+        {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", botToken);
+        }
+        else if (actor is Actor.Member or Actor.Admin)
+        {
+            var options = Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(CookieAuthenticationDefaults.AuthenticationScheme);
+            var subject = actor == Actor.Admin ? AdminSubject : "endpoint-test-member";
+            var identity = new ClaimsIdentity([new Claim("sub", subject), new Claim(ClaimTypes.Name, subject)],
+                CookieAuthenticationDefaults.AuthenticationScheme);
+            var data = options.TicketDataFormat.Protect(new AuthenticationTicket(
+                new ClaimsPrincipal(identity), new AuthenticationProperties { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) },
+                CookieAuthenticationDefaults.AuthenticationScheme));
+            var cookie = $"{options.Cookie.Name}={data}";
+            client.DefaultRequestHeaders.Add("Cookie", cookie);
+            if (csrf)
+            {
+                using var session = await client.GetAsync("/api/session");
+                session.EnsureSuccessStatusCode();
+                using var body = JsonDocument.Parse(await session.Content.ReadAsStringAsync());
+                var token = body.RootElement.GetProperty("csrfToken").GetString();
+                Assert.NotNull(token);
+                client.DefaultRequestHeaders.Remove("Cookie");
+                client.DefaultRequestHeaders.Add("Cookie",
+                    $"{cookie}; {session.Headers.GetValues("Set-Cookie").Single().Split(';')[0]}");
+                client.DefaultRequestHeaders.Add(Access.CsrfHeader, token);
+            }
+        }
+        return client;
+    }
+
+    public void SetPingResult(bool ready)
+    {
+        _adminDb.Setup(database => database.RunCommandAsync(
+            It.IsAny<Command<BsonDocument>>(), It.IsAny<ReadPreference>(), It.IsAny<CancellationToken>()))
+            .Returns(() => ready ? Task.FromResult(new BsonDocument("ok", 1)) :
+                Task.FromException<BsonDocument>(new MongoException("Test database unavailable")));
+    }
+
+    private static Mock<IMongoCollection<T>> Collection<T>(Mock<IMongoDatabase> database, string name)
+    {
+        var collection = new Mock<IMongoCollection<T>>(MockBehavior.Strict);
+        database.Setup(db => db.GetCollection<T>(name, null)).Returns(collection.Object);
+        collection.SetupGet(value => value.DocumentSerializer).Returns(() => MongoDB.Bson.Serialization.BsonSerializer.LookupSerializer<T>());
+        collection.SetupGet(value => value.Settings).Returns(new MongoCollectionSettings());
+        collection.Setup(value => value.CountDocumentsAsync(It.IsAny<FilterDefinition<T>>(),
+            It.IsAny<CountOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(0);
+        collection.Setup(value => value.DistinctAsync(It.IsAny<FieldDefinition<T, string>>(),
+            It.IsAny<FilterDefinition<T>>(), It.IsAny<DistinctOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Cursor<string>([]));
+        collection.Setup(value => value.InsertOneAsync(It.IsAny<T>(), It.IsAny<InsertOneOptions>(),
+            It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        Find<T, T>(collection);
+        return collection;
+    }
+
+    public static void Find<T, TResult>(Mock<IMongoCollection<T>> collection, params TResult[] items) =>
+        collection.Setup(value => value.FindAsync(It.IsAny<FilterDefinition<T>>(), It.IsAny<FindOptions<T, TResult>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(() => Cursor(items));
+
+    public static void Aggregate<T, TResult>(Mock<IMongoCollection<T>> collection, params TResult[] items) =>
+        collection.Setup(value => value.AggregateAsync(It.IsAny<PipelineDefinition<T, TResult>>(),
+            It.IsAny<AggregateOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => Cursor(items));
+
+    public static void Delete<T>(Mock<IMongoCollection<T>> collection, long count)
+    {
+        var result = new DeleteResult.Acknowledged(count);
+        collection.Setup(value => value.DeleteOneAsync(It.IsAny<FilterDefinition<T>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(result);
+        collection.Setup(value => value.DeleteManyAsync(It.IsAny<FilterDefinition<T>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(result);
+    }
+
+    public static IAsyncCursor<T> Cursor<T>(T[] items)
+    {
+        var cursor = new Mock<IAsyncCursor<T>>();
+        cursor.SetupGet(value => value.Current).Returns(items);
+        cursor.SetupSequence(value => value.MoveNextAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(items.Length > 0).ReturnsAsync(false);
+        return cursor.Object;
+    }
+
+    public static RenderArgs<T> RenderArgs<T>(Mock<IMongoCollection<T>> collection) =>
+        new(collection.Object.DocumentSerializer, MongoDB.Bson.Serialization.BsonSerializer.SerializerRegistry);
+
+    private sealed class SteamHandler(EndpointHost host) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri!;
+            host.SteamRequests.Add(url.AbsoluteUri);
+            return Task.FromResult(host.SteamResponse(url));
+        }
+    }
+}

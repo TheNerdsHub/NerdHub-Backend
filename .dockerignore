@@ -1,0 +1,23 @@
+# Keep the build context small and the image free of things it must never contain.
+**/bin
+**/obj
+**/.vs
+**/.vscode
+.git
+.gitignore
+.github
+
+# Local-only build overrides (see .gitignore).
+Directory.Build.props
+
+# Secrets must never reach the image; configuration comes from the environment.
+.env
+.env.*
+
+# Tests and their fixtures are not part of the published service.
+Tests/
+
+# Editor/OS noise
+**/*.user
+**/*.suo
+.DS_Store

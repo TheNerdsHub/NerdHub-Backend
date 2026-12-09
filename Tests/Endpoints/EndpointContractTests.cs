@@ -1,0 +1,123 @@
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+
+namespace NerdHub.Tests.Endpoints;
+
+public sealed class EndpointContractTests : IDisposable
+{
+    private readonly EndpointHost _host = new();
+    private const string SteamId = "76561198000000001";
+
+    public static TheoryData<string, string, string, int, string?> Routes => new()
+    {
+        { "GET", "/", "public", 302, null },
+        { "GET", "/api/info", "public", 200, null },
+        { "GET", "/api/Version", "public", 200, null },
+        { "GET", "/api/Version/health", "public", 200, null },
+        { "GET", "/api/Version/ready", "public", 200, null },
+        { "GET", "/api/session", "public", 200, null },
+        { "GET", "/api/session/login", "public", 404, null },
+        { "POST", "/api/session/logout", "session", 200, null },
+        { "GET", "/api/catalog", "public", 200, null },
+        { "GET", "/api/catalog/featured", "public", 200, null },
+        { "GET", "/api/catalog/owners", "public", 200, null },
+        { "GET", "/api/catalog/filters", "public", 200, null },
+        { "GET", "/api/Games", "public", 200, null },
+        { "GET", "/api/Games/{appid}", "public", 404, null },
+        { "GET", "/api/Games/{appId}/playtime", "public", 404, null },
+        { "POST", "/api/Games/get-usernames", "public", 200, "[]" },
+        { "GET", "/api/Games/get-all-usernames", "admin-bot", 200, null },
+        { "POST", "/api/Games/add-or-update-user-mapping", "admin-bot", 200,
+            """{"steamId":"76561198000000001","username":"Unit fixture","discordId":"123"}""" },
+        { "POST", "/api/Games/update-game-info/{appid}", "admin", 404, null },
+        { "POST", "/api/Games/update-owned-games", "admin", 200, "\"" + SteamId + "\"" },
+        { "POST", "/api/Games/start-update", "admin", 200, "\"" + SteamId + "\"" },
+        { "POST", "/api/Games/start-price-update", "admin", 200, null },
+        { "POST", "/api/Games/start-game-info-update", "admin", 200, null },
+        { "GET", "/api/Games/update-progress/{operationId}", "admin", 404, null },
+        { "GET", "/api/Games/update-result/{operationId}", "admin", 404, null },
+        { "GET", "/api/game-lookup", "admin-bot", 400, null },
+        { "GET", "/api/game-lookup/random", "admin-bot", 404, null },
+        { "POST", "/api/game-lookup/shared", "admin-bot", 200, "{}" },
+        { "POST", "/api/update-jobs", "admin", 202, """{"kind":"prices"}""" },
+        { "GET", "/api/update-jobs/{operationId}", "admin", 404, null },
+        { "GET", "/api/Quotes", "member-bot", 200, null },
+        { "GET", "/api/Quotes/page", "member-bot", 200, null },
+        { "GET", "/api/Quotes/filters", "member-bot", 200, null },
+        { "GET", "/api/Quotes/random", "member-bot", 404, null },
+        { "GET", "/api/Quotes/daily", "member-bot", 404, null },
+        { "POST", "/api/Quotes", "admin-bot", 201, """{"quoteText":"Unit fixture"}""" },
+        { "DELETE", "/api/Quotes/{id}", "admin", 404, null },
+        { "GET", "/api/QuoteCategories", "admin-bot", 200, null },
+        { "POST", "/api/QuoteCategories", "admin-bot", 201, """{"guildId":"71","categoryId":"72"}""" },
+        { "GET", "/api/QuoteCategories/guild/{guildId}", "admin-bot", 404, null },
+        { "DELETE", "/api/QuoteCategories/guild/{guildId}", "admin-bot", 404, null },
+    };
+
+    [Theory]
+    [MemberData(nameof(Routes))]
+    public async Task EndpointStatusForEachActor(string method, string route, string access, int allowedStatus, string? body)
+    {
+        var path = route.Replace("{appid}", "200").Replace("{appId}", "200")
+            .Replace("{operationId}", "missing-job").Replace("{guildId}", "71")
+            .Replace("{id}", "0123456789abcdef01234567");
+        foreach (var actor in Enum.GetValues<Actor>())
+        {
+            using var client = await _host.ClientAsync(actor);
+            using var response = await Send(client, method, path, body);
+            var status = ExpectedStatus(access, actor, allowedStatus);
+            Assert.True((int)response.StatusCode == status,
+                $"{method} {path} as {actor}: expected {status}, got {(int)response.StatusCode}. " +
+                await response.Content.ReadAsStringAsync());
+        }
+    }
+
+    [Fact]
+    public async Task MatrixCoversAllDocumentedOperations()
+    {
+        using var client = await _host.ClientAsync(Actor.Anonymous);
+        var spec = await client.GetFromJsonAsync<JsonElement>("/openapi/v1.json");
+        string[] methods = ["get", "post", "put", "patch", "delete", "head", "options", "trace"];
+        var documented = spec.GetProperty("paths").EnumerateObject().SelectMany(path =>
+            path.Value.EnumerateObject().Where(op => methods.Contains(op.Name)).Select(op => $"{op.Name} {path.Name}"));
+        var covered = Routes.Select(row => $"{row[0]} {row[1]}");
+        Assert.Equal(documented.Order(StringComparer.OrdinalIgnoreCase), covered.Order(StringComparer.OrdinalIgnoreCase),
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/session/logout", null)]
+    [InlineData("POST", "/api/update-jobs", """{"kind":"prices"}""")]
+    [InlineData("POST", "/api/Quotes", """{"quoteText":"Blocked"}""")]
+    [InlineData("DELETE", "/api/Quotes/0123456789abcdef01234567", null)]
+    [InlineData("POST", "/api/Games/get-usernames", "[]")]
+    public async Task CookieAuthenticatedWritesRequireCsrf(string method, string path, string? body)
+    {
+        using var client = await _host.ClientAsync(Actor.Admin, csrf: false);
+        using var response = await Send(client, method, path, body);
+        Assert.Equal(400, (int)response.StatusCode);
+        Assert.Equal("refresh", response.Headers.GetValues("X-NerdHub-CSRF").Single());
+    }
+
+    public void Dispose() => _host.Dispose();
+
+    internal static async Task<HttpResponseMessage> Send(HttpClient client, string method, string path, string? json = null,
+        string mediaType = "application/json")
+    {
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, mediaType);
+        return await client.SendAsync(request);
+    }
+
+    private static int ExpectedStatus(string access, Actor actor, int allowed) => (access, actor) switch
+    {
+        ("public", _) => allowed,
+        ("session", Actor.Member or Actor.Admin) => allowed,
+        ("member-bot", Actor.Member or Actor.Admin or Actor.Bot) => allowed,
+        ("admin-bot", Actor.Admin or Actor.Bot) => allowed,
+        ("admin", Actor.Admin) => allowed,
+        (_, Actor.Member) => 403,
+        _ => 401
+    };
+}
