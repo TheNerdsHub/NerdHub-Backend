@@ -51,6 +51,12 @@ builder.Services.AddHttpClient("steam", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(30);
 }).RemoveAllLoggers();
+builder.Services.AddHttpClient("release-registry", client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["ReleaseStatus:RegistryOrigin"] ?? "https://ghcr.io");
+}).RemoveAllLoggers();
+builder.Services.AddHttpClient("discord-version", client => client.Timeout = TimeSpan.FromSeconds(2));
+builder.Services.AddSingleton<ReleaseStatus>();
 
 builder.Services.AddOpenApi(options =>
 {

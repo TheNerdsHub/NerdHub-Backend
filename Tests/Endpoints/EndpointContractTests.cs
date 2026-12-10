@@ -16,6 +16,7 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Version", "public", 200, null },
         { "GET", "/api/Version/health", "public", 200, null },
         { "GET", "/api/Version/ready", "public", 200, null },
+        { "GET", "/api/Version/releases", "public", 200, null },
         { "GET", "/api/session", "public", 200, null },
         { "GET", "/api/session/login", "public", 404, null },
         { "POST", "/api/session/login", "public", 404, null },

@@ -57,6 +57,19 @@ public sealed class EndpointBehaviorTests : IDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
     }
 
+    [Fact]
+    public async Task ReleaseRegistryOutageKeepsDeployedAppVersion()
+    {
+        using var client = await _host.ClientAsync(Actor.Anonymous);
+        var releases = await client.GetFromJsonAsync<JsonElement>("/api/Version/releases");
+        var app = releases.GetProperty("app");
+        Assert.Equal("endpoint-tests", app.GetProperty("deployedVersion").GetString());
+        Assert.Equal(JsonValueKind.Null, app.GetProperty("latestVersion").ValueKind);
+        var discord = releases.GetProperty("discord");
+        Assert.Equal(JsonValueKind.Null, discord.GetProperty("deployedVersion").ValueKind);
+        Assert.Equal(JsonValueKind.Null, discord.GetProperty("latestVersion").ValueKind);
+    }
+
     [Theory]
     [InlineAutoData("name", "name", true)]
     [InlineAutoData("appid", "appid", false)]

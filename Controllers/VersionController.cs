@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using NerdHub.Services;
 
 namespace NerdHub.Controllers;
 
@@ -24,6 +25,10 @@ public class VersionController(IConfiguration configuration, IMongoClient client
 
     [HttpGet("health")]
     public IActionResult GetHealth() => Ok(Health("Healthy"));
+
+    [HttpGet("releases")]
+    public Task<DeploymentReleases> GetReleases([FromServices] ReleaseStatus status, CancellationToken cancellationToken) =>
+        status.Get(cancellationToken);
 
     [HttpGet("ready")]
     public async Task<IActionResult> GetReadiness(CancellationToken requestAborted)

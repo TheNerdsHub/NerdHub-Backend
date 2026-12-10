@@ -84,7 +84,10 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         builder.UseSetting("Auth:DataProtectionPath", "");
         builder.ConfigureLogging(logging => logging.ClearProviders());
         builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(
-            new Dictionary<string, string?> { ["Steam:ApiKey"] = "fixture-key", ["Version"] = "endpoint-tests" }));
+            new Dictionary<string, string?> {
+                ["Steam:ApiKey"] = "fixture-key", ["Version"] = "endpoint-tests",
+                ["ReleaseStatus:DiscordVersionUrl"] = ""
+            }));
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IMongoClient>();
@@ -92,7 +95,14 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             // The unit harness supplies Mongo results and inspects queued jobs directly.
             services.RemoveAll<IHostedService>();
             services.AddHttpClient("steam").ConfigurePrimaryHttpMessageHandler(() => new SteamHandler(this));
+            services.AddHttpClient("release-registry").ConfigurePrimaryHttpMessageHandler(() => new OfflineRegistry());
         });
+    }
+
+    private sealed class OfflineRegistry : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
     }
 
     public async Task<HttpClient> ClientAsync(Actor actor, bool csrf = true, string botToken = BotToken)
