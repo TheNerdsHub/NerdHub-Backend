@@ -29,7 +29,8 @@ public static class Access
         var adminSubject = configuration["Auth:AdminSubject"];
         var oidcEnabled = !string.IsNullOrWhiteSpace(authority) &&
             !string.IsNullOrWhiteSpace(clientId) && !string.IsNullOrWhiteSpace(clientSecret);
-        var localAdmin = new LocalAdmin(oidcEnabled ? null : configuration["Auth:LocalAdminPasswordSha256"]);
+        var localAdmin = new LocalAdmin(oidcEnabled ? null : configuration["Auth:LocalAdminPasswordSha256"],
+            !oidcEnabled && configuration.GetValue<bool>("Auth:LocalAdminAllowLanHttp"));
         builder.Services.AddSingleton(localAdmin);
         localAdmin.AddRateLimiter(builder.Services);
 
@@ -37,7 +38,7 @@ public static class Access
             .AddCookie(options =>
             {
                 options.Cookie.Name = "NerdHub.Session";
-                options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+                options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() || localAdmin.AllowLanHttp
                     ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
                 options.Events.OnRedirectToLogin = context =>
                 {

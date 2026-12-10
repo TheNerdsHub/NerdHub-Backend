@@ -16,10 +16,13 @@ internal sealed class LocalAdmin
     internal const string RateLimitPolicy = "local-admin-login";
     private const string IdentityType = "NerdHubLocalAdmin";
     private const string StampClaim = "nerdhub_local_admin_stamp";
+    private static readonly IPNetwork[] PrivateNetworks =
+        [IPNetwork.Parse("10.0.0.0/8"), IPNetwork.Parse("172.16.0.0/12"), IPNetwork.Parse("192.168.0.0/16"),
+            IPNetwork.Parse("fc00::/7")];
     private readonly byte[]? _passwordHash;
     private readonly string? _sessionStamp;
 
-    public LocalAdmin(string? passwordHash)
+    public LocalAdmin(string? passwordHash, bool allowLanHttp)
     {
         if (string.IsNullOrWhiteSpace(passwordHash)) return;
         if (passwordHash.Length != 64 || !passwordHash.All(Uri.IsHexDigit))
@@ -27,13 +30,29 @@ internal sealed class LocalAdmin
 
         _passwordHash = Convert.FromHexString(passwordHash);
         _sessionStamp = Convert.ToHexString(SHA256.HashData(_passwordHash));
+        AllowLanHttp = allowLanHttp;
     }
 
     public bool Enabled => _passwordHash is not null;
+    public bool AllowLanHttp { get; }
 
-    public bool CanSignIn(HttpRequest request) => Enabled &&
-        (request.IsHttps || string.Equals(request.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
-            (IPAddress.TryParse(request.Host.Host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address)));
+    public bool CanSignIn(HttpRequest request)
+    {
+        if (!Enabled) return false;
+        if (request.IsHttps || string.Equals(request.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!IPAddress.TryParse(request.Host.Host.Trim('[', ']'), out var address)) return false;
+        return IPAddress.IsLoopback(address) ||
+            (AllowLanHttp && IsPrivate(address) && IsPrivate(request.HttpContext.Connection.RemoteIpAddress));
+    }
+
+    private static bool IsPrivate(IPAddress? address)
+    {
+        if (address is null) return false;
+        var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        return PrivateNetworks.Any(network => network.Contains(normalized));
+    }
 
     public static bool IsLocal(ClaimsPrincipal? principal) =>
         principal?.Identities.Any(identity => identity.IsAuthenticated && identity.AuthenticationType == IdentityType) is true;

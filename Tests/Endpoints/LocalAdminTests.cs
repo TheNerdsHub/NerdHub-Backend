@@ -4,9 +4,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using NerdHub.Authentication;
@@ -19,12 +20,16 @@ public sealed class LocalAdminTests
     private static readonly string Password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private static readonly string PasswordHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Password)));
 
-    [Fact]
-    public async Task LoopbackLoginGrantsAdminAccessWithTheExistingCsrfPolicy()
+    [Theory]
+    [InlineData("http://localhost", false, true)]
+    [InlineData("http://10.69.1.105", true, false)]
+    [InlineData("https://10.69.1.105", true, true)]
+    public async Task LocalLoginGrantsAdminAccessWithTheExistingCsrfPolicy(
+        string address, bool allowLanHttp, bool secureCookie)
     {
         using var host = new EndpointHost();
-        using var app = LocalAdminApp(host);
-        using var client = CreateClient(app, "http://localhost");
+        using var app = LocalAdminApp(host, allowLanHttp, "10.69.1.50");
+        using var client = CreateClient(app, address);
         var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
         Assert.True(session.GetProperty("loginEnabled").GetBoolean());
 
@@ -39,7 +44,7 @@ public sealed class LocalAdminTests
         Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
         Assert.Equal("/admin", login.Headers.Location?.OriginalString);
         var authCookie = login.Headers.GetValues("Set-Cookie").Single(cookie => cookie.StartsWith("NerdHub.Session="));
-        Assert.Contains("; secure", authCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(secureCookie, authCookie.Contains("; secure", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("; httponly", authCookie, StringComparison.OrdinalIgnoreCase);
         client.DefaultRequestHeaders.Remove("Cookie");
         client.DefaultRequestHeaders.Add("Cookie", $"{formCookie}; {authCookie.Split(';')[0]}");
@@ -51,14 +56,22 @@ public sealed class LocalAdminTests
         client.DefaultRequestHeaders.Add(Access.CsrfHeader, session.GetProperty("csrfToken").GetString());
         using var allowed = await client.PostAsJsonAsync("/api/update-jobs", new { kind = "prices" });
         Assert.Equal(HttpStatusCode.Accepted, allowed.StatusCode);
+
+        using var logout = await client.PostAsync("/api/session/logout", null);
+        Assert.Equal(HttpStatusCode.OK, logout.StatusCode);
+        var deletion = Assert.Single(logout.Headers.GetValues("Set-Cookie"), cookie => cookie.StartsWith("NerdHub.Session=;"));
+        Assert.Equal(secureCookie, deletion.Contains("; secure", StringComparison.OrdinalIgnoreCase));
     }
 
-    [Fact]
-    public async Task PlainLanHttpDisallowsLocalSignIn()
+    [Theory]
+    [InlineData(false, "10.69.1.105", "10.69.1.50")]
+    [InlineData(true, "192.0.2.10", "10.69.1.50")]
+    [InlineData(true, "10.69.1.105", "192.0.2.50")]
+    public async Task PlainHttpRequiresOptInAndPrivateAddresses(bool allowLanHttp, string hostAddress, string remoteAddress)
     {
         using var host = new EndpointHost();
-        using var app = LocalAdminApp(host);
-        using var client = CreateClient(app, "http://192.0.2.10");
+        using var app = LocalAdminApp(host, allowLanHttp, remoteAddress);
+        using var client = CreateClient(app, $"http://{hostAddress}");
         var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
         Assert.False(session.GetProperty("loginEnabled").GetBoolean());
         using var form = await client.GetAsync(LoginPath);
@@ -74,6 +87,7 @@ public sealed class LocalAdminTests
         using var app = host.WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Auth:LocalAdminPasswordSha256", PasswordHash);
+            builder.UseSetting("Auth:LocalAdminAllowLanHttp", "true");
             builder.UseSetting("Auth:Authority", "https://oidc.example.test");
             builder.UseSetting("Auth:ClientId", "client");
             builder.UseSetting("Auth:ClientSecret", "test-secret");
@@ -124,9 +138,26 @@ public sealed class LocalAdminTests
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
     }
 
-    private static WebApplicationFactory<Program> LocalAdminApp(EndpointHost host) =>
+    private static WebApplicationFactory<Program> LocalAdminApp(EndpointHost host, bool allowLanHttp = false,
+        string remoteAddress = "127.0.0.1") =>
         host.WithWebHostBuilder(builder => builder.UseEnvironment("Production")
-            .UseSetting("Auth:LocalAdminPasswordSha256", PasswordHash));
+            .UseSetting("Auth:LocalAdminPasswordSha256", PasswordHash)
+            .UseSetting("Auth:LocalAdminAllowLanHttp", allowLanHttp.ToString())
+            .ConfigureTestServices(services =>
+                services.AddSingleton<IStartupFilter>(new RemoteAddressFilter(IPAddress.Parse(remoteAddress)))));
+
+    private sealed class RemoteAddressFilter(IPAddress address) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, continuePipeline) =>
+            {
+                context.Connection.RemoteIpAddress = address;
+                await continuePipeline(context);
+            });
+            next(app);
+        };
+    }
 
     private static HttpClient CreateClient(WebApplicationFactory<Program> app, string address) =>
         app.CreateClient(new WebApplicationFactoryClientOptions
