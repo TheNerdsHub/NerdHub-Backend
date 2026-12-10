@@ -131,6 +131,7 @@ if (app.Environment.IsDevelopment())
 app.UseForwardedHeaders();
 app.UseResponseCompression();
 app.UseCors("AllowFrontend");
+app.UseRateLimiter();
 app.UseAuthentication();
 
 // No UseHttpsRedirection: the container listens on plain HTTP behind a reverse proxy,

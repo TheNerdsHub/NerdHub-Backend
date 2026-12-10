@@ -29,6 +29,9 @@ public static class Access
         var adminSubject = configuration["Auth:AdminSubject"];
         var oidcEnabled = !string.IsNullOrWhiteSpace(authority) &&
             !string.IsNullOrWhiteSpace(clientId) && !string.IsNullOrWhiteSpace(clientSecret);
+        var localAdmin = new LocalAdmin(oidcEnabled ? null : configuration["Auth:LocalAdminPasswordSha256"]);
+        builder.Services.AddSingleton(localAdmin);
+        localAdmin.AddRateLimiter(builder.Services);
 
         var authentication = builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options =>
@@ -44,6 +47,12 @@ public static class Access
                 options.Events.OnRedirectToAccessDenied = context =>
                 {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return Task.CompletedTask;
+                };
+                options.Events.OnValidatePrincipal = context =>
+                {
+                    if (LocalAdmin.IsLocal(context.Principal) && !localAdmin.IsSessionValid(context))
+                        context.RejectPrincipal();
                     return Task.CompletedTask;
                 };
             })
@@ -78,20 +87,22 @@ public static class Access
         builder.Services.AddAntiforgery(options =>
         {
             options.HeaderName = CsrfHeader;
-            options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+            options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() || localAdmin.Enabled
                 ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
         });
     }
 
     public static void MapNerdHubSession(this WebApplication app)
     {
-        app.MapGet("/api/session", async (HttpContext http, IAntiforgery antiforgery, IAuthenticationSchemeProvider schemes) =>
+        app.MapGet("/api/session", async (HttpContext http, IAntiforgery antiforgery,
+            IAuthenticationSchemeProvider schemes, LocalAdmin localAdmin) =>
         {
             var user = http.User;
             http.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new
             {
-                loginEnabled = await schemes.GetSchemeAsync(OidcScheme) is not null,
+                loginEnabled = localAdmin.CanSignIn(http.Request) ||
+                    await schemes.GetSchemeAsync(OidcScheme) is not null,
                 csrfToken = user.Identity?.IsAuthenticated is true ? antiforgery.GetAndStoreTokens(http).RequestToken : null,
                 communityLinks = new
                 {
@@ -112,11 +123,15 @@ public static class Access
             });
         });
 
-        app.MapGet("/api/session/login", async (IAuthenticationSchemeProvider schemes) =>
+        app.MapGet("/api/session/login", async (HttpContext http, IAntiforgery antiforgery,
+            IAuthenticationSchemeProvider schemes, LocalAdmin localAdmin) =>
         {
-            if (await schemes.GetSchemeAsync(OidcScheme) is null) return Results.NotFound();
-            return Results.Challenge(new AuthenticationProperties { RedirectUri = "/" }, [OidcScheme]);
+            if (await schemes.GetSchemeAsync(OidcScheme) is not null)
+                return Results.Challenge(new AuthenticationProperties { RedirectUri = "/" }, [OidcScheme]);
+            return localAdmin.CanSignIn(http.Request) ? LocalAdmin.LoginForm(http, antiforgery) : Results.NotFound();
         });
+        app.MapPost("/api/session/login", (HttpContext http, IAntiforgery antiforgery, LocalAdmin localAdmin) =>
+            localAdmin.SignIn(http, antiforgery)).RequireRateLimiting(LocalAdmin.RateLimitPolicy);
 
         app.MapPost("/api/session/logout", async (HttpContext http) =>
         {
@@ -133,9 +148,10 @@ public static class Access
         user.Identities.Any(identity => identity.IsAuthenticated && identity.AuthenticationType == BotScheme);
 
     public static bool IsAdmin(ClaimsPrincipal user, string? subject) =>
-        !string.IsNullOrWhiteSpace(subject) && user.Identities.Any(identity =>
+        LocalAdmin.IsLocal(user) ||
+        (!string.IsNullOrWhiteSpace(subject) && user.Identities.Any(identity =>
             identity.IsAuthenticated && identity.AuthenticationType != BotScheme &&
-            string.Equals(identity.FindFirst("sub")?.Value, subject, StringComparison.Ordinal));
+            string.Equals(identity.FindFirst("sub")?.Value, subject, StringComparison.Ordinal)));
 }
 
 public sealed class DiscordBotAuthenticationHandler(
