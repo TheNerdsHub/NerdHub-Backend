@@ -195,26 +195,17 @@ namespace NerdHub.Controllers
             }
         }
 
-        [Authorize(Policy = Access.AdminOrBot)]
+        [Authorize(Policy = Access.Admin)]
         [HttpPost("add-or-update-user-mapping")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(400)] // Bad Request
         [ProducesResponseType(409)] // Account already linked
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping, CancellationToken token)
+        public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping)
         {
             if (userMapping.SteamId.Length != 17 || !userMapping.SteamId.All(char.IsAsciiDigit) ||
                 string.IsNullOrWhiteSpace(userMapping.Username) || userMapping.Username.Length > 80)
                 return BadRequest("A valid Steam ID and username are required.");
-
-            if (Access.IsBot(User))
-            {
-                if (string.IsNullOrEmpty(userMapping.DiscordId) || !userMapping.DiscordId.All(char.IsAsciiDigit))
-                    return BadRequest("A valid Discord ID is required.");
-                if (!await _userMappingService.LinkAsync(userMapping, token))
-                    return Conflict("The Steam or Discord account is already linked to a different account.");
-                return Ok(new { message = "Steam account linked." });
-            }
 
             try
             {

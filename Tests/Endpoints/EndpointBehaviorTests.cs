@@ -45,7 +45,7 @@ public sealed class EndpointBehaviorTests : IDisposable
         using var response = await client.GetAsync("/api/session");
         Assert.True(response.Headers.CacheControl?.NoStore);
         var session = await response.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.False(session.GetProperty("loginEnabled").GetBoolean());
+        Assert.True(session.GetProperty("loginEnabled").GetBoolean());
         Assert.Equal(isAdmin, session.GetProperty("user").GetProperty("isAdmin").GetBoolean());
         Assert.Equal(JsonValueKind.String, session.GetProperty("csrfToken").ValueKind);
         using var logout = await client.PostAsync("/api/session/logout", null);

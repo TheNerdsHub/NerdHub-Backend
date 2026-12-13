@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 
 namespace NerdHub.Tests.Endpoints;
 
@@ -18,8 +19,7 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Version/ready", "public", 200, null },
         { "GET", "/api/Version/releases", "public", 200, null },
         { "GET", "/api/session", "public", 200, null },
-        { "GET", "/api/session/login", "public", 404, null },
-        { "POST", "/api/session/login", "public", 404, null },
+        { "GET", "/api/session/login", "public", 302, null },
         { "POST", "/api/session/logout", "session", 200, null },
         { "GET", "/api/catalog", "public", 200, null },
         { "GET", "/api/catalog/featured", "public", 200, null },
@@ -30,7 +30,7 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Games/{appId}/playtime", "public", 404, null },
         { "POST", "/api/Games/get-usernames", "public", 200, "[]" },
         { "GET", "/api/Games/get-all-usernames", "admin-bot", 200, null },
-        { "POST", "/api/Games/add-or-update-user-mapping", "admin-bot", 200,
+        { "POST", "/api/Games/add-or-update-user-mapping", "admin", 200,
             """{"steamId":"76561198000000001","username":"Unit fixture","discordId":"123"}""" },
         { "POST", "/api/Games/update-game-info/{appid}", "admin", 404, null },
         { "POST", "/api/Games/update-owned-games", "admin", 200, "\"" + SteamId + "\"" },
@@ -61,9 +61,7 @@ public sealed class EndpointContractTests : IDisposable
     [MemberData(nameof(Routes))]
     public async Task EndpointStatusForEachActor(string method, string route, string access, int allowedStatus, string? body)
     {
-        var path = route.Replace("{appid}", "200").Replace("{appId}", "200")
-            .Replace("{operationId}", "missing-job").Replace("{guildId}", "71")
-            .Replace("{id}", "0123456789abcdef01234567");
+        var path = ExamplePath(route);
         foreach (var actor in Enum.GetValues<Actor>())
         {
             using var client = await _host.ClientAsync(actor);
@@ -73,6 +71,56 @@ public sealed class EndpointContractTests : IDisposable
                 $"{method} {path} as {actor}: expected {status}, got {(int)response.StatusCode}. " +
                 await response.Content.ReadAsStringAsync());
         }
+    }
+
+    private static string ExamplePath(string route) => route.Replace("{appid}", "200").Replace("{appId}", "200")
+            .Replace("{operationId}", "missing-job").Replace("{guildId}", "71")
+            .Replace("{id}", "0123456789abcdef01234567");
+
+    [Fact]
+    public async Task OpenInstallationAllowsAllBrowserOperationsWithoutAnIdentity()
+    {
+        using var host = new EndpointHost(oidc: false);
+        using var client = host.CreateClient(new() { AllowAutoRedirect = false });
+        var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
+        Assert.False(session.GetProperty("loginEnabled").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, session.GetProperty("user").ValueKind);
+        using var missingToken = await Send(client, "POST", "/api/update-jobs", """{"kind":"prices"}""");
+        Assert.Equal(400, (int)missingToken.StatusCode);
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", session.GetProperty("csrfToken").GetString());
+        foreach (var row in Routes)
+        {
+            var path = ExamplePath((string)row[1]!);
+            var expected = path is "/api/session/login" or "/api/session/logout" ? 404 : (int)row[3]!;
+            using var response = await Send(client, (string)row[0]!, path, (string?)row[4]);
+            Assert.True((int)response.StatusCode == expected, $"{path}: expected {expected}, got {response.StatusCode}");
+        }
+
+        using var bot = await host.ClientAsync(Actor.Bot);
+        using var capture = await Send(bot, "POST", "/api/Quotes", """{"quoteText":"Fixture"}""");
+        Assert.Equal(201, (int)capture.StatusCode);
+        using var denied = await Send(bot, "POST", "/api/Games/add-or-update-user-mapping", "{}");
+        Assert.Equal(401, (int)denied.StatusCode);
+    }
+
+    [Fact]
+    public void IncompleteOidcConfigurationDoesNotOpenAccess()
+    {
+        using var app = _host.WithWebHostBuilder(builder => builder.UseSetting("Auth:ClientSecret", ""));
+        var error = Assert.Throws<InvalidOperationException>(() => app.CreateClient());
+        Assert.Contains("Auth:ClientSecret", error.Message);
+    }
+
+    [Fact]
+    public async Task PrivateHttpInstallationCanWriteWithoutSigningIn()
+    {
+        using var host = new EndpointHost(oidc: false);
+        using var production = host.WithWebHostBuilder(builder => builder.UseEnvironment("Production"));
+        using var client = production.CreateClient(new() { BaseAddress = new Uri("http://192.168.1.10") });
+        var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", session.GetProperty("csrfToken").GetString());
+        using var response = await Send(client, "POST", "/api/update-jobs", """{"kind":"prices"}""");
+        Assert.Equal(202, (int)response.StatusCode);
     }
 
     [Fact]

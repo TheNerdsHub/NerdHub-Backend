@@ -29,7 +29,7 @@ builder.Services
     .AddJsonOptions(options => JsonDefaults.Apply(options.JsonSerializerOptions));
 builder.Services.AddMemoryCache();
 builder.Services.AddResponseCompression(options => options.EnableForHttps = true);
-builder.AddNerdHubAccess();
+var oidcEnabled = builder.AddNerdHubAccess();
 var keyDirectory = builder.Configuration["Auth:DataProtectionPath"];
 if (!string.IsNullOrWhiteSpace(keyDirectory))
     builder.Services.AddDataProtection().SetApplicationName("NerdHub")
@@ -137,7 +137,6 @@ if (app.Environment.IsDevelopment())
 app.UseForwardedHeaders();
 app.UseResponseCompression();
 app.UseCors("AllowFrontend");
-app.UseRateLimiter();
 app.UseAuthentication();
 
 // No UseHttpsRedirection: the container listens on plain HTTP behind a reverse proxy,
@@ -146,7 +145,8 @@ app.UseAuthorization();
 app.Use(async (context, next) =>
 {
     if (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
-        context.User.Identity?.IsAuthenticated is true && !Access.IsBot(context.User))
+        !Access.IsBot(context.User) && (context.User.Identity?.IsAuthenticated is true ||
+            (!oidcEnabled && context.GetEndpoint()?.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAuthorizeData>() is not null)))
     {
         var antiforgery = context.RequestServices.GetRequiredService<IAntiforgery>();
         if (!await antiforgery.IsRequestValidAsync(context))
@@ -179,7 +179,7 @@ app.MapGet("/api/info", (IConfiguration configuration) => new
 }).WithName("GetApiInfo");
 
 app.MapControllers();
-app.MapNerdHubSession();
+app.MapNerdHubSession(oidcEnabled);
 app.MapFallback("/api/{**path}", () => Results.NotFound());
 var webRoot = app.Environment.WebRootPath ?? "wwwroot";
 if (File.Exists(Path.Combine(webRoot, "200.html")))

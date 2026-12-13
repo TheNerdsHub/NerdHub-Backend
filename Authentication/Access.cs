@@ -20,7 +20,7 @@ public static class Access
     public const string OidcScheme = "NerdHubOidc";
     public const string CsrfHeader = "X-CSRF-TOKEN";
 
-    public static void AddNerdHubAccess(this WebApplicationBuilder builder)
+    public static bool AddNerdHubAccess(this WebApplicationBuilder builder)
     {
         var configuration = builder.Configuration;
         var authority = configuration["Auth:Authority"];
@@ -29,16 +29,14 @@ public static class Access
         var adminSubject = configuration["Auth:AdminSubject"];
         var oidcEnabled = !string.IsNullOrWhiteSpace(authority) &&
             !string.IsNullOrWhiteSpace(clientId) && !string.IsNullOrWhiteSpace(clientSecret);
-        var localAdmin = new LocalAdmin(oidcEnabled ? null : configuration["Auth:LocalAdminPasswordSha256"],
-            !oidcEnabled && configuration.GetValue<bool>("Auth:LocalAdminAllowLanHttp"));
-        builder.Services.AddSingleton(localAdmin);
-        localAdmin.AddRateLimiter(builder.Services);
+        if (!oidcEnabled && new[] { authority, clientId, clientSecret }.Any(value => !string.IsNullOrWhiteSpace(value)))
+            throw new InvalidOperationException("Configure Auth:Authority, Auth:ClientId and Auth:ClientSecret together or leave all three blank.");
 
         var authentication = builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options =>
             {
                 options.Cookie.Name = "NerdHub.Session";
-                options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() || localAdmin.AllowLanHttp
+                options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
                     ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
                 options.Events.OnRedirectToLogin = context =>
                 {
@@ -52,7 +50,7 @@ public static class Access
                 };
                 options.Events.OnValidatePrincipal = context =>
                 {
-                    if (LocalAdmin.IsLocal(context.Principal) && !localAdmin.IsSessionValid(context))
+                    if (!oidcEnabled || string.IsNullOrWhiteSpace(context.Principal?.FindFirstValue("sub")))
                         context.RejectPrincipal();
                     return Task.CompletedTask;
                 };
@@ -74,37 +72,40 @@ public static class Access
             });
         }
 
+        // Open access applies to browsers only. A supplied bot token still needs to be valid.
+        bool OpenBrowser(AuthorizationHandlerContext context) =>
+            !oidcEnabled && context.Resource is HttpContext http && !http.Request.Headers.ContainsKey("Authorization");
+
         builder.Services.AddAuthorizationBuilder()
-            .AddPolicy(Admin, policy => policy.RequireAuthenticatedUser()
-                .RequireAssertion(context => IsAdmin(context.User, adminSubject)))
+            .AddPolicy(Admin, policy => policy.RequireAssertion(context =>
+                OpenBrowser(context) || IsAdmin(context.User, adminSubject)))
             .AddPolicy(MemberOrBot, policy => policy
                 .AddAuthenticationSchemes(CookieAuthenticationDefaults.AuthenticationScheme, BotScheme)
-                .RequireAuthenticatedUser())
+                .RequireAssertion(context => OpenBrowser(context) || context.User.Identity?.IsAuthenticated == true))
             .AddPolicy(AdminOrBot, policy => policy
                 .AddAuthenticationSchemes(CookieAuthenticationDefaults.AuthenticationScheme, BotScheme)
-                .RequireAuthenticatedUser()
-                .RequireAssertion(context => IsAdmin(context.User, adminSubject) || IsBot(context.User)));
+                .RequireAssertion(context => OpenBrowser(context) || IsAdmin(context.User, adminSubject) || IsBot(context.User)));
 
         builder.Services.AddAntiforgery(options =>
         {
             options.HeaderName = CsrfHeader;
-            options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() || localAdmin.Enabled
+            options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() || !oidcEnabled
                 ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
         });
+        return oidcEnabled;
     }
 
-    public static void MapNerdHubSession(this WebApplication app)
+    public static void MapNerdHubSession(this WebApplication app, bool oidcEnabled)
     {
-        app.MapGet("/api/session", async (HttpContext http, IAntiforgery antiforgery,
-            IAuthenticationSchemeProvider schemes, LocalAdmin localAdmin) =>
+        app.MapGet("/api/session", (HttpContext http, IAntiforgery antiforgery) =>
         {
             var user = http.User;
             http.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new
             {
-                loginEnabled = localAdmin.CanSignIn(http.Request) ||
-                    await schemes.GetSchemeAsync(OidcScheme) is not null,
-                csrfToken = user.Identity?.IsAuthenticated is true ? antiforgery.GetAndStoreTokens(http).RequestToken : null,
+                loginEnabled = oidcEnabled,
+                csrfToken = !oidcEnabled || user.Identity?.IsAuthenticated is true
+                    ? antiforgery.GetAndStoreTokens(http).RequestToken : null,
                 communityLinks = new
                 {
                     calendar = CommunityLink(app.Configuration["Community:Calendar"]),
@@ -124,15 +125,10 @@ public static class Access
             });
         });
 
-        app.MapGet("/api/session/login", async (HttpContext http, IAntiforgery antiforgery,
-            IAuthenticationSchemeProvider schemes, LocalAdmin localAdmin) =>
-        {
-            if (await schemes.GetSchemeAsync(OidcScheme) is not null)
-                return Results.Challenge(new AuthenticationProperties { RedirectUri = "/" }, [OidcScheme]);
-            return localAdmin.CanSignIn(http.Request) ? LocalAdmin.LoginForm(http, antiforgery) : Results.NotFound();
-        });
-        app.MapPost("/api/session/login", (HttpContext http, IAntiforgery antiforgery, LocalAdmin localAdmin) =>
-            localAdmin.SignIn(http, antiforgery)).RequireRateLimiting(LocalAdmin.RateLimitPolicy);
+        if (!oidcEnabled) return;
+
+        app.MapGet("/api/session/login", () =>
+            Results.Challenge(new AuthenticationProperties { RedirectUri = "/" }, [OidcScheme]));
 
         app.MapPost("/api/session/logout", async (HttpContext http) =>
         {
@@ -149,10 +145,9 @@ public static class Access
         user.Identities.Any(identity => identity.IsAuthenticated && identity.AuthenticationType == BotScheme);
 
     public static bool IsAdmin(ClaimsPrincipal user, string? subject) =>
-        LocalAdmin.IsLocal(user) ||
-        (!string.IsNullOrWhiteSpace(subject) && user.Identities.Any(identity =>
+        !string.IsNullOrWhiteSpace(subject) && user.Identities.Any(identity =>
             identity.IsAuthenticated && identity.AuthenticationType != BotScheme &&
-            string.Equals(identity.FindFirst("sub")?.Value, subject, StringComparison.Ordinal)));
+            string.Equals(identity.FindFirst("sub")?.Value, subject, StringComparison.Ordinal));
 }
 
 public sealed class DiscordBotAuthenticationHandler(

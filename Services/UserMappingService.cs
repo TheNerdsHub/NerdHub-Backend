@@ -40,25 +40,6 @@ namespace NerdHub.Services
                 .ToListAsync(token);
         }
 
-        public async Task<bool> LinkAsync(UserMapping account, CancellationToken token)
-        {
-            var filter = Builders<UserMapping>.Filter;
-            var claim = filter.Eq(mapping => mapping.SteamId, account.SteamId) &
-                filter.Or(filter.Eq(mapping => mapping.DiscordId, account.DiscordId), filter.Eq(mapping => mapping.DiscordId, null),
-                    filter.Eq(mapping => mapping.DiscordId, ""));
-            var update = Builders<UserMapping>.Update.Set(mapping => mapping.DiscordId, account.DiscordId)
-                .Set(mapping => mapping.Username, account.Username).Set(mapping => mapping.Nickname, account.Nickname);
-            try
-            {
-                await _userMappings.UpdateOneAsync(claim, update, new UpdateOptions { IsUpsert = true }, token);
-                return true;
-            }
-            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
-            {
-                return false;
-            }
-        }
-
         public async Task AddOrUpdateUserMappingAsync(string steamId, string username, string? nickname = null, string? discordId = null)
         {
             try

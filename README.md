@@ -142,7 +142,12 @@ The unified app image builds from this checkout and NerdHub-Frontend through the
 alongside the API. The original game endpoints remain available for the Discord bot.
 The web library uses `/api/catalog`, and the quote archive uses `/api/Quotes/page`.
 
-Set `Auth__Authority`, `Auth__ClientId`, and `Auth__ClientSecret` to enable OIDC.
+Without OIDC, everyone who can reach the application has access to quotes and
+administration. Use this mode only on a trusted network. Browser writes to managed
+resources still need the cookie and `csrfToken` from `GET /api/session`. Send the
+token in `X-CSRF-TOKEN`. The session returns `loginEnabled: false` and `user: null`.
+
+Set `Auth__Authority`, `Auth__ClientId`, and `Auth__ClientSecret` together to enable OIDC.
 Set `Auth__AdminSubject` to the authenticated administrator's `sub` claim.
 The Discord process uses `Auth__DiscordApiToken` as its bearer credential.
 For HTTPS termination, set `Auth__TrustedProxy` to the immediate trusted proxy IP.

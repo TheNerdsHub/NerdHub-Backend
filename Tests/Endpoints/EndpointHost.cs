@@ -43,8 +43,11 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
     public Func<Uri, HttpResponseMessage> SteamResponse { get; set; } = _ =>
         new(HttpStatusCode.OK) { Content = new StringContent("""{"response":{"game_count":0,"games":[]}}""") };
 
-    public EndpointHost()
+    private readonly bool _oidc;
+
+    public EndpointHost(bool oidc = true)
     {
+        _oidc = oidc;
         _mongo.Setup(client => client.GetDatabase("NH-Games", null)).Returns(_gamesDb.Object);
         _mongo.Setup(client => client.GetDatabase("NH-Quotes", null)).Returns(_quotesDb.Object);
         _mongo.Setup(client => client.GetDatabase("admin", null)).Returns(_adminDb.Object);
@@ -78,9 +81,9 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         builder.UseWebRoot(Path.Combine(AppContext.BaseDirectory, "endpoint-test-web-root"));
         builder.UseSetting("Auth:AdminSubject", AdminSubject);
         builder.UseSetting("Auth:DiscordApiToken", BotToken);
-        builder.UseSetting("Auth:Authority", "");
-        builder.UseSetting("Auth:ClientId", "");
-        builder.UseSetting("Auth:ClientSecret", "");
+        builder.UseSetting("Auth:Authority", _oidc ? "https://fixture.invalid" : "");
+        builder.UseSetting("Auth:ClientId", _oidc ? "fixture" : "");
+        builder.UseSetting("Auth:ClientSecret", _oidc ? "fixture-secret" : "");
         builder.UseSetting("Auth:DataProtectionPath", "");
         builder.ConfigureLogging(logging => logging.ClearProviders());
         builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(
@@ -90,6 +93,11 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             }));
         builder.ConfigureTestServices(services =>
         {
+            services.Configure<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions>(
+                Access.OidcScheme, options => options.Configuration = new()
+                {
+                    AuthorizationEndpoint = "https://fixture.invalid/authorize"
+                });
             services.RemoveAll<IMongoClient>();
             services.AddSingleton(_mongo.Object);
             // The unit harness supplies Mongo results and inspects queued jobs directly.
