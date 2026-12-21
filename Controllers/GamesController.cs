@@ -26,6 +26,20 @@ namespace NerdHub.Controllers
         }
 
         [Authorize(Policy = Access.Admin)]
+        [HttpGet("blacklist")]
+        public async Task<int[]> GetBlacklist(CancellationToken token) =>
+            (await _steamService.GetBlacklistAsync(token)).Order().ToArray();
+
+        [Authorize(Policy = Access.Admin)]
+        [HttpDelete("blacklist/{appId}")]
+        public async Task<IActionResult> RemoveFromBlacklist(int appId, CancellationToken token)
+        {
+            if (appId <= 0) return BadRequest("App IDs must be positive.");
+            await _steamService.RemoveFromBlacklistAsync(appId, token);
+            return NoContent();
+        }
+
+        [Authorize(Policy = Access.Admin)]
         [HttpPost("update-owned-games")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(400)] // Bad Request

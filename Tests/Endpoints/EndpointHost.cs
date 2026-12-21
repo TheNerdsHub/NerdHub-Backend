@@ -63,6 +63,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Aggregate<GameDetails, CatalogCard>(Games);
         Aggregate<GameDetails, GameDetails>(Games);
         Aggregate<Quote, Quote>(Quotes);
+        Delete(Blacklist, 0);
         Delete(Quotes, 0);
         Delete(Categories, 0);
         Categories.Setup(collection => collection.FindOneAndUpdateAsync(

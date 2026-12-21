@@ -169,6 +169,17 @@ It returns `202 Accepted` and a status URL. Poll that URL for progress, terminal
 status and the result. Identical active requests share one job. Existing game
 and update routes remain available for older clients.
 
+Admins can review failed App IDs after a library sync. While the result is
+available, `POST /api/update-jobs/{operationId}/blacklist` accepts a JSON array
+of App IDs from that sync's `failedToFetchGameDetails`. The endpoint rejects
+the entire selection if any ID is ineligible. It returns counts for `added`
+and `alreadyListed`. Future library syncs and game detail refreshes skip
+blacklisted games. Price updates ignore the blacklist and cannot add to it.
+
+Admins can list sorted App IDs with `GET /api/Games/blacklist`. Removing one
+with `DELETE /api/Games/blacklist/{appId}` returns 204 even if already absent.
+The next sync or details refresh can retry the game.
+
 The Discord bot's bounded game queries live under `/api/game-lookup`.
 `/api/Version` reports the deployed app build from local metadata.
 `/api/Version/health` checks process liveness, and `/api/Version/ready` checks MongoDB.

@@ -59,6 +59,7 @@ public class MongoIndexInitializer : IHostedService
             new CreateIndexOptions { Name = "quotes_by_timestamp" });
 
         var mappings = _client.GetDatabase("NH-Games").GetCollection<UserMapping>("UserMappings");
+        var blacklist = _client.GetDatabase("NH-Games").GetCollection<BlacklistedAppId>("appBlacklist");
         var jobs = _client.GetDatabase("NH-Games").GetCollection<UpdateJob>("updateJobs");
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
@@ -82,6 +83,10 @@ public class MongoIndexInitializer : IHostedService
                         Unique = true,
                         PartialFilterExpression = UserMappingService.LinkedDiscordAccounts
                     }), cancellationToken: cancellationToken);
+                await blacklist.Indexes.CreateOneAsync(new CreateIndexModel<BlacklistedAppId>(
+                    Builders<BlacklistedAppId>.IndexKeys.Ascending(entry => entry.AppId),
+                    new CreateIndexOptions { Name = "unique_blacklisted_app", Unique = true, Sparse = true }),
+                    cancellationToken: cancellationToken);
                 await jobs.Indexes.CreateManyAsync([
                     new CreateIndexModel<UpdateJob>(Builders<UpdateJob>.IndexKeys.Ascending(job => job.ExpiresAt),
                         new CreateIndexOptions { Name = "expire_completed_jobs", ExpireAfter = TimeSpan.Zero }),

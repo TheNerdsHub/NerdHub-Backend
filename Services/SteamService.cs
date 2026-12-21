@@ -34,7 +34,22 @@ namespace NerdHub.Services
             _blacklistedAppIdsCollection = database.GetCollection<BlacklistedAppId>("appBlacklist");
         }
 
-        private async Task<HashSet<int>> GetBlacklistAsync(CancellationToken token) =>
+        public async Task<int> BlacklistAppsAsync(int[] appIds, CancellationToken token)
+        {
+            var now = DateTime.UtcNow.ToString("o");
+            var writes = appIds.Select(id => new UpdateOneModel<BlacklistedAppId>(
+                Builders<BlacklistedAppId>.Filter.Eq(entry => entry.AppId, id),
+                Builders<BlacklistedAppId>.Update.SetOnInsert(entry => entry.LastModifiedTime, now))
+                { IsUpsert = true });
+            var result = await _blacklistedAppIdsCollection.BulkWriteAsync(writes,
+                new BulkWriteOptions { IsOrdered = false }, token);
+            return result.Upserts.Count;
+        }
+
+        public Task RemoveFromBlacklistAsync(int appId, CancellationToken token) =>
+            _blacklistedAppIdsCollection.DeleteOneAsync(entry => entry.AppId == appId, token);
+
+        public async Task<HashSet<int>> GetBlacklistAsync(CancellationToken token) =>
             (await _blacklistedAppIdsCollection.Find(_ => true).Project(entry => entry.AppId).ToListAsync(token)).ToHashSet();
 
         private async Task<string> FetchWithRetryAndRateLimitAsync(HttpClient client, string url,

@@ -16,6 +16,25 @@ public sealed class EndpointBehaviorTests : IDisposable
     private readonly EndpointHost _host = new();
 
     [Theory]
+    [InlineData(UpdateJobKind.Prices, 100, 409)]
+    [InlineData(UpdateJobKind.Metadata, 100, 409)]
+    [InlineData(UpdateJobKind.Libraries, 50, 409)]
+    [InlineData(UpdateJobKind.Libraries, 100, 400)]
+    public async Task RejectsInvalidBlacklistRequests(UpdateJobKind kind, int progress, int expected)
+    {
+        var job = new UpdateJob
+        {
+            Kind = kind, Progress = new() { Progress = progress },
+            ResultJson = """{"failedToFetchGameDetails":[123],"failedAppIds":[456]}"""
+        };
+        EndpointHost.Find(_host.Jobs, job);
+        using var client = await _host.ClientAsync(Actor.Admin);
+        using var response = await client.PostAsJsonAsync($"/api/update-jobs/{job.Id}/blacklist", new[] { 123, 456 });
+        Assert.Equal(expected, (int)response.StatusCode);
+        _host.Blacklist.VerifyNoOtherCalls();
+    }
+
+    [Theory]
     [InlineAutoData(true)]
     [InlineAutoData(false)]
     public async Task HealthAndServiceMetadataReflectDatabaseState(bool ready, Guid trace)

@@ -48,6 +48,26 @@ public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
         return AcceptedAtAction(nameof(Status), new { operationId }, new { operationId });
     }
 
+    [HttpPost("{operationId}/blacklist")]
+    public async Task<IActionResult> Blacklist(string operationId, [FromBody] int[] appIds,
+        [FromServices] SteamService steam, CancellationToken token)
+    {
+        var job = await jobs.GetAsync(operationId, token);
+        if (job is null || job.ExpiresAt <= DateTime.UtcNow)
+            return NotFound("This sync result has expired. Run another library sync.");
+        if (job.Kind != UpdateJobKind.Libraries || job.Progress.Progress != 100 || job.ResultJson is null)
+            return Conflict("Choose a finished library sync.");
+
+        var result = JsonSerializer.Deserialize<UpdateOwnedGamesResult>(job.ResultJson, JsonDefaults.CreateResponseOptions());
+        var failed = result?.FailedToFetchGameDetails.ToHashSet() ?? [];
+        var selected = appIds.Distinct().ToArray();
+        if (selected.Length == 0 || selected.Any(id => id <= 0 || !failed.Contains(id)))
+            return BadRequest("Select only App IDs whose game details failed during this sync.");
+
+        var added = await steam.BlacklistAppsAsync(selected, token);
+        return Ok(new { added, alreadyListed = selected.Length - added });
+    }
+
     [HttpGet("{operationId}")]
     public async Task<IActionResult> Status(string operationId, CancellationToken token)
     {
