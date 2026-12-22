@@ -262,7 +262,13 @@ namespace NerdHub.Services
             {
                 try
                 {
-                    if (await UpdateGameInfoAsync(id, operationId, blacklist, client, token) is not null)
+                    if (blacklist.Contains(id))
+                    {
+                        result.SkippedGamesCount++;
+                        result.SkippedAppIds.Add(id);
+                        result.SkippedDueToBlacklist.Add(id);
+                    }
+                    else if (await UpdateGameInfoAsync(id, operationId, blacklist, client, token) is not null)
                         result.UpdatedGamesCount++;
                     else
                         result.FailedGamesCount++;
@@ -273,7 +279,7 @@ namespace NerdHub.Services
                     result.FailedGamesCount++;
                     result.FailedAppIds.Add(id);
                 }
-                var processed = result.UpdatedGamesCount + result.FailedGamesCount;
+                var processed = result.UpdatedGamesCount + result.FailedGamesCount + result.SkippedGamesCount;
                 _progressTracker.SetProgress(operationId, 99 * processed / ids.Count, "Updating game metadata",
                     $"Processed {processed} of {ids.Count} Steam games.");
             }
@@ -424,9 +430,12 @@ namespace NerdHub.Services
                     .Include(game => game.IsFree).Include(game => game.PriceOverview).Include(game => game.PriceObservation))
                 .ToListAsync(token);
             var result = new UpdateGamePricesResult { TotalGamesCount = games.Count };
-            var processed = 0;
+            var blacklist = await GetBlacklistAsync(token);
+            result.SkippedDueToBlacklist = games.Select(game => game.Appid!.Value).Where(blacklist.Contains).ToList();
+            result.SkippedAppIds.AddRange(result.SkippedDueToBlacklist);
+            var processed = result.SkippedAppIds.Count;
 
-            foreach (var batch in games.Chunk(batchSize))
+            foreach (var batch in games.Where(game => !blacklist.Contains(game.Appid!.Value)).Chunk(batchSize))
             {
                 var ids = string.Join(",", batch.Select(game => game.Appid));
                 JsonDocument? document = null;
@@ -442,6 +451,7 @@ namespace NerdHub.Services
 
                 using (document)
                 {
+                    if (document?.RootElement.ValueKind != JsonValueKind.Object) result.FailedBatchCount++;
                     var writes = new List<WriteModel<GameDetails>>();
                     foreach (var existing in batch)
                     {
@@ -453,6 +463,8 @@ namespace NerdHub.Services
                         {
                             result.FailedGamesCount++;
                             result.FailedAppIds.Add(id);
+                            if (document is not null && SteamPrices.StoreLookupFailed(document.RootElement, id))
+                                result.StoreLookupFailures.Add(id);
                             if (existing.PriceOverview is not null) status = PriceObservation.Stale;
                         }
                         else if (status == PriceObservation.Free) result.FreeGamesCount++;

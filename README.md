@@ -169,16 +169,25 @@ It returns `202 Accepted` and a status URL. Poll that URL for progress, terminal
 status and the result. Identical active requests share one job. Existing game
 and update routes remain available for older clients.
 
-Admins can review failed App IDs after a library sync. While the result is
-available, `POST /api/update-jobs/{operationId}/blacklist` accepts a JSON array
-of App IDs from that sync's `failedToFetchGameDetails`. The endpoint rejects
-the entire selection if any ID is ineligible. It returns counts for `added`
-and `alreadyListed`. Future library syncs and game detail refreshes skip
-blacklisted games. Price updates ignore the blacklist and cannot add to it.
+Admins can review failed lookups after library syncs and price updates.
+While a finished result is available, `POST /api/update-jobs/{operationId}/blacklist`
+accepts a JSON array of IDs from `failedToFetchGameDetails` for libraries or
+`storeLookupFailures` for prices. Only an explicit Steam `success: false` for
+an individual App ID qualifies for price review. This can be temporary. Check
+the store links before adding an ID. Failed requests, missing entries, malformed
+prices and unexpected currencies do not qualify. Older pricing jobs lack this
+distinction and require a fresh price update to use bulk review.
 
-Admins can list sorted App IDs with `GET /api/Games/blacklist`. Removing one
-with `DELETE /api/Games/blacklist/{appId}` returns 204 even if already absent.
-The next sync or details refresh can retry the game.
+Use `GET /api/Games/blacklist` to list sorted IDs and `POST /api/Games/blacklist`
+with a single positive JSON integer to add a verified ID manually. Both addition
+routes return counts for `added` and `alreadyListed`. The bulk route rejects
+the entire selection if any ID is ineligible.
+
+Library syncs, catalog detail refreshes and price updates skip blacklisted IDs.
+Existing games and their saved prices remain in the database. Price results
+include `skippedDueToBlacklist` in the skipped count. Removing an ID with
+`DELETE /api/Games/blacklist/{appId}` returns 204 even if already absent.
+The next update can retry the game.
 
 The Discord bot's bounded game queries live under `/api/game-lookup`.
 `/api/Version` reports the deployed app build from local metadata.

@@ -31,6 +31,15 @@ namespace NerdHub.Controllers
             (await _steamService.GetBlacklistAsync(token)).Order().ToArray();
 
         [Authorize(Policy = Access.Admin)]
+        [HttpPost("blacklist")]
+        public async Task<IActionResult> AddToBlacklist([FromBody] int appId, CancellationToken token)
+        {
+            if (appId <= 0) return BadRequest("App IDs must be positive.");
+            var added = await _steamService.BlacklistAppsAsync([appId], token);
+            return Ok(new { added, alreadyListed = 1 - added });
+        }
+
+        [Authorize(Policy = Access.Admin)]
         [HttpDelete("blacklist/{appId}")]
         public async Task<IActionResult> RemoveFromBlacklist(int appId, CancellationToken token)
         {

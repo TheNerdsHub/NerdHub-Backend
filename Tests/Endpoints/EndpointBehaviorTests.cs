@@ -16,7 +16,7 @@ public sealed class EndpointBehaviorTests : IDisposable
     private readonly EndpointHost _host = new();
 
     [Theory]
-    [InlineData(UpdateJobKind.Prices, 100, 409)]
+    [InlineData(UpdateJobKind.Prices, 100, 400)]
     [InlineData(UpdateJobKind.Metadata, 100, 409)]
     [InlineData(UpdateJobKind.Libraries, 50, 409)]
     [InlineData(UpdateJobKind.Libraries, 100, 400)]

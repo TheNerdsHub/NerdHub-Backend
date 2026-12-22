@@ -21,6 +21,13 @@ public sealed class SteamStoreRegion
 
 internal static class SteamPrices
 {
+    // A missing batch, malformed price or currency mismatch says nothing about store availability.
+    public static bool StoreLookupFailed(JsonElement root, int appId) =>
+        root.ValueKind == JsonValueKind.Object &&
+        root.TryGetProperty(appId.ToString(System.Globalization.CultureInfo.InvariantCulture), out var app) &&
+        app.ValueKind == JsonValueKind.Object &&
+        app.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False;
+
     public static bool IsValid(PriceOverview price, string currency) =>
         string.Equals(price.Currency, currency, StringComparison.OrdinalIgnoreCase) &&
         price is { Final: >= 0, Initial: >= 0, DiscountPercent: >= 0 and <= 100 };

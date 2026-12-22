@@ -6,6 +6,18 @@ namespace NerdHub.Tests;
 
 public class SteamPricingTests
 {
+    [Theory]
+    [InlineData("""{"4":{"success":false}}""", true)]
+    [InlineData("""{"4":{"success":true,"data":[]}}""", false)]
+    [InlineData("""{"4":{"success":null}}""", false)]
+    [InlineData("""{"5":{"success":false}}""", false)]
+    [InlineData("null", false)]
+    public void OnlyExplicitSteamFailuresQualifyForReview(string response, bool expected)
+    {
+        using var json = JsonDocument.Parse(response);
+        Assert.Equal(expected, SteamPrices.StoreLookupFailed(json.RootElement, 4));
+    }
+
     [Fact]
     public void PriceOnlyBatchCanReturnAnEmptyArrayForFreeGames()
     {
