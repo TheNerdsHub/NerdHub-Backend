@@ -100,6 +100,17 @@ by pasting in whatever the code now emits.
     VERSION="dev-prerelease"
     ```
 
+### IGDB Metadata
+
+The admin console lists catalog games without a metadata provider and flags entries waiting
+for a Steam metadata sync. For non-Steam games, search IGDB from the queue and choose a
+match. NerdHub stores the IGDB ID and fills available descriptions, covers, genres, release dates,
+developers, and publishers. Existing descriptions and covers take priority.
+
+Register a [Twitch developer application](https://api-docs.igdb.com/#getting-started) and set
+`Igdb__ClientId` and `Igdb__ClientSecret` in the backend environment. The queue is available
+without credentials. For Compose, use `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` instead.
+
 ### Running Locally
 
 To run the backend service locally, execute the following command from the root of the repository:

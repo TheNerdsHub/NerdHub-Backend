@@ -89,6 +89,10 @@ public class GameDetails
     public bool? NeedsSteamMetadata { get; set; }
 
     [BsonIgnoreIfNull]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? IgdbId { get; set; }
+
+    [BsonIgnoreIfNull]
     [JsonIgnore]
     public List<string>? ManualFields { get; set; }
 

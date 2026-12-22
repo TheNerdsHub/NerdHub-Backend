@@ -46,10 +46,14 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         new(HttpStatusCode.OK) { Content = new StringContent("""{"response":{"game_count":0,"games":[]}}""") };
 
     private readonly bool _oidc;
+    private readonly HttpMessageHandler? _igdb;
+    private readonly HttpMessageHandler? _imgproxy;
 
-    public EndpointHost(bool oidc = true)
+    public EndpointHost(bool oidc = true, HttpMessageHandler? igdb = null, HttpMessageHandler? imgproxy = null)
     {
         _oidc = oidc;
+        _igdb = igdb;
+        _imgproxy = imgproxy;
         _mongo.Setup(client => client.GetDatabase("NH-Games", null)).Returns(_gamesDb.Object);
         _mongo.Setup(client => client.GetDatabase("NH-Quotes", null)).Returns(_quotesDb.Object);
         _mongo.Setup(client => client.GetDatabase("admin", null)).Returns(_adminDb.Object);
@@ -106,7 +110,10 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(
             new Dictionary<string, string?> {
                 ["Steam:ApiKey"] = "fixture-key", ["Version"] = "endpoint-tests",
-                ["ReleaseStatus:DiscordVersionUrl"] = ""
+                ["ReleaseStatus:DiscordVersionUrl"] = "",
+                ["ImageProxy:Url"] = _imgproxy is null ? "" : "/images",
+                ["Igdb:ClientId"] = _igdb is null ? "" : "fixture-igdb",
+                ["Igdb:ClientSecret"] = _igdb is null ? "" : "fixture-igdb-secret"
             }));
         builder.ConfigureTestServices(services =>
         {
@@ -120,6 +127,10 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             // The unit harness supplies Mongo results and inspects queued jobs directly.
             services.RemoveAll<IHostedService>();
             services.AddHttpClient("steam").ConfigurePrimaryHttpMessageHandler(() => new SteamHandler(this));
+            if (_igdb is not null)
+                services.AddHttpClient("igdb").ConfigurePrimaryHttpMessageHandler(() => _igdb);
+            if (_imgproxy is not null)
+                services.AddHttpClient("imgproxy").ConfigurePrimaryHttpMessageHandler(() => _imgproxy);
             services.AddHttpClient("release-registry").ConfigurePrimaryHttpMessageHandler(() => new OfflineRegistry());
         });
     }

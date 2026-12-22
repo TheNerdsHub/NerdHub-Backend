@@ -29,6 +29,7 @@ builder.Services
     .AddJsonOptions(options => JsonDefaults.Apply(options.JsonSerializerOptions));
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<GameMerges>();
+builder.Services.AddSingleton<IgdbClient>();
 builder.Services.AddResponseCompression(options => options.EnableForHttps = true);
 var oidcEnabled = builder.AddNerdHubAccess();
 var keyDirectory = builder.Configuration["Auth:DataProtectionPath"];
@@ -52,11 +53,19 @@ builder.Services.AddHttpClient("steam", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(30);
 }).RemoveAllLoggers();
+builder.Services.AddHttpClient("igdb", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .RemoveAllLoggers();
 builder.Services.AddHttpClient("release-registry", client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["ReleaseStatus:RegistryOrigin"] ?? "https://ghcr.io");
 }).RemoveAllLoggers();
 builder.Services.AddHttpClient("discord-version", client => client.Timeout = TimeSpan.FromSeconds(2));
+builder.Services.AddHttpClient("imgproxy", client =>
+{
+    client.BaseAddress = new Uri("http://imgproxy:8080");
+    client.Timeout = TimeSpan.FromSeconds(15);
+    client.MaxResponseContentBufferSize = 8 * 1024 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddSingleton<ReleaseStatus>();
 
 builder.Services.AddOpenApi(options =>
@@ -184,6 +193,7 @@ app.MapGet("/api/info", (IConfiguration configuration) => new
 
 app.MapControllers();
 app.MapNerdHubSession(oidcEnabled);
+app.MapImageProxy(builder.Configuration["ImageProxy:Url"]);
 app.MapFallback("/api/{**path}", () => Results.NotFound());
 var webRoot = app.Environment.WebRootPath ?? "wwwroot";
 if (File.Exists(Path.Combine(webRoot, "200.html")))

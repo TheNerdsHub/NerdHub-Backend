@@ -326,6 +326,7 @@ namespace NerdHub.Services
             }
             fields["isPlayniteImport"] = "$$REMOVE";
             fields["needsSteamMetadata"] = "$$REMOVE";
+            fields["igdbId"] = "$$REMOVE";
             return fields;
         }
 
