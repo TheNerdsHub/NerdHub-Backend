@@ -17,11 +17,12 @@ namespace NerdHub.Services
         private readonly IProgressTracker _progressTracker;
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly SteamStoreRegion _region;
+        private readonly GameMerges _merges;
         private static readonly JsonSerializerOptions SteamJsonOptions = SteamJson.Options;
 
         public SteamService(IConfiguration configuration, IMongoClient client, ILogger<SteamService> logger,
             IProgressTracker progressTracker, IHttpClientFactory httpClientFactory, ISteamRateLimiter rateLimiter,
-            SteamStoreRegion region)
+            SteamStoreRegion region, GameMerges merges)
         {
             _configuration = configuration;
             _logger = logger;
@@ -29,6 +30,7 @@ namespace NerdHub.Services
             _httpClientFactory = httpClientFactory;
             _rateLimiter = rateLimiter;
             _region = region;
+            _merges = merges;
             var database = client.GetDatabase("NH-Games");
             _games = database.GetCollection<GameDetails>("games");
             _blacklistedAppIdsCollection = database.GetCollection<BlacklistedAppId>("appBlacklist");
@@ -52,8 +54,8 @@ namespace NerdHub.Services
         public async Task<HashSet<int>> GetBlacklistAsync(CancellationToken token) =>
             (await _blacklistedAppIdsCollection.Find(_ => true).Project(entry => entry.AppId).ToListAsync(token)).ToHashSet();
 
-        private async Task<string> FetchWithRetryAndRateLimitAsync(HttpClient client, string url,
-            string operationId, CancellationToken token)
+        internal async Task<string> FetchWithRetryAndRateLimitAsync(HttpClient client, string url,
+            string? operationId, CancellationToken token)
         {
             const int maxAttempts = 4;
             for (var attempt = 1; ; attempt++)
@@ -74,7 +76,7 @@ namespace NerdHub.Services
                     var hint = response.Headers.RetryAfter?.Delta ??
                         (response.Headers.RetryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
                     backoff = status == 429 ? RetryBackoff.Calculate(attempt, hint) : TimeSpan.FromSeconds(attempt * 2);
-                    if (status == 429)
+                    if (status == 429 && operationId is not null)
                         _progressTracker.ReportRateLimited(operationId, "Steam rate limit. Waiting to retry.", backoff.TotalSeconds);
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode is null && attempt < maxAttempts)
@@ -308,6 +310,7 @@ namespace NerdHub.Services
             document.Remove("appid");
             document.Remove("ownedBy");
             document.Remove("PlaytimeByUser");
+            document.Remove("partyPlay");
             if (game.PriceObservation?.Status == PriceObservation.Failed)
             {
                 document.Remove("priceOverview");
@@ -375,7 +378,9 @@ namespace NerdHub.Services
             _logger.LogTrace("Received request to GetAllGames.");
             try
             {
+                var state = await _merges.Read(cancellationToken);
                 var filter = BuildListFilter(query);
+                if (state.Parents.Count > 0) filter &= state.Roots;
 
                 // Sorted by _id rather than appid. _id is always indexed, whereas an
                 // unfiltered sort on appid cannot use the sparse index and becomes an
@@ -391,6 +396,9 @@ namespace NerdHub.Services
                 if (query.Take is > 0) find = find.Limit(query.Take);
 
                 var games = await find.ToListAsync(cancellationToken);
+                if (state.Parents.Count > 0)
+                    foreach (var game in games.Where(game => state.Contains(game.Id)))
+                        await _merges.Combine(game, state, cancellationToken);
 
                 // Only worth a separate count when the caller is paging; otherwise the
                 // result *is* the whole set, and counting would add a second scan to the
@@ -435,19 +443,15 @@ namespace NerdHub.Services
 
             return filters.Count == 0 ? builder.Empty : builder.And(filters);
         }
-        public async Task<bool> DeleteGameAsync(int appId, CancellationToken token)
+        public async Task<GameDetails?> GetGameByIdAsync(int appId, CancellationToken token = default)
         {
-            var result = await _games.DeleteOneAsync(game => game.Appid == appId, token);
-            return result.DeletedCount == 1;
+            var game = await _games.Find(item => item.Appid == appId)
+                .Project<GameDetails>(Builders<GameDetails>.Projection.Exclude(item => item.ManualCover))
+                .FirstOrDefaultAsync(token);
+            return game is null ? null : await _merges.Combine(game, await _merges.Read(token), token);
         }
 
-        public Task<GameDetails?> GetGameByIdAsync(int appId, CancellationToken token = default) =>
-            _games.Find(game => game.Appid == appId).FirstOrDefaultAsync(token)!;
-
-        public async Task<GameDetails?> GetPlaytimeAsync(int appId, CancellationToken token) =>
-            await _games.Find(game => game.Appid == appId)
-                .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Appid)
-                    .Include(game => game.Name).Include(game => game.PlaytimeByUser)).FirstOrDefaultAsync(token);
+        public Task<GameDetails?> GetPlaytimeAsync(int appId, CancellationToken token) => GetGameByIdAsync(appId, token);
 
         public async Task<UpdateGamePricesResult> UpdateAllGamePricesAsync(string operationId, int batchSize = 400,
             CancellationToken token = default)

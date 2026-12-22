@@ -16,6 +16,46 @@ public sealed class EndpointBehaviorTests : IDisposable
     private readonly EndpointHost _host = new();
 
     [Fact]
+    public async Task MergeReviewCanPageThroughAll797Suggestions()
+    {
+        const int total = 797;
+        const int pageSize = 50;
+        var titles = Enumerable.Range(1, total).Select(index => $"Fixture Game {index:D4}").ToArray();
+        var records = titles.SelectMany((title, index) => new[]
+        {
+            new GameDetails { Name = title, Appid = index + 1 },
+            new GameDetails { Name = title, LibrarySource = "Xbox", IsPlayniteImport = true }
+        }).ToArray();
+        EndpointHost.Find(_host.Games, records);
+        using var client = await _host.ClientAsync(Actor.Admin);
+        const string route = "/api/Games/merge-suggestions";
+        var seen = new List<string?>();
+
+        var defaultPage = await client.GetFromJsonAsync<JsonElement>(route);
+        Assert.Equal(20, defaultPage.GetProperty("items").GetArrayLength());
+        Assert.Equal(total, defaultPage.GetProperty("total").GetInt32());
+
+        const int lastPage = 16;
+        for (var page = 1; page <= lastPage; page++)
+        {
+            var response = await client.GetFromJsonAsync<JsonElement>($"{route}?page={page}&pageSize={pageSize}");
+            Assert.Equal(total, response.GetProperty("total").GetInt32());
+            Assert.Equal(page, response.GetProperty("page").GetInt32());
+            Assert.Equal(lastPage, response.GetProperty("lastPage").GetInt32());
+            Assert.Equal(pageSize, response.GetProperty("pageSize").GetInt32());
+            seen.AddRange(response.GetProperty("items").EnumerateArray()
+                .Select(item => item.GetProperty("source").GetProperty("name").GetString()));
+        }
+        Assert.Equal(titles, seen);
+
+        var largePage = await client.GetFromJsonAsync<JsonElement>($"{route}?page=999&pageSize=1000");
+        Assert.Equal(total, largePage.GetProperty("total").GetInt32());
+        Assert.Equal(100, largePage.GetProperty("pageSize").GetInt32());
+        Assert.Equal(8, largePage.GetProperty("page").GetInt32());
+        Assert.Equal(97, largePage.GetProperty("items").GetArrayLength());
+    }
+
+    [Fact]
     public async Task DeleteGameTargetsOnlyTheRequestedCatalogEntry()
     {
         EndpointHost.Delete(_host.Games, 1);
@@ -224,6 +264,193 @@ public sealed class EndpointBehaviorTests : IDisposable
             .Render(EndpointHost.RenderArgs(_host.Games)).Documents;
         Assert.True(pipeline.Single(stage => stage.Contains("$match"))["$match"]["platforms.linux"].AsBoolean);
         Assert.Equal(1, pipeline.Single(stage => stage.Contains("$sample"))["$sample"]["size"].ToInt32());
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public async Task SharedGamesIncludeVerifiedDiscountsWithinTheBuyerLimit(int maxBuyers, bool twoPlayers)
+    {
+        var participants = twoPlayers ? new[] { SteamId, SecondSteamId } :
+            new[] { SteamId, SecondSteamId, "76561198000000003" };
+        var ownerIds = maxBuyers == 0 ? participants : [SteamId, "76561198000000004"];
+        EndpointHost.Find(_host.Mappings, participants.Select(id => new UserMapping { SteamId = id, Username = id }).ToArray());
+        EndpointHost.Find(_host.Games, new GameDetails
+        {
+            Appid = 42, OwnedBy = new() { SteamId = [.. ownerIds] }, PartyPlay = new(2, 4, false)
+        });
+
+        using var client = await _host.ClientAsync(Actor.Bot);
+        using var response = await client.PostAsJsonAsync("/api/game-lookup/shared", new { participants, maxBuyers });
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var game = Assert.Single(result.GetProperty("games").EnumerateArray());
+        Assert.Equal(participants.Except(ownerIds), game.GetProperty("missingSteamIds").EnumerateArray().Select(id => id.GetString()));
+
+        var lookup = Assert.Single(_host.Games.Invocations, call => call.Method.Name == "FindAsync");
+        var filter = ((FilterDefinition<GameDetails>)lookup.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Games));
+        AssertPartyCapacity(filter, participants.Length);
+        var paid = PaidGamesBranch(filter);
+        Assert.Equal(new BsonArray(participants), paid["ownedBy.steamId"]["$in"]);
+        var copyModes = paid["$or"].AsBsonArray;
+        Assert.True(copyModes[0]["partyPlay.singleCopy"].AsBoolean);
+        var perPlayer = copyModes[1];
+        Assert.False(perPlayer["partyPlay.singleCopy"].AsBoolean);
+        if (maxBuyers == 0)
+        {
+            Assert.Equal(new BsonArray(participants), perPlayer["ownedBy.steamId"]["$all"]);
+            Assert.False(perPlayer.AsBsonDocument.Contains("$or"));
+            return;
+        }
+
+        var alternatives = perPlayer["$or"].AsBsonArray;
+        Assert.Equal(new BsonArray(participants), alternatives[0]["ownedBy.steamId"]["$all"]);
+        var sale = alternatives[1];
+        Assert.Equal(PriceObservation.Priced, sale["priceObservation.status"]);
+        Assert.Equal("us", sale["priceObservation.country"]);
+        Assert.Equal("USD", sale["priceOverview.currency"]);
+        Assert.Equal(0, sale["priceOverview.discountPercent"]["$gt"]);
+        Assert.False(sale.AsBsonDocument.Contains("$expr")); // One owner is enough, and the roster filter requires one.
+    }
+
+    [Fact]
+    public async Task SharedGamesCountUnlinkedPlayersAndCanUseOneCopy()
+    {
+        var participants = Enumerable.Range(1, 9).Select(value => value.ToString()).ToArray();
+        EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = SteamId, Username = "Host", DiscordId = "1" });
+        EndpointHost.Find(_host.Games, new GameDetails
+        {
+            Name = "Party Game", OwnedBy = new() { SteamId = [SteamId] }, PartyPlay = new(3, 10, true)
+        });
+
+        using var client = await _host.ClientAsync(Actor.Bot);
+        using var response = await client.PostAsJsonAsync("/api/game-lookup/shared", new { participants, discordIds = true });
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(9, result.GetProperty("partySize").GetInt32());
+        Assert.Equal(8, result.GetProperty("unresolved").GetArrayLength());
+        var game = Assert.Single(result.GetProperty("games").EnumerateArray());
+        Assert.Equal(SteamId, game.GetProperty("hostSteamId").GetString());
+        Assert.Equal(0, game.GetProperty("missingSteamIds").GetArrayLength());
+
+        var lookup = Assert.Single(_host.Games.Invocations, call => call.Method.Name == "FindAsync");
+        var filter = ((FilterDefinition<GameDetails>)lookup.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Games));
+        AssertPartyCapacity(filter, 9);
+        var paid = PaidGamesBranch(filter);
+        Assert.True(paid["partyPlay.singleCopy"].AsBoolean);
+        Assert.Equal(new BsonArray { SteamId }, paid["ownedBy.steamId"]["$in"]);
+    }
+
+    [Theory]
+    [InlineData(0, 4)]
+    [InlineData(2, 2)]
+    public async Task SharedGamesCanFindEnoughOwnersForASubgroup(int maxBuyers, int expectedOwners)
+    {
+        var participants = Enumerable.Range(1, 9).Select(index => (76561198000000000L + index).ToString()).ToArray();
+        EndpointHost.Find(_host.Mappings, participants.Take(7).Select(id => new UserMapping { SteamId = id, Username = id }).ToArray());
+        EndpointHost.Find(_host.Games, new GameDetails
+        {
+            Appid = 42, OwnedBy = new() { SteamId = [.. participants.Take(expectedOwners)] }, PartyPlay = new(2, 4, false)
+        });
+        using var client = await _host.ClientAsync(Actor.Bot);
+        using var invalid = await client.PostAsJsonAsync("/api/game-lookup/shared", new { participants, partySize = 10 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var response = await client.PostAsJsonAsync("/api/game-lookup/shared", new { participants, partySize = 4, maxBuyers });
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(9, result.GetProperty("partySize").GetInt32());
+        Assert.Equal(4, result.GetProperty("targetSize").GetInt32());
+        var game = Assert.Single(result.GetProperty("games").EnumerateArray());
+        Assert.Equal(expectedOwners, game.GetProperty("ownerSteamIds").GetArrayLength());
+        Assert.Equal(4 - expectedOwners, game.GetProperty("buyersNeeded").GetInt32());
+        Assert.Equal(0, game.GetProperty("missingSteamIds").GetArrayLength());
+
+        var lookup = Assert.Single(_host.Games.Invocations, call => call.Method.Name == "FindAsync");
+        var filter = ((FilterDefinition<GameDetails>)lookup.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Games));
+        AssertPartyCapacity(filter, 4);
+        var modes = PaidGamesBranch(filter)["$or"].AsBsonArray;
+        var perPlayer = modes[1];
+        var ownership = (maxBuyers == 0 ? perPlayer : perPlayer["$or"][1])["$expr"]["$gte"];
+        Assert.Equal(new BsonArray(participants.Take(7)), ownership[0]["$size"]["$setIntersection"][0]["$literal"]);
+        Assert.Equal(expectedOwners, ownership[1].AsInt32);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedGamesIncludeFreeSteamGamesWithoutOwnersOrLinkedAccounts(bool verified)
+    {
+        var participants = new[] { "1", "2", "3", "4", "5" };
+        EndpointHost.Find(_host.Games, new GameDetails
+        {
+            Appid = 730, PartyPlay = new(2, 5, false), IsFree = !verified,
+            PriceObservation = verified ? new PriceObservation(PriceObservation.Free, "us", DateTime.UtcNow) : null
+        });
+        using var client = await _host.ClientAsync(Actor.Bot);
+        using var response = await client.PostAsJsonAsync("/api/game-lookup/shared", new { participants, discordIds = true, maxBuyers = 0 });
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(0, result.GetProperty("users").GetArrayLength());
+        var game = Assert.Single(result.GetProperty("games").EnumerateArray());
+        Assert.True(game.GetProperty("freeToClaim").GetBoolean());
+        Assert.Equal(0, game.GetProperty("buyersNeeded").GetInt32());
+        Assert.Equal(0, game.GetProperty("missingSteamIds").GetArrayLength());
+
+        var lookup = Assert.Single(_host.Games.Invocations, call => call.Method.Name == "FindAsync");
+        var filter = ((FilterDefinition<GameDetails>)lookup.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Games));
+        AssertPartyCapacity(filter, 5);
+        var clauses = Conjuncts(filter).ToLookup(element => element.Name, element => element.Value);
+        Assert.Equal(0, Assert.Single(clauses["appid"])["$gt"]);
+        var price = clauses["$or"].Single(branch => branch.AsBsonArray[0].AsBsonDocument.Contains("priceObservation.status"));
+        Assert.Equal(PriceObservation.Free, price[0]["priceObservation.status"]);
+        Assert.True(price[1]["priceObservation"].IsBsonNull);
+        Assert.True(price[1]["isFree"].AsBoolean);
+        Assert.DoesNotContain("ownedBy", filter.ToString());
+    }
+
+    private static BsonDocument PaidGamesBranch(BsonDocument filter) =>
+        Conjuncts(filter).Where(clause => clause.Name == "$or").SelectMany(clause => clause.Value.AsBsonArray)
+            .Select(branch => branch.AsBsonDocument).Single(branch => branch.Contains("ownedBy.steamId"));
+
+    private static void AssertPartyCapacity(BsonDocument filter, int size)
+    {
+        var clauses = Conjuncts(filter).ToLookup(element => element.Name, element => element.Value);
+        Assert.Equal(size, Assert.Single(clauses["partyPlay.minPlayers"])["$lte"]);
+        var capacity = clauses["$or"].Single(branch => branch.AsBsonArray[0].AsBsonDocument.Contains("partyPlay.maxPlayers"));
+        Assert.Equal(size, capacity[0]["partyPlay.maxPlayers"]["$gte"]);
+        Assert.Equal(size, capacity[1]["partyPlay.mod.maxPlayers"]["$gte"]);
+    }
+
+    [Fact]
+    public async Task AdminCanSetAndClearValidatedPartySettings()
+    {
+        _host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+            It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        using var client = await _host.ClientAsync(Actor.Admin);
+        var id = ObjectId.GenerateNewId();
+        var path = $"/api/Games/by-id/{id}/party-play";
+        using var invalid = await client.PostAsJsonAsync(path, new { partyPlay = new PartyPlay(9, 4, false) });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var invalidMod = await client.PostAsJsonAsync(path, new { partyPlay = new PartyPlay(3, 4, true, new(4, true)) });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidMod.StatusCode);
+        using var saved = await client.PostAsJsonAsync(path, new { partyPlay = new PartyPlay(3, 4, true, new(10, false)) });
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        using var cleared = await client.PostAsJsonAsync(path, new { partyPlay = (PartyPlay?)null });
+        Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
+
+        var renderArgs = EndpointHost.RenderArgs(_host.Games);
+        var writes = _host.Games.Invocations.Where(call => call.Method.Name == "UpdateOneAsync").ToArray();
+        Assert.Equal(2, writes.Length);
+        Assert.All(writes, call => Assert.Equal(new BsonDocument("_id", id),
+            ((FilterDefinition<GameDetails>)call.Arguments[0]).Render(renderArgs)));
+        var set = ((UpdateDefinition<GameDetails>)writes[0].Arguments[1]).Render(renderArgs);
+        var settings = set["$set"]["partyPlay"];
+        Assert.Equal(4, settings["maxPlayers"]);
+        Assert.Equal(new BsonDocument { { "maxPlayers", 10 }, { "allPlayers", false } }, settings["mod"]);
+        var unset = ((UpdateDefinition<GameDetails>)writes[1].Arguments[1]).Render(renderArgs);
+        Assert.True(unset["$unset"].AsBsonDocument.Contains("partyPlay"));
     }
 
     [Theory]

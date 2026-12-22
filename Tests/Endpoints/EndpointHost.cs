@@ -38,6 +38,8 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
     public Mock<IMongoCollection<QuoteCategory>> Categories { get; }
     public Mock<IMongoCollection<UserMapping>> Mappings { get; }
     public Mock<IMongoCollection<UpdateJob>> Jobs { get; }
+    public Mock<IMongoCollection<ScheduledTask>> Schedules { get; }
+    public Mock<IMongoCollection<SteamWishlist>> Wishlists { get; }
     public Mock<IMongoCollection<BlacklistedAppId>> Blacklist { get; }
     public List<string> SteamRequests { get; } = [];
     public Func<Uri, HttpResponseMessage> SteamResponse { get; set; } = _ =>
@@ -53,13 +55,25 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         _mongo.Setup(client => client.GetDatabase("admin", null)).Returns(_adminDb.Object);
         SetPingResult(true);
         Games = Collection<GameDetails>(_gamesDb, "games");
+        Collection<Bracket>(_gamesDb, "brackets");
+        Collection<BracketPicks>(_gamesDb, "bracketPicks");
+        Collection<GameMergeState>(_gamesDb, "gameMerges");
+        Collection<GameMergeDismissal>(_gamesDb, "gameMergeDismissals");
         Quotes = Collection<Quote>(_quotesDb, "quotes");
         Categories = Collection<QuoteCategory>(_quotesDb, "quote-categories");
         Mappings = Collection<UserMapping>(_gamesDb, "UserMappings");
         Jobs = Collection<UpdateJob>(_gamesDb, "updateJobs");
+        Schedules = Collection<ScheduledTask>(_gamesDb, "scheduledTasks");
+        Delete(Schedules, 0);
+        Schedules.Setup(collection => collection.FindOneAndUpdateAsync(
+            It.IsAny<FilterDefinition<ScheduledTask>>(), It.IsAny<UpdateDefinition<ScheduledTask>>(),
+            It.IsAny<FindOneAndUpdateOptions<ScheduledTask, ScheduledTask>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ScheduledTask)null!);
+        Wishlists = Collection<SteamWishlist>(_gamesDb, "steamWishlists");
         Blacklist = Collection<BlacklistedAppId>(_gamesDb, "appBlacklist");
         Find<Quote, string?>(Quotes);
         Find<GameDetails, byte[]?>(Games);
+        Find<GameDetails, int?>(Games);
         Find<BlacklistedAppId, int>(Blacklist);
         Aggregate<GameDetails, CatalogCard>(Games);
         Aggregate<GameDetails, GameDetails>(Games);
@@ -215,7 +229,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!;
-            host.SteamRequests.Add(url.AbsoluteUri);
+            lock (host.SteamRequests) host.SteamRequests.Add(url.AbsoluteUri);
             return Task.FromResult(host.SteamResponse(url));
         }
     }

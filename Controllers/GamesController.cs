@@ -141,11 +141,14 @@ namespace NerdHub.Controllers
 
         [Authorize(Policy = Access.Admin)]
         [HttpDelete("{appid}")]
-        public async Task<IActionResult> DeleteGame(int appid, [FromServices] IMemoryCache cache, CancellationToken token)
+        public async Task<IActionResult> DeleteGame(int appid, [FromServices] IMemoryCache cache,
+            [FromServices] GameMerges merges, CancellationToken token)
         {
             if (appid <= 0) return BadRequest("App IDs must be positive.");
-            if (!await _steamService.DeleteGameAsync(appid, token))
+            var result = await merges.Delete(Builders<GameDetails>.Filter.Eq(game => game.Appid, appid), token);
+            if (result == GameMerges.MergeResult.Missing)
                 return NotFound($"App ID {appid} is no longer in the catalog.");
+            if (result == GameMerges.MergeResult.Stale) return Conflict("This game is part of a merged title.");
 
             cache.Remove(CatalogController.FiltersCacheKey);
             return NoContent();
@@ -349,7 +352,7 @@ namespace NerdHub.Controllers
 
                 var playtimeResponse = new
                 {
-                    appId = game.Appid,
+                    appId,
                     name = game.Name,
                     total_playtime_minutes = game.TotalPlaytimeMinutes,
                     total_playtime_formatted = game.TotalPlaytimeFormatted,

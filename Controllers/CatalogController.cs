@@ -9,7 +9,7 @@ namespace NerdHub.Controllers;
 
 [ApiController]
 [Route("api/catalog")]
-public class CatalogController(IMongoClient client, IMemoryCache cache, SteamStoreRegion region) : ControllerBase
+public class CatalogController(IMongoClient client, IMemoryCache cache, SteamStoreRegion region, GameMerges merges) : ControllerBase
 {
     internal const string FiltersCacheKey = "catalog-filters";
     private readonly IMongoCollection<GameDetails> _games =
@@ -19,13 +19,14 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
     public async Task<PageResult<CatalogCard>> Get([FromQuery] CatalogQuery query, CancellationToken cancellationToken)
     {
         var filters = Builders<GameDetails>.Filter;
+        var state = await merges.Read(cancellationToken);
         var filter = filters.Empty;
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
             var search = query.Search.Trim();
             var exactId = int.TryParse(search, out var id) && id > 0 ? filters.Eq(game => game.Appid, id) : null;
             if (exactId is not null && await _games.Find(exactId).AnyAsync(cancellationToken))
-                filter &= exactId;
+                filter &= state.Parents.Count == 0 ? exactId : exactId | filters.Eq("variants.appid", id);
             else
             {
                 var pattern = System.Text.RegularExpressions.Regex.Escape(search);
@@ -36,6 +37,8 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
                     { "input", new BsonDocument("$ifNull", new BsonArray { new BsonDocument("$toString", "$appid"), "" }) },
                     { "regex", pattern }
                 })));
+                if (state.Parents.Count > 0)
+                    filter |= filters.Regex("variants.name", new BsonRegularExpression(pattern, "i"));
             }
         }
 
@@ -76,8 +79,8 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
         sort.Add("_id", 1);
 
         var skip = (int)Math.Min((long)(Math.Max(1, query.Page) - 1) * CatalogQuery.PageSize, int.MaxValue);
-        var results = await _games.Aggregate()
-            .Match(filter)
+        var matching = Catalog(state).Match(filter);
+        var results = await matching
             .Project<BsonDocument>(CardFields())
             .Sort(sort)
             .Skip(skip)
@@ -86,8 +89,11 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
             .ToListAsync(cancellationToken);
         var hasMore = results.Count > CatalogQuery.PageSize;
         if (hasMore) results.RemoveAt(CatalogQuery.PageSize);
-        long? count = query.IncludeTotal
-            ? await _games.CountDocumentsAsync(filter, cancellationToken: cancellationToken) : null;
+        long? count = null;
+        if (query.IncludeTotal)
+            count = state.Parents.Count == 0
+                ? await _games.CountDocumentsAsync(filter, cancellationToken: cancellationToken)
+                : (await matching.Count().FirstOrDefaultAsync(cancellationToken))?.Count ?? 0;
         return new PageResult<CatalogCard>(results, count, hasMore);
     }
 
@@ -95,7 +101,8 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
     public async Task<List<CatalogCard>> Featured(CancellationToken cancellationToken)
     {
         var filter = Builders<GameDetails>.Filter;
-        return await _games.Aggregate()
+        var state = await merges.Read(cancellationToken);
+        return await Catalog(state)
             .Match(filter.Exists(game => game.HeaderImage) & filter.Nin(game => game.HeaderImage, [null, ""]))
             .Project<BsonDocument>(CardFields())
             .Sort(new BsonDocument { { "featuredScore", -1 }, { "_id", 1 } })
@@ -103,6 +110,47 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
             .As<CatalogCard>()
             .ToListAsync(cancellationToken);
     }
+
+    private IAggregateFluent<GameDetails> Catalog(GameMergeState state)
+    {
+        var catalog = _games.Aggregate();
+        if (state.Parents.Count == 0) return catalog;
+
+        var groups = state.Parents.GroupBy(entry => entry.Value);
+        var aliasIds = new BsonDocument("$switch", new BsonDocument
+        {
+            { "branches", new BsonArray(groups.Select(group => new BsonDocument
+                {
+                    { "case", new BsonDocument("$eq", new BsonArray { "$_id", group.Key }) },
+                    { "then", new BsonArray(group.Select(entry => (BsonValue)ObjectId.Parse(entry.Key))) }
+                })) },
+            { "default", new BsonArray() }
+        });
+        return catalog.Match(state.Roots)
+            .AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument("variantIds", aliasIds)))
+            .AppendStage<GameDetails>(new BsonDocument("$lookup", new BsonDocument
+            {
+                { "from", "games" }, { "localField", "variantIds" }, { "foreignField", "_id" }, { "as", "variants" },
+                { "pipeline", new BsonArray { new BsonDocument("$project", new BsonDocument
+                    { { "appid", 1 }, { "name", 1 }, { "ownedBy.steamId", 1 }, { "manualOwners.name", 1 } }) } }
+            }))
+            .AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument
+            {
+                { "ownedBy.steamId", UnionVariants("ownedBy.steamId") },
+                { "manualOwnerNames", UnionVariants("manualOwners.name") }
+            }));
+    }
+
+    private static BsonDocument UnionVariants(string field) =>
+        new("$reduce", new BsonDocument
+        {
+            { "input", "$variants" },
+            { "initialValue", LibraryGame.IfMissing(field, new BsonArray()) },
+            { "in", new BsonDocument("$setUnion", new BsonArray
+                {
+                    "$$value", new BsonDocument("$ifNull", new BsonArray { "$$this." + field, new BsonArray() })
+                }) }
+        });
 
     [HttpGet("owners")]
     public async Task<object> Owners([FromServices] UserMappingService mappings)
@@ -135,7 +183,8 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
     private static readonly BsonDocument OwnerCount = new("$add", new BsonArray
     {
         ArraySize("$ownedBy.steamId"),
-        ArraySize("$manualOwners")
+        new BsonDocument("$cond", new BsonArray
+            { new BsonDocument("$isArray", "$manualOwnerNames"), ArraySize("$manualOwnerNames"), ArraySize("$manualOwners") })
     });
 
     private static BsonDocument ArraySize(string field) => new("$cond", new BsonArray
@@ -156,8 +205,11 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
         return new BsonDocument
         {
             { "appid", 1 }, { "name", 1 }, { "shortDescription", 1 }, { "headerImage", 1 },
-            { "platformName", 1 }, { "librarySource", 1 }, { "manualOwnerNames", "$manualOwners.name" },
+            { "platformName", 1 }, { "librarySource", 1 },
+            { "manualOwnerNames", LibraryGame.IfMissing("manualOwnerNames", "$manualOwners.name") },
+            { "mergedAppIds", "$variants.appid" }, { "editionCount", ArraySize("$variantIds") },
             { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 }, { "ownedBy", 1 },
+            { "partyPlay", 1 },
             { "ownerCount", OwnerCount },
             { "priceMissing", new BsonDocument("$cond", new BsonArray
                 { new BsonDocument("$or", new BsonArray { priced, free }), 0, 1 }) },

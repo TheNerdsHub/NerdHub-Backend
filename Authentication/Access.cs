@@ -14,6 +14,7 @@ namespace NerdHub.Authentication;
 public static class Access
 {
     public const string Admin = "Admin";
+    public const string Member = "Member";
     public const string MemberOrBot = "MemberOrBot";
     public const string AdminOrBot = "AdminOrBot";
     public const string BotScheme = "DiscordBot";
@@ -77,6 +78,8 @@ public static class Access
             !oidcEnabled && context.Resource is HttpContext http && !http.Request.Headers.ContainsKey("Authorization");
 
         builder.Services.AddAuthorizationBuilder()
+            .AddPolicy(Member, policy => policy.RequireAssertion(context =>
+                OpenBrowser(context) || context.User.Identity?.IsAuthenticated == true))
             .AddPolicy(Admin, policy => policy.RequireAssertion(context =>
                 OpenBrowser(context) || IsAdmin(context.User, adminSubject)))
             .AddPolicy(MemberOrBot, policy => policy

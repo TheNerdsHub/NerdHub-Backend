@@ -22,6 +22,10 @@ namespace NerdHub.Models;
 [BsonIgnoreExtraElements]
 public class GameDetails
 {
+    [BsonIgnore]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GameEdition[]? Editions { get; set; }
+
     /// <summary>
     /// The game's own identity, independent of any storefront. Deliberately not the Steam
     /// appid: a game may originate from a store that has no appid at all.
@@ -127,6 +131,11 @@ public class GameDetails
     public Platforms? Platforms { get; set; }
     public Metacritic? Metacritic { get; set; }
     public List<Category>? Categories { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PartyPlay? PartyPlay { get; set; }
+
     public List<Genre>? Genres { get; set; }
     public List<Screenshot>? Screenshots { get; set; }
     public List<Movie>? Movies { get; set; }
@@ -148,8 +157,9 @@ public class GameDetails
     public Dictionary<string, UserPlaytimeData>? PlaytimeByUser { get; set; }
 
     [BsonIgnore]
-    public int TotalPlaytimeMinutes => (PlaytimeByUser?.Values.Sum(p => p.PlaytimeForever) ?? 0) +
-        (ManualOwners?.Sum(owner => owner.PlaytimeMinutes ?? 0) ?? 0);
+    public int TotalPlaytimeMinutes => (int)Math.Clamp(
+        (PlaytimeByUser?.Values.Sum(p => (long)p.PlaytimeForever) ?? 0) +
+        (ManualOwners?.Sum(owner => (long)(owner.PlaytimeMinutes ?? 0)) ?? 0), 0, int.MaxValue);
 
     [BsonIgnore]
     public string TotalPlaytimeFormatted => FormatPlaytime(TotalPlaytimeMinutes);
@@ -191,6 +201,8 @@ public class GameDetails
 
 [BsonIgnoreExtraElements]
 public record ManualGameOwner(string Name, int? PlaytimeMinutes);
+
+public sealed record GameEdition(ObjectId Id, int? Appid, string? Name, string? PlatformName, string? LibrarySource);
 
 [BsonIgnoreExtraElements]
 public class OwnedBy

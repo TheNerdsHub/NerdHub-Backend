@@ -18,9 +18,11 @@ public sealed class PlayniteImportTests
             Missing ID,GOG,,PC
             """);
 
-        var (games, skipped) = PlayniteImportController.ReadCsv(csv);
+        var import = PlayniteImportController.ReadCsv(csv);
+        var games = import.Games;
 
-        Assert.Equal(2, skipped);
+        Assert.Equal(1, import.DuplicateRows);
+        Assert.Equal(1, import.MissingIdentityRows);
         Assert.Equal(3, games.Count);
         Assert.Equal("Title, The", games[0].Name);
         Assert.Equal(42, games[0].Identity.AppId);
@@ -40,9 +42,10 @@ public sealed class PlayniteImportTests
             Unplayed game,GOG,44,0
             """);
 
-        var (games, skipped) = PlayniteImportController.ReadCsv(csv);
+        var import = PlayniteImportController.ReadCsv(csv);
+        var games = import.Games;
 
-        Assert.Equal(1, skipped);
+        Assert.Equal(1, import.DuplicateRows);
         Assert.Equal(100, games[0].PlaytimeMinutes);
         Assert.Null(games[1].PlaytimeMinutes);
         Assert.Equal(0, games[2].PlaytimeMinutes);

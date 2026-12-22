@@ -61,6 +61,7 @@ public class MongoIndexInitializer : IHostedService
         var mappings = _client.GetDatabase("NH-Games").GetCollection<UserMapping>("UserMappings");
         var blacklist = _client.GetDatabase("NH-Games").GetCollection<BlacklistedAppId>("appBlacklist");
         var jobs = _client.GetDatabase("NH-Games").GetCollection<UpdateJob>("updateJobs");
+        var scheduledTasks = _client.GetDatabase("NH-Games").GetCollection<ScheduledTask>("scheduledTasks");
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             try
@@ -95,7 +96,10 @@ public class MongoIndexInitializer : IHostedService
                     new CreateIndexModel<UpdateJob>(Builders<UpdateJob>.IndexKeys.Ascending(job => job.ActiveKey),
                         new CreateIndexOptions { Name = "unique_active_update", Unique = true, Sparse = true })
                 ], cancellationToken: cancellationToken);
-                _logger.LogInformation("Mongo indexes ensured for games, quotes, mappings and update jobs.");
+                await scheduledTasks.Indexes.CreateOneAsync(new CreateIndexModel<ScheduledTask>(
+                    Builders<ScheduledTask>.IndexKeys.Ascending(task => task.Enabled).Ascending(task => task.NextRunAt),
+                    new CreateIndexOptions { Name = "scheduled_tasks_due" }), cancellationToken: cancellationToken);
+                _logger.LogInformation("Mongo indexes ensured for games, quotes, mappings, update jobs and scheduled tasks.");
                 return;
             }
             catch (Exception ex) when (attempt < MaxAttempts)

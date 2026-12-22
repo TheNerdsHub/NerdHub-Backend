@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -12,10 +13,11 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Authorize(Policy = Access.AdminOrBot)]
 [Route("api/game-lookup")]
-public sealed class GameLookupController(IMongoClient client, UserMappingService users) : ControllerBase
+public sealed class GameLookupController(IMongoClient client, UserMappingService users, SteamStoreRegion region) : ControllerBase
 {
     private readonly IMongoCollection<GameDetails> _games = client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
     private static readonly FilterDefinitionBuilder<GameDetails> Games = Builders<GameDetails>.Filter;
+    private const string OwnersField = "ownedBy.steamId";
     private static readonly SortDefinition<GameDetails> SortByName = Builders<GameDetails>.Sort.Ascending(game => game.Name)
         .Ascending(game => game.Id);
 
@@ -77,17 +79,89 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
         }
 
         var unique = linked.DistinctBy(mapping => mapping.SteamId).ToArray();
-        if (unique.Length < 2) return Ok(new { users = unique, unresolved, games = Array.Empty<object>(), total = 0 });
+        // In a manual lookup, two aliases for the same linked account represent one player.
+        var partySize = query.DiscordIds ? participants.Length : unique.Length + unresolved.Count;
+        var targetSize = query.PartySize ?? partySize;
+        if (query.PartySize > partySize)
+            return Problem($"The requested group size is {targetSize}, but only {partySize} distinct players were selected.",
+                statusCode: StatusCodes.Status400BadRequest);
 
-        var filter = Games.Gt(game => game.Appid, 0) & Games.All("ownedBy.steamId", unique.Select(mapping => mapping.SteamId));
+        if (partySize < 2)
+            return Ok(new { users = unique, unresolved, partySize, targetSize, games = Array.Empty<object>(), total = 0 });
+
+        var steamIds = unique.Select(mapping => mapping.SteamId).ToArray();
+        var eligible = Games.Gt(game => game.Appid, 0) &
+            (Games.Eq("priceObservation.status", PriceObservation.Free) |
+                (Games.Eq(game => game.PriceObservation, null) & Games.Eq(game => game.IsFree, true)));
+        if (steamIds.Length > 0)
+        {
+            var paid = Games.Eq("partyPlay.singleCopy", true);
+            if (steamIds.Length >= targetSize)
+                paid |= Games.Eq("partyPlay.singleCopy", false) & HasEnoughCopies(steamIds, targetSize, query.MaxBuyers);
+            eligible |= Games.AnyIn(OwnersField, steamIds) & paid;
+        }
+
+        var filter = Games.Lte("partyPlay.minPlayers", targetSize)
+            & (Games.Gte("partyPlay.maxPlayers", targetSize) | Games.Gte("partyPlay.mod.maxPlayers", targetSize))
+            & eligible;
+        var limit = Math.Clamp(query.Limit, 1, 25);
+        var projection = Builders<GameDetails>.Projection.Include(game => game.Appid).Include(game => game.Name)
+            .Include(game => game.Metacritic).Include(game => game.PriceOverview).Include(game => game.PriceObservation)
+            .Include(game => game.IsFree).Include(game => game.PartyPlay).Include(OwnersField);
         var games = await _games.Find(filter)
             .Sort(Builders<GameDetails>.Sort.Descending("metacritic.score").Ascending(game => game.Name).Ascending(game => game.Id))
-            .Limit(Math.Clamp(query.Limit, 1, 25))
-            .Project(game => new { game.Appid, game.Name, game.Metacritic, game.PriceOverview, game.PriceObservation, game.IsFree })
+            .Limit(limit)
+            .Project<GameDetails>(projection)
             .ToListAsync(token);
-        var total = games.Count == Math.Clamp(query.Limit, 1, 25)
+        var total = games.Count == limit
             ? await _games.CountDocumentsAsync(filter, cancellationToken: token) : games.Count;
-        return Ok(new { users = unique, unresolved, games, total });
+        var results = games.Select(game =>
+        {
+            var owners = steamIds.Intersect(game.OwnedBy?.SteamId ?? []).ToArray();
+            var singleCopy = game.PartyPlay?.SingleCopy == true;
+            var freeToClaim = game.Appid is > 0 && (game.PriceObservation?.Status == PriceObservation.Free ||
+                (game.PriceObservation is null && game.IsFree == true));
+            return new
+            {
+                game.Appid, game.Name, game.Metacritic, game.PriceOverview, game.PriceObservation, game.IsFree, game.PartyPlay,
+                freeToClaim,
+                hostSteamId = singleCopy && !freeToClaim ? owners.FirstOrDefault() : null,
+                ownerSteamIds = owners,
+                buyersNeeded = singleCopy || freeToClaim ? 0 : Math.Max(0, targetSize - owners.Length),
+                missingSteamIds = singleCopy || freeToClaim || targetSize < partySize ? [] : steamIds.Except(owners)
+            };
+        });
+        return Ok(new { users = unique, unresolved, partySize, targetSize, games = results, total });
+    }
+
+    private FilterDefinition<GameDetails> HasEnoughCopies(string[] steamIds, int targetSize, int maxBuyers)
+    {
+        var eligible = HasOwners(steamIds, targetSize);
+        if (maxBuyers == 0) return eligible;
+
+        var onSale = Games.Gt(game => game.Appid, 0) &
+            Games.Eq("priceObservation.status", PriceObservation.Priced) &
+            Games.Eq("priceObservation.country", region.Country) &
+            Games.Eq("priceOverview.currency", region.Currency) &
+            Games.Gt("priceOverview.discountPercent", 0);
+        return eligible | (onSale & HasOwners(steamIds, Math.Max(1, targetSize - maxBuyers)));
+    }
+
+    private static FilterDefinition<GameDetails> HasOwners(string[] steamIds, int requiredOwners)
+    {
+        // The shared lookup already requires at least one owner from the roster.
+        if (requiredOwners == 1) return Games.Empty;
+        if (requiredOwners == steamIds.Length) return Games.All(OwnersField, steamIds);
+
+        var owners = new BsonDocument("$cond", new BsonArray
+        {
+            new BsonDocument("$isArray", "$" + OwnersField), "$" + OwnersField, new BsonArray()
+        });
+        var matching = new BsonDocument("$setIntersection", new BsonArray { LibraryGame.Literal(new BsonArray(steamIds)), owners });
+        return new BsonDocument("$expr", new BsonDocument("$gte", new BsonArray
+        {
+            new BsonDocument("$size", matching), requiredOwners
+        }));
     }
 
     private async Task<object> Describe(GameDetails game, CancellationToken token)
@@ -106,4 +180,8 @@ public sealed class SharedGameLookup
     public string[] Participants { get; set; } = [];
     public bool DiscordIds { get; set; }
     public int Limit { get; set; } = 10;
+    [Range(0, 2)]
+    public int MaxBuyers { get; set; }
+    [Range(2, 100)]
+    public int? PartySize { get; set; }
 }

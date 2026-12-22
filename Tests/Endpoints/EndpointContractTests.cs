@@ -10,6 +10,11 @@ public sealed class EndpointContractTests : IDisposable
     private readonly EndpointHost _host = new();
     private const string SteamId = "76561198000000001";
 
+    internal const string ScheduleBody = """
+        {"task":{"kind":"prices"},"frequency":"hours","intervalHours":6,
+         "timeZoneId":"America/New_York","localRunAt":"2099-01-01T03:00"}
+        """;
+
     public static TheoryData<string, string, string, int, string?> Routes => new()
     {
         { "GET", "/", "public", 302, null },
@@ -22,14 +27,24 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/session/login", "public", 302, null },
         { "POST", "/api/session/logout", "session", 200, null },
         { "GET", "/api/catalog", "public", 200, null },
+        { "GET", "/api/brackets", "member-bot", 200, null },
+        { "GET", "/api/brackets/{id}", "member-bot", 404, null },
+        { "POST", "/api/brackets", "admin", 201, """{"name":"Duel","size":2,"rounds":["Final"],"teams":["A","B"]}""" },
+        { "PUT", "/api/brackets/{id}/winner", "admin-bot", 404, """{"match":1,"winner":"A","revision":0}""" },
+        { "GET", "/api/brackets/{id}/picks", "session", 404, null },
+        { "PUT", "/api/brackets/{id}/picks", "session", 404, """{"match":1,"winner":"A","revision":0}""" },
         { "GET", "/api/catalog/featured", "public", 200, null },
         { "GET", "/api/catalog/owners", "public", 200, null },
         { "GET", "/api/catalog/filters", "public", 200, null },
         { "GET", "/api/Games", "public", 200, null },
         { "POST", "/api/Games/manual", "admin", 201, null },
+        { "POST", "/api/Games/merge", "admin", 400, "{}" },
+        { "GET", "/api/Games/merge-suggestions", "admin", 200, null },
+        { "POST", "/api/Games/merge-suggestions/dismiss", "admin", 400, "{}" },
         { "POST", "/api/Games/playnite", "admin", 400, null },
         { "GET", "/api/Games/by-id/{id}", "public", 404, null },
         { "GET", "/api/Games/by-id/{id}/cover", "public", 404, null },
+        { "POST", "/api/Games/by-id/{id}/party-play", "admin", 400, """{"partyPlay":{"minPlayers":9,"maxPlayers":4,"singleCopy":false}}""" },
         { "DELETE", "/api/Games/by-id/{id}", "admin", 404, null },
         { "POST", "/api/Games/blacklist", "admin", 400, "0" },
         { "GET", "/api/Games/blacklist", "admin", 200, null },
@@ -37,6 +52,9 @@ public sealed class EndpointContractTests : IDisposable
         { "DELETE", "/api/Games/{appid}", "admin", 404, null },
         { "GET", "/api/Games/{appid}", "public", 404, null },
         { "GET", "/api/Games/{appId}/playtime", "public", 404, null },
+        { "GET", "/api/steam/games/{appId}/achievements", "public", 404, null },
+        { "GET", "/api/steam/games/{appId}/achievement-progress", "member-bot", 404, null },
+        { "GET", "/api/steam/wishlists", "member-bot", 200, null },
         { "POST", "/api/Games/get-usernames", "public", 200, "[]" },
         { "GET", "/api/Games/get-all-usernames", "admin-bot", 200, null },
         { "POST", "/api/Games/add-or-update-user-mapping", "admin", 200,
@@ -54,6 +72,11 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/update-jobs", "admin", 202, """{"kind":"prices"}""" },
         { "POST", "/api/update-jobs/{operationId}/blacklist", "admin", 404, "[123]" },
         { "GET", "/api/update-jobs/{operationId}", "admin", 404, null },
+        { "GET", "/api/scheduled-tasks", "admin", 200, null },
+        { "POST", "/api/scheduled-tasks", "admin", 201, ScheduleBody },
+        { "PUT", "/api/scheduled-tasks/{id}", "admin", 404, ScheduleBody },
+        { "POST", "/api/scheduled-tasks/{id}/enabled", "admin", 404, """{"enabled":false}""" },
+        { "DELETE", "/api/scheduled-tasks/{id}", "admin", 404, null },
         { "GET", "/api/Quotes", "member-bot", 200, null },
         { "GET", "/api/Quotes/page", "member-bot", 200, null },
         { "GET", "/api/Quotes/filters", "member-bot", 200, null },
@@ -149,6 +172,7 @@ public sealed class EndpointContractTests : IDisposable
     [Theory]
     [InlineData("POST", "/api/session/logout", null)]
     [InlineData("POST", "/api/update-jobs", """{"kind":"prices"}""")]
+    [InlineData("POST", "/api/scheduled-tasks", ScheduleBody)]
     [InlineData("POST", "/api/Quotes", """{"quoteText":"Blocked"}""")]
     [InlineData("DELETE", "/api/Quotes/0123456789abcdef01234567", null)]
     [InlineData("POST", "/api/Games/get-usernames", "[]")]

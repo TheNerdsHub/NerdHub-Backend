@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
@@ -12,7 +13,7 @@ namespace NerdHub.Controllers;
 
 [ApiController]
 [Route("api/Games")]
-public sealed class ManualGamesController(IMongoClient client, UserMappingService users, IMemoryCache cache) : ControllerBase
+public sealed class ManualGamesController(IMongoClient client, UserMappingService users, IMemoryCache cache, GameMerges merges) : ControllerBase
 {
     private const int MaxOwners = 100;
     private const int MaxPlaytimeMinutes = 10_000_000;
@@ -222,7 +223,25 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         var game = await _games.Find(item => item.Id == gameId)
             .Project<GameDetails>(Builders<GameDetails>.Projection.Exclude(item => item.ManualCover))
             .FirstOrDefaultAsync(token);
-        return game is null ? NotFound() : Ok(game);
+        return game is null ? NotFound() : Ok(await merges.Combine(game, await merges.Read(token), token));
+    }
+
+    [HttpPost("merge")]
+    [Authorize(Policy = Access.Admin)]
+    public async Task<IActionResult> Merge([FromBody] GameMergeRequest request, CancellationToken token)
+    {
+        if (!ObjectId.TryParse(request.SourceId, out var source) || !ObjectId.TryParse(request.TargetId, out var target) ||
+            source == target)
+            return BadRequest("Choose two different games.");
+
+        switch (await merges.Merge(source, target, token))
+        {
+            case GameMerges.MergeResult.Missing: return NotFound("One of the games is no longer in the catalog.");
+            case GameMerges.MergeResult.Stale: return Conflict("The games changed. Search the catalog again before merging.");
+            default:
+                cache.Remove(CatalogController.FiltersCacheKey);
+                return NoContent();
+        }
     }
 
     [HttpGet("by-id/{id}/cover")]
@@ -238,17 +257,39 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         return File(cover, "image/webp");
     }
 
+    [HttpPost("by-id/{id}/party-play")]
+    [Authorize(Policy = Access.Admin)]
+    public async Task<IActionResult> SetPartyPlay(string id, [FromBody] PartyPlayEdit edit, CancellationToken token)
+    {
+        if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
+        var updates = Builders<GameDetails>.Update;
+        var profile = edit.PartyPlay;
+        var update = profile is null
+            ? updates.Unset(game => game.PartyPlay)
+            : updates.Set(game => game.PartyPlay, profile);
+        var result = await _games.UpdateOneAsync(game => game.Id == gameId, update, cancellationToken: token);
+        return result.MatchedCount == 0 ? NotFound() : NoContent();
+    }
+
     [HttpDelete("by-id/{id}")]
     [Authorize(Policy = Access.Admin)]
     public async Task<IActionResult> Delete(string id, CancellationToken token)
     {
         if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
-        var result = await _games.DeleteOneAsync(item => item.Id == gameId && item.Appid == null, token);
-        if (result.DeletedCount == 0) return NotFound();
+        var result = await merges.Delete(Builders<GameDetails>.Filter.Where(item => item.Id == gameId && item.Appid == null), token);
+        if (result == GameMerges.MergeResult.Missing) return NotFound();
+        if (result == GameMerges.MergeResult.Stale) return Conflict("This game is part of a merged title.");
 
         cache.Remove(CatalogController.FiltersCacheKey);
         return NoContent();
     }
+}
+
+public sealed record GameMergeRequest(string? SourceId, string? TargetId);
+
+public sealed class PartyPlayEdit
+{
+    [JsonRequired] public PartyPlay? PartyPlay { get; set; }
 }
 
 public sealed class ManualGameForm

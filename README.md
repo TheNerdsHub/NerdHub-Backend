@@ -178,8 +178,8 @@ In Playnite's Library Exporter Advanced add-on, export an English CSV with **Nam
 **Sources** and **Game Id**. **Platforms** and **Time Played** are optional. In NerdHub, open **Admin →
 Import Playnite Library**, choose the linked account whose library you exported, and
 upload the file. Upload a fresh export to add newly listed games. Imports add owners
-and update Playnite-sourced titles and platforms. They skip rows missing a source or
-game ID, duplicate rows, and blocked Steam apps.
+and update Playnite-sourced titles and platforms. The import report counts skipped
+rows separately by repeated store ID, missing source or game ID, and blocked Steam app.
 
 Playnite exports **Time Played** in seconds. NerdHub saves whole minutes per
 owner and game. A new import replaces that owner's previous Playnite total. When
@@ -197,6 +197,25 @@ direct Steam data takes priority over Playnite. **Match an imported game** in
 **Add Game** accepts a NerdHub game ID or a source and game ID. Steam uses its app
 ID. Non-Steam games use the source and game ID from the CSV.
 
+## Merging Games
+
+**Admin → Likely Duplicate Games** scans the current catalog, including entries from
+earlier uploads. It suggests matches based on titles, known platform suffixes, and
+similar cross-store names. Pick the title to keep and merge a match or select multiple
+matches to review together. **Keep separate** remembers the decision on future scans.
+The review list shows the full suggestion count. Change how many suggestions appear
+per page or jump directly to a page.
+
+In **Admin → Manage Games**, search for the title to keep and select **Keep for
+merge**. Find the other entry by name or app ID and select **Merge into selected
+game**. The catalog shows the selected title, and searches for the other edition
+lead to it. Linked accounts are counted once as owners and their recorded playtime
+is added across the merged entries.
+
+NerdHub keeps each edition's original store ID and saved data. Steam and Playnite
+continue to update those editions. Later imports still appear under the merged
+title.
+
 ## Steam and Update APIs
 
 Both Steam Store requests use `Steam__StoreCountry` and `Steam__StoreCurrency`
@@ -204,10 +223,34 @@ Both Steam Store requests use `Steam__StoreCountry` and `Steam__StoreCurrency`
 observation time. A failed lookup keeps the last known amount with stale status.
 Legacy prices without an observation stay unverified until a successful price refresh.
 
-`POST /api/update-jobs` accepts `kind` (`libraries`, `prices`, or `metadata`).
+`POST /api/update-jobs` accepts `kind` (`libraries`, `prices`, `metadata`, or `wishlists`).
 It returns `202 Accepted` and a status URL. Poll that URL for progress, terminal
 status and the result. Identical active requests share one job. Existing game
 and update routes remain available for older clients.
+
+Under **Admin Console → Scheduled Tasks**, admins can schedule Steam library imports,
+price updates, game details refreshes, and wishlist syncs. Tasks can run once, at
+hourly intervals, daily, or weekly. Price schedules default to every six hours at
+3 AM, 9 AM, 3 PM, and 9 PM in the browser's time zone. Each schedule keeps its
+original time zone. Recurring runs keep their local times through clock changes.
+A time skipped by a clock change is skipped for that occurrence.
+
+Schedules are stored in MongoDB and run through the existing update queue. After
+downtime or a pause, an overdue schedule queues one run and resumes its cadence.
+Pausing or deleting a schedule controls future runs. An update already queued
+continues. The admin console shows the next run and the most recent run's status.
+Playnite imports require the library owner's CSV upload.
+
+On **Wishlists**, an administrator can sync all linked Steam accounts. NerdHub
+stores a snapshot whenever Steam returns a list. If Steam withholds the list,
+NerdHub marks it unavailable and hides the saved items until Steam returns a
+list again. Steam game pages load achievement definitions for the game and
+show each linked player’s unlocks and completion to members. Definitions are
+cached for one day, and visible player progress for ten minutes.
+
+Wishlist and achievement requests use the server’s `BACKEND_STEAM_API_KEY`.
+Steam still decides what the key can see. A Friends Only account appears with
+progress or a wishlist only when Steam returns it for that key.
 
 Admins can review failed lookups after library syncs and price updates.
 While a finished result is available, `POST /api/update-jobs/{operationId}/blacklist`

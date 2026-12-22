@@ -32,6 +32,8 @@ public sealed class UpdateJobs(
         }
         catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
         {
+            var existing = await GetAsync(job.Id, cancellationToken);
+            if (existing is not null) return existing.Id;
             var active = await _jobs.Find(entry => entry.ActiveKey == job.ActiveKey).FirstOrDefaultAsync(cancellationToken);
             if (active is not null) return active.Id;
             await _jobs.InsertOneAsync(job, cancellationToken: cancellationToken);
@@ -41,6 +43,10 @@ public sealed class UpdateJobs(
 
     public Task<UpdateJob?> GetAsync(string id, CancellationToken cancellationToken) =>
         _jobs.Find(job => job.Id == id).FirstOrDefaultAsync(cancellationToken)!;
+
+    internal async Task<Dictionary<string, UpdateJob>> GetManyAsync(IEnumerable<string> ids, CancellationToken token) =>
+        (await _jobs.Find(Builders<UpdateJob>.Filter.In(job => job.Id, ids)).ToListAsync(token))
+            .ToDictionary(job => job.Id);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -82,8 +88,7 @@ public sealed class UpdateJobs(
         var fields = Builders<UpdateJob>.Update;
         progress.SetProgress(job.Id, 0, "Starting", "Starting update.");
         await using var scope = scopes.CreateAsyncScope();
-        var steam = scope.ServiceProvider.GetRequiredService<SteamService>();
-        var work = RunAsync(steam, job, stoppingToken);
+        var work = RunAsync(scope.ServiceProvider, job, stoppingToken);
         var lease = job.LeaseUntil;
 
         async Task SaveAsync(UpdateDefinition<UpdateJob> update)
@@ -159,12 +164,18 @@ public sealed class UpdateJobs(
                 owned.UpdatedGamesCount + owned.SkippedGamesCount + owned.EmptyLibraries.Count > 0 ? "Partial" : "Failed",
             UpdateGamePricesResult prices when prices.FailedGamesCount > 0 =>
                 prices.FailedGamesCount < prices.TotalGamesCount ? "Partial" : "Failed",
+            WishlistSyncResult wishlists when wishlists.Unavailable + wishlists.Failed > 0 =>
+                wishlists.Synced > 0 ? "Partial" : "Failed",
             _ => "Completed"
         };
     }
 
-    private static async Task<object> RunAsync(SteamService steam, UpdateJob job, CancellationToken token)
+    private static async Task<object> RunAsync(IServiceProvider services, UpdateJob job, CancellationToken token)
     {
+        if (job.Kind == UpdateJobKind.Wishlists)
+            return await services.GetRequiredService<SteamSocialService>().SyncWishlistsAsync(job.Id, token);
+
+        var steam = services.GetRequiredService<SteamService>();
         return job.Kind switch
         {
             UpdateJobKind.Libraries => await steam.UpdateOwnedGamesAsync(

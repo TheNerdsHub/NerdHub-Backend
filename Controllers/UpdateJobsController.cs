@@ -13,37 +13,15 @@ namespace NerdHub.Controllers;
 public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
 {
     [HttpPost]
-    public async Task<IActionResult> Start(UpdateRequest request, CancellationToken token)
+    public async Task<IActionResult> Start(UpdateRequest request, [FromServices] SteamSocialService social, CancellationToken token)
     {
-        var apps = request.AppIds.Distinct().Order().ToList();
-        if (apps.Any(id => id <= 0)) return BadRequest("App IDs must be positive.");
-        UpdateJob job;
-        switch (request.Kind)
-        {
-            case "libraries":
-                string[] steamIds;
-                try { steamIds = SteamService.ParseSteamIds(string.Join(",", request.SteamIds)); }
-                catch (ArgumentException exception) { return BadRequest(exception.Message); }
-                job = new UpdateJob
-                {
-                    Kind = UpdateJobKind.Libraries,
-                    SteamIds = string.Join(",", steamIds.Order(StringComparer.Ordinal)),
-                    OverrideExisting = request.OverrideExisting,
-                    AppIds = apps.Count > 0 ? apps : null
-                };
-                break;
-            case "prices":
-                if (request.BatchSize is < 1 or > 500) return BadRequest("Batch size must be between 1 and 500.");
-                job = new UpdateJob { Kind = UpdateJobKind.Prices, BatchSize = request.BatchSize };
-                break;
-            case "metadata":
-                if (apps.Count > 1) return BadRequest("Supply one App ID or omit it to refresh the catalog.");
-                job = new UpdateJob { Kind = UpdateJobKind.Metadata, AppIds = apps.Count > 0 ? apps : null };
-                break;
-            default:
-                return BadRequest("Choose a libraries, prices, or metadata update.");
-        }
+        UpdateRequest normalized;
+        try { normalized = UpdateJobRequest.Normalize(request); }
+        catch (ArgumentException exception) { return BadRequest(exception.Message); }
+        if (normalized.Kind == "wishlists" && !social.IsConfigured)
+            return Problem("Configure the Steam Web API key before syncing wishlists.", statusCode: 503);
 
+        var job = UpdateJobRequest.CreateJob(normalized, Guid.NewGuid().ToString());
         var operationId = await jobs.EnqueueAsync(job, token);
         return AcceptedAtAction(nameof(Status), new { operationId }, new { operationId });
     }
@@ -87,13 +65,4 @@ public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
             result = job.ResultJson is { } json ? JsonSerializer.Deserialize<JsonElement?>(json) : null
         });
     }
-}
-
-public sealed class UpdateRequest
-{
-    public string Kind { get; set; } = "";
-    public string[] SteamIds { get; set; } = [];
-    public int[] AppIds { get; set; } = [];
-    public bool OverrideExisting { get; set; }
-    public int BatchSize { get; set; } = 400;
 }

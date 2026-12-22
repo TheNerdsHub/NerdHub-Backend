@@ -10,6 +10,10 @@ public class CatalogCard
     [BsonId]
     public ObjectId Id { get; set; }
     public int? Appid { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? MergedAppIds { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int EditionCount { get; set; }
     public string? Name { get; set; }
     public string? ShortDescription { get; set; }
     public string? HeaderImage { get; set; }
@@ -23,5 +27,7 @@ public class CatalogCard
     public PriceObservation? PriceObservation { get; set; }
     public bool? IsFree { get; set; }
     public List<Genre>? Genres { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PartyPlay? PartyPlay { get; set; }
     public OwnedBy? OwnedBy { get; set; }
 }

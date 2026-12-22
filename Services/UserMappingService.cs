@@ -59,12 +59,12 @@ namespace NerdHub.Services
                 throw; // Re-throw the exception to be handled by the caller
             }
         }
-        public async Task<List<UserMapping>> GetAllUserMappingsAsync()
+        public async Task<List<UserMapping>> GetAllUserMappingsAsync(CancellationToken token = default)
         {
             try
             {
                 _logger.LogInformation("Fetching all user mappings from the database.");
-                return await _userMappings.Find(_ => true).ToListAsync();
+                return await _userMappings.Find(_ => true).ToListAsync(token);
             }
             catch (Exception ex)
             {

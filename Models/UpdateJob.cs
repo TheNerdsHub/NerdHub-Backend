@@ -6,7 +6,8 @@ public enum UpdateJobKind
 {
     Libraries,
     Prices,
-    Metadata
+    Metadata,
+    Wishlists
 }
 
 public class UpdateJob

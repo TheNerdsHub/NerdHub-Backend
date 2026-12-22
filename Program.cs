@@ -28,6 +28,7 @@ builder.Services
     .AddControllers()
     .AddJsonOptions(options => JsonDefaults.Apply(options.JsonSerializerOptions));
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<GameMerges>();
 builder.Services.AddResponseCompression(options => options.EnableForHttps = true);
 var oidcEnabled = builder.AddNerdHubAccess();
 var keyDirectory = builder.Configuration["Auth:DataProtectionPath"];
@@ -84,6 +85,7 @@ builder.Services.AddSingleton<ISteamRateLimiter>(_ => new SteamRateLimiter());
 // Register SteamService
 builder.Services.AddSingleton<SteamStoreRegion>();
 builder.Services.AddScoped<SteamService>();
+builder.Services.AddScoped<SteamSocialService>();
 // Register UserMappingService
 builder.Services.AddScoped<UserMappingService>();
 // Registered explicitly rather than relying on the container honouring an optional
@@ -100,6 +102,8 @@ builder.Services.AddHostedService<MongoIndexInitializer>();
 
 builder.Services.AddSingleton<UpdateJobs>();
 builder.Services.AddHostedService(services => services.GetRequiredService<UpdateJobs>());
+builder.Services.AddSingleton<ScheduledTasks>();
+builder.Services.AddHostedService(services => services.GetRequiredService<ScheduledTasks>());
 
 builder.Services.AddCors(options =>
 {
