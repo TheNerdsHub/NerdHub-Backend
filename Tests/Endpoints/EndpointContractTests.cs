@@ -29,6 +29,7 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/Games/blacklist", "admin", 400, "0" },
         { "GET", "/api/Games/blacklist", "admin", 200, null },
         { "DELETE", "/api/Games/blacklist/{appId}", "admin", 204, null },
+        { "DELETE", "/api/Games/{appid}", "admin", 404, null },
         { "GET", "/api/Games/{appid}", "public", 404, null },
         { "GET", "/api/Games/{appId}/playtime", "public", 404, null },
         { "POST", "/api/Games/get-usernames", "public", 200, "[]" },

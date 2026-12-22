@@ -15,6 +15,21 @@ public sealed class EndpointBehaviorTests : IDisposable
     private const string SecondSteamId = "76561198000000002";
     private readonly EndpointHost _host = new();
 
+    [Fact]
+    public async Task DeleteGameTargetsOnlyTheRequestedCatalogEntry()
+    {
+        EndpointHost.Delete(_host.Games, 1);
+        using var client = await _host.ClientAsync(Actor.Admin);
+        using var invalid = await client.DeleteAsync("/api/Games/0");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var response = await client.DeleteAsync("/api/Games/834450");
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var deletion = Assert.Single(_host.Games.Invocations, call => call.Method.Name == "DeleteOneAsync");
+        var filter = (FilterDefinition<GameDetails>)deletion.Arguments[0];
+        Assert.Equal(new BsonDocument("appid", 834450), filter.Render(EndpointHost.RenderArgs(_host.Games)));
+        _host.Blacklist.VerifyNoOtherCalls();
+    }
+
     [Theory]
     [InlineData(UpdateJobKind.Prices, 100, 400)]
     [InlineData(UpdateJobKind.Metadata, 100, 409)]

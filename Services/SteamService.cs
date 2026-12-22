@@ -412,6 +412,12 @@ namespace NerdHub.Services
 
             return filters.Count == 0 ? builder.Empty : builder.And(filters);
         }
+        public async Task<bool> DeleteGameAsync(int appId, CancellationToken token)
+        {
+            var result = await _games.DeleteOneAsync(game => game.Appid == appId, token);
+            return result.DeletedCount == 1;
+        }
+
         public Task<GameDetails?> GetGameByIdAsync(int appId, CancellationToken token = default) =>
             _games.Find(game => game.Appid == appId).FirstOrDefaultAsync(token)!;
 

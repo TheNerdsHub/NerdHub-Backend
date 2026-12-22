@@ -11,6 +11,7 @@ namespace NerdHub.Controllers;
 [Route("api/catalog")]
 public class CatalogController(IMongoClient client, IMemoryCache cache, SteamStoreRegion region) : ControllerBase
 {
+    internal const string FiltersCacheKey = "catalog-filters";
     private readonly IMongoCollection<GameDetails> _games =
         client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
 
@@ -112,7 +113,7 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
     [HttpGet("filters")]
     public async Task<object> Filters(CancellationToken cancellationToken)
     {
-        return (await cache.GetOrCreateAsync("catalog-filters", async entry =>
+        return (await cache.GetOrCreateAsync(FiltersCacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5);
             var genres = await DistinctValues("genres.description", cancellationToken);

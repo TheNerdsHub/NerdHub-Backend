@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Caching.Memory;
 using MongoDB.Driver;
 using NerdHub.Authentication;
 using Microsoft.AspNetCore.Mvc;
@@ -136,6 +137,18 @@ namespace NerdHub.Controllers
                 _logger.LogError(ex, "An error occurred while fetching all games.");
                 return StatusCode(500, "An error occurred while fetching all games.");
             }
+        }
+
+        [Authorize(Policy = Access.Admin)]
+        [HttpDelete("{appid}")]
+        public async Task<IActionResult> DeleteGame(int appid, [FromServices] IMemoryCache cache, CancellationToken token)
+        {
+            if (appid <= 0) return BadRequest("App IDs must be positive.");
+            if (!await _steamService.DeleteGameAsync(appid, token))
+                return NotFound($"App ID {appid} is no longer in the catalog.");
+
+            cache.Remove(CatalogController.FiltersCacheKey);
+            return NoContent();
         }
 
         [HttpGet("{appid}")]
