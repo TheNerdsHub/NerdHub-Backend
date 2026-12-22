@@ -92,16 +92,18 @@ namespace NerdHub.Services
             }
         }
 
-        private async Task<GameDetails?> FetchGameDetailsAsync(HttpClient client, int appId, string operationId,
+        private async Task<(GameDetails? Game, bool StoreLookupFailed)> FetchGameDetailsAsync(HttpClient client, int appId, string operationId,
             CancellationToken token)
         {
             var url = $"https://store.steampowered.com/api/appdetails?appids={appId}&l=english&cc={_region.Country}";
             var response = await FetchWithRetryAndRateLimitAsync(client, url, operationId, token);
             using var json = JsonDocument.Parse(response);
-            if (!json.RootElement.TryGetProperty(appId.ToString(System.Globalization.CultureInfo.InvariantCulture), out var raw))
-                return null;
+            if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                !json.RootElement.TryGetProperty(appId.ToString(System.Globalization.CultureInfo.InvariantCulture), out var raw))
+                return (null, false);
+            if (SteamPrices.StoreLookupFailed(json.RootElement, appId)) return (null, true);
             var envelope = raw.Deserialize<SteamAppDetailsEnvelope>(SteamJsonOptions);
-            if (envelope?.Success != true || envelope.Data is null) return null;
+            if (envelope?.Success != true || envelope.Data is null) return (null, false);
 
             var game = envelope.Data.ToGameDetails();
             game.Appid = appId;
@@ -110,7 +112,7 @@ namespace NerdHub.Services
             var observed = DateTime.UtcNow;
             game.PriceObservation = new PriceObservation(status, status == PriceObservation.Failed ? null : _region.Country,
                 observed, status == PriceObservation.Failed ? null : observed);
-            return game;
+            return (game, false);
         }
 
         public async Task<UpdateOwnedGamesResult> UpdateOwnedGamesAsync(string steamIds, bool overrideExisting,
@@ -192,7 +194,7 @@ namespace NerdHub.Services
                     GameDetails? metadata = null;
                     if (!hasGame || overrideExisting || current?.NeedsSteamMetadata == true)
                     {
-                        try { metadata = await FetchGameDetailsAsync(client, appId, operationId, token); }
+                        try { (metadata, _) = await FetchGameDetailsAsync(client, appId, operationId, token); }
                         catch (Exception ex) when (!token.IsCancellationRequested)
                         { _logger.LogWarning(ex, "Could not retrieve Store metadata for {AppId}.", appId); }
                         if (metadata is null)
@@ -253,12 +255,21 @@ namespace NerdHub.Services
         public async Task<UpdateGamePricesResult> UpdateAllGameInfoAsync(string operationId, int? appId = null,
             CancellationToken token = default)
         {
-            var blacklist = await GetBlacklistAsync(token);
             var ids = appId.HasValue ? [appId] : await _games.Find(game => game.Appid > 0)
                 .Project(game => game.Appid).ToListAsync(token);
+            return await UpdateGameInfoBatchAsync(operationId, ids.OfType<int>().ToArray(), false, token);
+        }
+
+        internal Task<UpdateGamePricesResult> UpdatePendingGameInfoAsync(string operationId, List<int> ids, CancellationToken token) =>
+            UpdateGameInfoBatchAsync(operationId, ids, true, token);
+
+        private async Task<UpdateGamePricesResult> UpdateGameInfoBatchAsync(string operationId, IReadOnlyList<int> ids,
+            bool pendingOnly, CancellationToken token)
+        {
+            var blacklist = await GetBlacklistAsync(token);
             var result = new UpdateGamePricesResult { TotalGamesCount = ids.Count };
             var client = _httpClientFactory.CreateClient("steam");
-            foreach (var id in ids.OfType<int>())
+            foreach (var id in ids)
             {
                 try
                 {
@@ -268,10 +279,22 @@ namespace NerdHub.Services
                         result.SkippedAppIds.Add(id);
                         result.SkippedDueToBlacklist.Add(id);
                     }
-                    else if (await UpdateGameInfoAsync(id, operationId, blacklist, client, token) is not null)
-                        result.UpdatedGamesCount++;
+                    else if (pendingOnly && !await _games.Find(game => game.Appid == id && game.NeedsSteamMetadata == true).AnyAsync(token))
+                    {
+                        result.SkippedGamesCount++;
+                        result.SkippedAppIds.Add(id);
+                    }
                     else
-                        result.FailedGamesCount++;
+                    {
+                        var (game, storeLookupFailed) = await UpdateGameInfoAsync(id, operationId, blacklist, client, token, pendingOnly);
+                        if (game is not null) result.UpdatedGamesCount++;
+                        else
+                        {
+                            result.FailedGamesCount++;
+                            result.FailedAppIds.Add(id);
+                            if (pendingOnly && storeLookupFailed) result.StoreLookupFailures.Add(id);
+                        }
+                    }
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
@@ -287,23 +310,39 @@ namespace NerdHub.Services
         }
 
         public async Task<GameDetails?> UpdateGameInfoAsync(int appId, CancellationToken token = default) =>
-            await UpdateGameInfoAsync(appId, Guid.NewGuid().ToString(), await GetBlacklistAsync(token),
-                _httpClientFactory.CreateClient("steam"), token);
+            (await UpdateGameInfoAsync(appId, Guid.NewGuid().ToString(), await GetBlacklistAsync(token),
+                _httpClientFactory.CreateClient("steam"), token)).Game;
 
-        private async Task<GameDetails?> UpdateGameInfoAsync(int appId, string operationId, HashSet<int> blacklist,
-            HttpClient client, CancellationToken token)
+        private async Task<(GameDetails? Game, bool StoreLookupFailed)> UpdateGameInfoAsync(int appId, string operationId, HashSet<int> blacklist,
+            HttpClient client, CancellationToken token, bool pendingOnly = false)
         {
             if (blacklist.Contains(appId)) throw new BlacklistedAppIdException(appId);
-            var game = await FetchGameDetailsAsync(client, appId, operationId, token);
-            if (game is null) return null;
+            var (game, storeLookupFailed) = await FetchGameDetailsAsync(client, appId, operationId, token);
+            if (game is null) return (null, storeLookupFailed);
 
             var filter = Builders<GameDetails>.Filter.Eq(item => item.Appid, appId);
+            if (pendingOnly) filter &= Builders<GameDetails>.Filter.Eq(item => item.NeedsSteamMetadata, true);
             var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", MetadataFields(game)) });
-            await _games.UpdateOneAsync(filter, update, new UpdateOptions { IsUpsert = true }, token);
-            return game;
+            var result = await _games.UpdateOneAsync(filter, update, new UpdateOptions { IsUpsert = !pendingOnly }, token);
+            return (pendingOnly && result.MatchedCount == 0 ? null : game, false);
         }
 
-        private static BsonDocument MetadataFields(GameDetails game)
+        internal async Task<SteamTitle[]> SearchTitlesAsync(string title, CancellationToken token)
+        {
+            var url = $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(title)}&l=english&cc={_region.Country}";
+            var body = await FetchWithRetryAndRateLimitAsync(_httpClientFactory.CreateClient("steam"), url, null, token);
+            return JsonSerializer.Deserialize<SteamTitleSearch>(body, JsonDefaults.CreateResponseOptions())?.Items?
+                .Where(item => item.Type == "app" && item.Id > 0 && !string.IsNullOrWhiteSpace(item.Name))
+                .DistinctBy(item => item.Id).ToArray() ?? [];
+        }
+
+        internal async Task<GameDetails?> LookupTitleAsync(int appId, CancellationToken token) =>
+            (await FetchGameDetailsAsync(_httpClientFactory.CreateClient("steam"), appId, Guid.NewGuid().ToString(), token)).Game;
+
+        internal sealed record SteamTitle(int Id, string Name, string Type);
+        private sealed record SteamTitleSearch(SteamTitle[]? Items);
+
+        internal static BsonDocument MetadataFields(GameDetails game)
         {
             var document = game.ToBsonDocument();
             document.Remove("_id");
@@ -326,7 +365,6 @@ namespace NerdHub.Services
             }
             fields["isPlayniteImport"] = "$$REMOVE";
             fields["needsSteamMetadata"] = "$$REMOVE";
-            fields["igdbId"] = "$$REMOVE";
             return fields;
         }
 

@@ -38,8 +38,7 @@ internal sealed class PlayniteDuplicateIndex
         var prefix = _segments.GetValueOrDefault((title[..3], false)) ?? [];
         var suffix = _segments.GetValueOrDefault((title[^3..], true)) ?? [];
         return exact.Concat(prefix.Concat(suffix).Distinct().Where(match =>
-                match.Title != title && IsOneEditAway(title, match.Title) &&
-                title.Where(char.IsDigit).SequenceEqual(match.Title.Where(char.IsDigit))))
+                match.Title != title && IsCloseTitle(title, match.Title)))
             .Take(3).Select(match => match.Game).ToArray();
     }
 
@@ -50,10 +49,22 @@ internal sealed class PlayniteDuplicateIndex
         matches.Add(match);
     }
 
+    internal static int TitleMatch(string left, string right)
+    {
+        left = Normalize(left);
+        right = Normalize(right);
+        if (left.Length == 0 || right.Length == 0) return 0;
+        if (left == right) return 2;
+        return left.Length >= 8 && IsCloseTitle(left, right) ? 1 : 0;
+    }
+
+    private static bool IsCloseTitle(string left, string right) =>
+        IsOneEditAway(left, right) && left.Where(char.IsDigit).SequenceEqual(right.Where(char.IsDigit));
+
     private static string Normalize(string value)
     {
         var result = new StringBuilder();
-        foreach (var rune in value.Normalize(NormalizationForm.FormKD).EnumerateRunes())
+        foreach (var rune in value.Replace("™", "").Normalize(NormalizationForm.FormKD).EnumerateRunes())
             if (Rune.IsLetterOrDigit(rune)) result.Append(Rune.ToUpperInvariant(rune));
         return result.ToString();
     }

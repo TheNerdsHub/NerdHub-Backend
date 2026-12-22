@@ -16,14 +16,14 @@ namespace NerdHub.Controllers;
 [Route("api/Games/playnite")]
 [Authorize(Policy = Access.Admin)]
 public sealed class PlayniteImportController(
-    IMongoClient mongo, UserMappingService users, SteamService steam, IMemoryCache cache) : ControllerBase
+    IMongoClient mongo, UserMappingService users, SteamService steam, IMemoryCache cache,
+    ManualGameBlacklist manualBlacklist) : ControllerBase
 {
     private const int MaxFileBytes = 4 * 1024 * 1024;
     private const int MaxRequestBytes = MaxFileBytes + 64 * 1024;
     private const int MaxRows = 20_000;
     private const int MaxDuplicatePreviews = 100;
     private const int MaxPlaytimeMinutes = 10_000_000;
-    private static readonly SemaphoreSlim ImportGate = new(1);
 
     [HttpPost]
     [Consumes("multipart/form-data")]
@@ -58,9 +58,9 @@ public sealed class PlayniteImportController(
             approvedRows.Add(row);
         }
 
-        await ImportGate.WaitAsync(token);
+        await manualBlacklist.Mutations.WaitAsync(token);
         try { return Ok(await SaveImport(parsed, steamId, approvedRows, token)); }
-        finally { ImportGate.Release(); }
+        finally { manualBlacklist.Mutations.Release(); }
     }
 
     private async Task<ImportResult> SaveImport(PlayniteCsv parsed, string steamId,
@@ -69,6 +69,7 @@ public sealed class PlayniteImportController(
         var entries = parsed.Games;
         var blacklist = entries.Any(game => game.Identity.AppId is not null)
             ? await steam.GetBlacklistAsync(token) : [];
+        var blockedLibraryKeys = await manualBlacklist.LibraryKeys(entries.Select(game => game.Identity.Key).OfType<string>(), token);
         var games = mongo.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
         var index = new PlayniteDuplicateIndex();
         if (entries.Count > 0)
@@ -88,11 +89,17 @@ public sealed class PlayniteImportController(
         var duplicates = new List<DuplicateReview>();
         var reviewCount = 0;
         var blockedSteamRows = 0;
+        var blockedManualRows = 0;
         // Prefer the Steam row when two new rows in the same file may represent the same game.
         foreach (var game in entries.OrderBy(game => game.Identity.AppId is null))
         {
             token.ThrowIfCancellationRequested();
             if (game.Identity.AppId is int id && blacklist.Contains(id)) { blockedSteamRows++; continue; }
+            if (game.Identity.Key is string key && blockedLibraryKeys.Contains(ManualGameBlacklist.Key(key)))
+            {
+                blockedManualRows++;
+                continue;
+            }
             if (!index.ContainsIdentity(game.Identity))
             {
                 var candidates = approvedRows.Contains(game.Row) ? [] : index.Find(game.Name);
@@ -123,9 +130,9 @@ public sealed class PlayniteImportController(
             finally { cache.Remove(CatalogController.FiltersCacheKey); }
         }
 
-        var skipped = parsed.DuplicateRows + parsed.MissingIdentityRows + blockedSteamRows + reviewCount;
+        var skipped = parsed.DuplicateRows + parsed.MissingIdentityRows + blockedSteamRows + blockedManualRows + reviewCount;
         return new ImportResult(writes.Count, skipped, reviewCount, duplicates,
-            parsed.DuplicateRows, parsed.MissingIdentityRows, blockedSteamRows);
+            parsed.DuplicateRows, parsed.MissingIdentityRows, blockedSteamRows, blockedManualRows);
     }
 
     internal static PlayniteCsv ReadCsv(Stream stream, CancellationToken token = default)
@@ -262,6 +269,6 @@ public sealed class PlayniteImportController(
     private sealed record DuplicateReview(int Row, string Name, string Source, string? Platform,
         PlayniteDuplicateIndex.Candidate[] Matches);
     private sealed record ImportResult(int Imported, int Skipped, int ReviewCount, List<DuplicateReview> PotentialDuplicates,
-        int DuplicateRows, int MissingIdentityRows, int BlockedSteamRows);
+        int DuplicateRows, int MissingIdentityRows, int BlockedSteamRows, int BlockedManualRows);
     internal sealed record PlayniteCsv(List<PlayniteGame> Games, int DuplicateRows, int MissingIdentityRows);
 }

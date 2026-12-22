@@ -182,6 +182,7 @@ public sealed class UpdateJobs(
                 job.SteamIds!, job.OverrideExisting, job.AppIds, job.Id, token),
             UpdateJobKind.Prices => await steam.UpdateAllGamePricesAsync(job.Id, job.BatchSize, token),
             UpdateJobKind.Metadata => await steam.UpdateAllGameInfoAsync(job.Id, job.AppIds?.SingleOrDefault(), token),
+            UpdateJobKind.PendingMetadata => await steam.UpdatePendingGameInfoAsync(job.Id, job.AppIds ?? [], token),
             _ => throw new InvalidOperationException("Unknown update job type.")
         };
     }

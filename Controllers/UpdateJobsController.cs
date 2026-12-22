@@ -34,8 +34,8 @@ public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
         if (job is null || job.ExpiresAt <= DateTime.UtcNow)
             return NotFound("This update has expired. Run another update.");
         if (job.Progress.Progress != 100 || job.ResultJson is null ||
-            job.Kind is not (UpdateJobKind.Libraries or UpdateJobKind.Prices))
-            return Conflict("Choose a finished library sync or price update.");
+            job.Kind is not (UpdateJobKind.Libraries or UpdateJobKind.Prices or UpdateJobKind.PendingMetadata))
+            return Conflict("Choose a finished library sync, price update, or pending Steam metadata refresh.");
 
         var options = JsonDefaults.CreateResponseOptions();
         var eligible = job.Kind == UpdateJobKind.Libraries

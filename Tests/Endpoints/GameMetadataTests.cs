@@ -4,11 +4,107 @@ using System.Text.Json;
 using MongoDB.Driver;
 using Moq;
 using NerdHub.Models;
+using NerdHub.Services;
 
 namespace NerdHub.Tests.Endpoints;
 
 public sealed class GameMetadataTests
 {
+    [Fact]
+    public async Task PendingSteamJobOnlyQueuesSelectedPendingApps()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        EndpointHost.Find<GameDetails, int?>(host.Games, 201, 200);
+        using var response = await admin.PostAsJsonAsync("/api/Games/metadata/pending-steam", new[] { 201, 200, 200, 202 });
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var queued = (UpdateJob)Assert.Single(host.Jobs.Invocations, call => call.Method.Name == "InsertOneAsync").Arguments[0];
+        Assert.Equal(UpdateJobKind.PendingMetadata, queued.Kind);
+        Assert.Equal(new[] { 200, 201 }, queued.AppIds);
+        var read = Assert.Single(host.Games.Invocations, call => call.Method.Name == "FindAsync");
+        var filter = ((FilterDefinition<GameDetails>)read.Arguments[0]).Render(EndpointHost.RenderArgs(host.Games));
+        Assert.True(filter["needsSteamMetadata"].AsBoolean);
+        Assert.Contains("202", filter.ToString());
+    }
+
+    [Fact]
+    public async Task DeletionStoresThePlayniteIdentityBeforeRemovingTheGame()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var entry = new GameDetails { Name = "Unmatchable Title", LibrarySource = "GOG", LibraryGameKey = LibraryGame.From("GOG", "1234").Key };
+        EndpointHost.Find(host.Games, entry);
+        EndpointHost.Delete(host.Games, 1);
+        host.ManualBlacklist.Setup(collection => collection.UpdateOneAsync(
+                It.IsAny<FilterDefinition<ManualGameBlacklist.Entry>>(), It.IsAny<UpdateDefinition<ManualGameBlacklist.Entry>>(),
+                It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(0, 0, "library:3:GOG:1234"));
+
+        using var response = await admin.PostAsync($"/api/Games/metadata/by-id/{entry.Id}/blacklist-and-delete", null);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var blocked = Assert.Single(host.ManualBlacklist.Invocations, call => call.Method.Name == "UpdateOneAsync");
+        var filter = ((FilterDefinition<ManualGameBlacklist.Entry>)blocked.Arguments[0]).Render(EndpointHost.RenderArgs(host.ManualBlacklist));
+        Assert.Equal("library:3:GOG:1234", filter["_id"].AsString);
+        var deleted = Assert.Single(host.Games.Invocations, call => call.Method.Name == "DeleteOneAsync");
+        var deleteFilter = ((FilterDefinition<GameDetails>)deleted.Arguments[0]).Render(EndpointHost.RenderArgs(host.Games));
+        Assert.Equal(entry.Id, deleteFilter["_id"].AsObjectId);
+        Assert.True(deleteFilter["igdbId"].IsBsonNull);
+    }
+
+    [Fact]
+    public async Task SteamSuggestionsRankExactAndSimilarTitlesAheadOfSequels()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var game = new GameDetails { Name = "Offline Racer", IgdbId = 42 };
+        EndpointHost.Find(host.Games, game);
+        host.SteamResponse = _ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+                {"items":[{"id":83,"name":"Offline Racer 2","type":"app"},{"id":82,"name":"Offline Rcaer","type":"app"},
+                {"id":81,"name":"Offline Racer™","type":"app"},{"id":80,"name":"Offline Racer","type":"package"}]}
+                """)
+        };
+        var matches = await admin.GetFromJsonAsync<JsonElement>($"/api/Games/metadata/by-id/{game.Id}/steam");
+        Assert.Equal(new[] { 81, 82, 83 }, matches.EnumerateArray().Select(item => item.GetProperty("appId").GetInt32()));
+        Assert.Equal(new[] { 2, 1, 0 }, matches.EnumerateArray().Select(item => item.GetProperty("similarity").GetInt32()));
+    }
+
+    [Fact]
+    public async Task LinkingSteamUpdatesMetadataOnTheSameGameAndKeepsItsIgdbAndLibraryIdentities()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var game = new GameDetails { Name = "Offline Racer", IgdbId = 42, LibraryGameKey = "3:GOG:offline-racer" };
+        host.Games.Setup(collection => collection.FindAsync(
+                It.IsAny<FilterDefinition<GameDetails>>(), It.IsAny<FindOptions<GameDetails, GameDetails>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((FilterDefinition<GameDetails> filter, FindOptions<GameDetails, GameDetails> _, CancellationToken _) =>
+                EndpointHost.Cursor(filter.Render(EndpointHost.RenderArgs(host.Games)).Contains("_id") ? [game] : Array.Empty<GameDetails>()));
+        host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+            It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        host.SteamResponse = _ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"81":{"success":true,"data":{"type":"game","name":"Offline Racer","short_description":"Steam description"}}}""")
+        };
+        using var response = await admin.PostAsJsonAsync($"/api/Games/metadata/by-id/{game.Id}/steam", new { appId = 81 });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
+        var filter = ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(EndpointHost.RenderArgs(host.Games));
+        Assert.Equal(game.Id, filter["_id"].AsObjectId);
+        Assert.Equal(42, filter["igdbId"].ToInt64());
+        var fields = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(EndpointHost.RenderArgs(host.Games))
+            .AsBsonArray[0]["$set"].AsBsonDocument;
+        Assert.Equal(81, fields["appid"].AsInt32);
+        Assert.Equal("Steam description", fields["shortDescription"]["$cond"][2]["$literal"].AsString);
+        Assert.False(fields.Contains("igdbId"));
+        Assert.False(fields.Contains("libraryGameKey"));
+        Assert.False(fields.Contains("PlaytimeByUser"));
+        Assert.False((write.Arguments[2] as UpdateOptions)?.IsUpsert ?? false);
+    }
+
     [Fact]
     public async Task AnAdminCanReviewAndLinkMetadataForAnExistingPlayniteGame()
     {
@@ -25,7 +121,8 @@ public sealed class GameMetadataTests
         Assert.Equal(game.Id.ToString(), queue.GetProperty("items")[0].GetProperty("id").GetString());
         var list = Assert.Single(host.Games.Invocations, call => call.Method.Name == "FindAsync");
         var unlinked = ((FilterDefinition<GameDetails>)list.Arguments[0]).Render(EndpointHost.RenderArgs(host.Games));
-        Assert.True(unlinked["igdbId"].IsBsonNull);
+        Assert.Contains(unlinked["$or"].AsBsonArray, clause =>
+            clause.AsBsonDocument.TryGetValue("igdbId", out var value) && value.IsBsonNull);
         Assert.Contains("needsSteamMetadata", unlinked.ToString());
 
         var matches = await admin.GetFromJsonAsync<JsonElement>("/api/Games/metadata/igdb?title=Offline%20Racer");

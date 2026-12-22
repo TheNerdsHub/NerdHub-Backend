@@ -13,7 +13,8 @@ namespace NerdHub.Controllers;
 
 [ApiController]
 [Route("api/Games")]
-public sealed class ManualGamesController(IMongoClient client, UserMappingService users, IMemoryCache cache, GameMerges merges) : ControllerBase
+public sealed class ManualGamesController(IMongoClient client, UserMappingService users, IMemoryCache cache, GameMerges merges,
+    ManualGameBlacklist manualBlacklist, SteamService steam) : ControllerBase
 {
     private const int MaxOwners = 100;
     private const int MaxPlaytimeMinutes = 10_000_000;
@@ -104,6 +105,21 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             }
         }
 
+        await manualBlacklist.Mutations.WaitAsync(token);
+        try
+        {
+            if (library?.AppId is int appId && (await steam.GetBlacklistAsync(token)).Contains(appId) ||
+                ((library?.Key is not null || library is null && existingId is null) &&
+                    await manualBlacklist.Contains(ManualGameBlacklist.Key(library?.Key, name, platform), token)))
+                return Conflict("This game is blacklisted. Remove it from the blacklist before adding it.");
+
+            return await Save(game, library, existingId, token);
+        }
+        finally { manualBlacklist.Mutations.Release(); }
+    }
+
+    private async Task<IActionResult> Save(GameDetails game, LibraryGame? library, ObjectId? existingId, CancellationToken token)
+    {
         if (library is not null || existingId is not null)
         {
             try

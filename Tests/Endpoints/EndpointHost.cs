@@ -41,6 +41,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
     public Mock<IMongoCollection<ScheduledTask>> Schedules { get; }
     public Mock<IMongoCollection<SteamWishlist>> Wishlists { get; }
     public Mock<IMongoCollection<BlacklistedAppId>> Blacklist { get; }
+    public Mock<IMongoCollection<ManualGameBlacklist.Entry>> ManualBlacklist { get; }
     public List<string> SteamRequests { get; } = [];
     public Func<Uri, HttpResponseMessage> SteamResponse { get; set; } = _ =>
         new(HttpStatusCode.OK) { Content = new StringContent("""{"response":{"game_count":0,"games":[]}}""") };
@@ -75,6 +76,11 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             .ReturnsAsync((ScheduledTask)null!);
         Wishlists = Collection<SteamWishlist>(_gamesDb, "steamWishlists");
         Blacklist = Collection<BlacklistedAppId>(_gamesDb, "appBlacklist");
+        ManualBlacklist = Collection<ManualGameBlacklist.Entry>(_gamesDb, "manualGameBlacklist");
+        Find<ManualGameBlacklist.Entry, string>(ManualBlacklist);
+        Find<ManualGameBlacklist.Entry, BsonDocument>(ManualBlacklist);
+        Find<GameDetails, BsonDocument>(Games);
+        Delete(ManualBlacklist, 0);
         Find<Quote, string?>(Quotes);
         Find<GameDetails, byte[]?>(Games);
         Find<GameDetails, int?>(Games);

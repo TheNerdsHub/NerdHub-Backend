@@ -29,6 +29,7 @@ builder.Services
     .AddJsonOptions(options => JsonDefaults.Apply(options.JsonSerializerOptions));
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<GameMerges>();
+builder.Services.AddSingleton<ManualGameBlacklist>();
 builder.Services.AddSingleton<IgdbClient>();
 builder.Services.AddResponseCompression(options => options.EnableForHttps = true);
 var oidcEnabled = builder.AddNerdHubAccess();
