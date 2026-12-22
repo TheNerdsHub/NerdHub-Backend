@@ -173,7 +173,8 @@ namespace NerdHub.Services
                 var ids = batch.Select(entry => (int?)entry.Key);
                 var existing = (await _games.Find(filter.In(game => game.Appid, ids))
                     .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Appid)
-                        .Include(game => game.OwnedBy).Include(game => game.PlaytimeByUser))
+                        .Include(game => game.OwnedBy).Include(game => game.PlaytimeByUser)
+                        .Include(game => game.NeedsSteamMetadata).Include(game => game.ManualPlaytimeMinutes))
                     .ToListAsync(token)).ToDictionary(game => game.Appid!.Value);
                 var writes = new List<WriteModel<GameDetails>>();
                 foreach (var (appId, playtime) in batch)
@@ -187,7 +188,7 @@ namespace NerdHub.Services
 
                     var hasGame = existing.TryGetValue(appId, out var current);
                     GameDetails? metadata = null;
-                    if (!hasGame || overrideExisting)
+                    if (!hasGame || overrideExisting || current?.NeedsSteamMetadata == true)
                     {
                         try { metadata = await FetchGameDetailsAsync(client, appId, operationId, token); }
                         catch (Exception ex) when (!token.IsCancellationRequested)
@@ -203,7 +204,11 @@ namespace NerdHub.Services
                     if (metadata is null && current is not null && playtime.All(entry =>
                             current.OwnedBy?.SteamId?.Contains(entry.Key) == true &&
                             current.PlaytimeByUser?.TryGetValue(entry.Key, out var prior) == true &&
-                            prior.Equals(entry.Value)))
+                            prior.Equals(entry.Value with
+                            {
+                                PlaytimeForever = current.ManualPlaytimeMinutes?.GetValueOrDefault(
+                                    entry.Key, entry.Value.PlaytimeForever) ?? entry.Value.PlaytimeForever
+                            })))
                     {
                         result.SkippedGamesCount++;
                         continue;
@@ -211,18 +216,8 @@ namespace NerdHub.Services
 
                     var fields = metadata is null ? new BsonDocument() : MetadataFields(metadata);
                     fields["LastModifiedTime"] = new BsonDocument("$literal", DateTime.UtcNow.ToString("o"));
-                    var ownerIds = new BsonDocument("$setUnion", new BsonArray
-                    {
-                        new BsonDocument("$ifNull", new BsonArray { "$ownedBy.steamId", new BsonArray() }),
-                        new BsonArray(playtime.Keys)
-                    });
-                    fields["ownedBy"] = new BsonDocument("$mergeObjects", new BsonArray
-                        { "$ownedBy", new BsonDocument("steamId", ownerIds) });
-                    fields["PlaytimeByUser"] = new BsonDocument("$mergeObjects", new BsonArray
-                    {
-                        "$PlaytimeByUser", new BsonDocument("$literal",
-                            new BsonDocument(playtime.Select(entry => new BsonElement(entry.Key, entry.Value.ToBsonDocument()))))
-                    });
+                    fields["ownedBy"] = LibraryGame.WithOwners(playtime.Keys);
+                    fields["PlaytimeByUser"] = MergeSteamPlaytime(playtime);
                     writes.Add(new UpdateOneModel<GameDetails>(filter.Eq(game => game.Appid, appId),
                         new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) }))
                     { IsUpsert = metadata is not null });
@@ -307,6 +302,7 @@ namespace NerdHub.Services
         {
             var document = game.ToBsonDocument();
             document.Remove("_id");
+            document.Remove("appid");
             document.Remove("ownedBy");
             document.Remove("PlaytimeByUser");
             if (game.PriceObservation?.Status == PriceObservation.Failed)
@@ -315,9 +311,30 @@ namespace NerdHub.Services
                 document.Remove("priceObservation");
             }
 
-            return new BsonDocument(document.Elements.Select(element =>
-                new BsonElement(element.Name, new BsonDocument("$literal", element.Value))));
+            var fields = new BsonDocument(document.Elements.Select(element =>
+                new BsonElement(element.Name, LibraryGame.Literal(element.Value))));
+            foreach (var field in new[] { "name", "shortDescription", "headerImage" })
+            {
+                fields[field] = new BsonDocument("$cond", new BsonArray
+                    { LibraryGame.IsManual(field), "$" + field, fields[field] });
+            }
+            fields["isPlayniteImport"] = "$$REMOVE";
+            fields["needsSteamMetadata"] = "$$REMOVE";
+            return fields;
         }
+
+        private static BsonDocument MergeSteamPlaytime(Dictionary<string, UserPlaytimeData> playtime) =>
+            new("$mergeObjects", new BsonArray
+            {
+                "$PlaytimeByUser",
+                new BsonDocument(playtime.Select(entry => new BsonElement(entry.Key,
+                    new BsonDocument("$mergeObjects", new BsonArray
+                    {
+                        LibraryGame.Literal(entry.Value.ToBsonDocument()),
+                        new BsonDocument("playtime_forever", LibraryGame.IfMissing(
+                            "manualPlaytimeMinutes." + entry.Key, entry.Value.PlaytimeForever))
+                    }))))
+            });
 
         internal static readonly ProjectionDefinition<GameDetails> ListProjection =
             Builders<GameDetails>.Projection
@@ -326,6 +343,8 @@ namespace NerdHub.Services
                 .Include(g => g.Name)
                 .Include(g => g.ShortDescription)
                 .Include(g => g.HeaderImage)
+                .Include(g => g.PlatformName)
+                .Include(g => g.LibrarySource)
                 .Include(g => g.CapsuleImage)
                 .Include(g => g.IsFree)
                 .Include(g => g.PriceOverview)
@@ -337,6 +356,7 @@ namespace NerdHub.Services
                 .Include(g => g.Metacritic)
                 .Include(g => g.ReleaseDate)
                 .Include(g => g.OwnedBy)
+                .Include(g => g.ManualOwners)
                 .Include(g => g.PlaytimeByUser)
                 .Include(g => g.LastModifiedTime)
                 .Include(g => g.PriceObservation);

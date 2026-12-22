@@ -157,6 +157,35 @@ Background library, price, and metadata requests create jobs in `NH-Games.update
 A worker can reclaim unfinished work when its lease expires. Jobs retry from the
 beginning after an interruption, and completed results expire after six hours.
 
+## Manual Games and Covers
+
+Under Admin → Add Game, enter a title and platform. A description, cover, and owners are
+optional. An owner may be a linked account or a name recorded for that entry, with an
+optional playtime in minutes. Manual games use their MongoDB ObjectId in the detail URL
+and appear in the catalog when unpriced Steam games are hidden.
+
+The API accepts still JPEG, PNG, and WebP covers up to 8 MiB, then stores a resized WebP
+in the game document. The cover is part of the existing MongoDB volume and backup. The
+public cover response is cacheable for 24 hours.
+
+Steam sync stores the original media URLs and description HTML. Cover images can use
+AVIF conversion when the frontend has an imgproxy URL configured. Description media
+loads from its original URLs.
+
+## Playnite Imports
+
+In Playnite's Library Exporter Advanced add-on, export an English CSV with **Name**,
+**Sources** and **Game Id**. **Platforms** is optional. In NerdHub, open **Admin →
+Import Playnite Library**, choose the linked account whose library you exported, and
+upload the file. Upload a fresh export to add newly listed games. Imports add owners
+and update Playnite-sourced titles and platforms. They skip rows missing a source or
+game ID, duplicate rows, and blocked Steam apps.
+
+For the same game, manually supplied fields take priority over Steam data, and
+direct Steam data takes priority over Playnite. **Match an imported game** in
+**Add Game** accepts a NerdHub game ID or a source and game ID. Steam uses its app
+ID. Non-Steam games use the source and game ID from the CSV.
+
 ## Steam and Update APIs
 
 Both Steam Store requests use `Steam__StoreCountry` and `Steam__StoreCurrency`

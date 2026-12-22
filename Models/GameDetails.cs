@@ -63,6 +63,43 @@ public class GameDetails
     public string? DetailedDescription { get; set; }
     public string? AboutTheGame { get; set; }
     public string? ShortDescription { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PlatformName { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LibrarySource { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
+    public string? LibraryGameKey { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
+    public bool? IsPlayniteImport { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
+    public bool? NeedsSteamMetadata { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
+    public List<string>? ManualFields { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
+    public Dictionary<string, int>? ManualPlaytimeMinutes { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ManualGameOwner>? ManualOwners { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
+    public byte[]? ManualCover { get; set; }
+
     public FullGame? FullGame { get; set; }
     public string? SupportedLanguages { get; set; }
     public string? HeaderImage { get; set; }
@@ -111,7 +148,8 @@ public class GameDetails
     public Dictionary<string, UserPlaytimeData>? PlaytimeByUser { get; set; }
 
     [BsonIgnore]
-    public int TotalPlaytimeMinutes => PlaytimeByUser?.Values.Sum(p => p.PlaytimeForever) ?? 0;
+    public int TotalPlaytimeMinutes => (PlaytimeByUser?.Values.Sum(p => p.PlaytimeForever) ?? 0) +
+        (ManualOwners?.Sum(owner => owner.PlaytimeMinutes ?? 0) ?? 0);
 
     [BsonIgnore]
     public string TotalPlaytimeFormatted => FormatPlaytime(TotalPlaytimeMinutes);
@@ -150,6 +188,9 @@ public class GameDetails
         return $"{hours}h {remainingMinutes}m";
     }
 }
+
+[BsonIgnoreExtraElements]
+public record ManualGameOwner(string Name, int? PlaytimeMinutes);
 
 [BsonIgnoreExtraElements]
 public class OwnedBy

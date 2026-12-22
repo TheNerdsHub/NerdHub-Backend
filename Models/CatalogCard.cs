@@ -1,5 +1,6 @@
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
+using System.Text.Json.Serialization;
 
 namespace NerdHub.Models;
 
@@ -12,6 +13,12 @@ public class CatalogCard
     public string? Name { get; set; }
     public string? ShortDescription { get; set; }
     public string? HeaderImage { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PlatformName { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LibrarySource { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ManualOwnerNames { get; set; }
     public PriceOverview? PriceOverview { get; set; }
     public PriceObservation? PriceObservation { get; set; }
     public bool? IsFree { get; set; }

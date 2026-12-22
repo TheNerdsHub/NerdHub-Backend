@@ -53,14 +53,15 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
                 filters.Eq("priceOverview.currency", region.Currency),
                 filters.Exists("priceOverview.finalFormatted"),
                 filters.Nin<string?>("priceOverview.finalFormatted", [null, ""]));
-            filter &= filters.Or(priced, legacyPrice, filters.Eq("priceObservation.status", PriceObservation.Free),
+            filter &= filters.Or(filters.Eq(game => game.Appid, null), priced, legacyPrice,
+                filters.Eq("priceObservation.status", PriceObservation.Free),
                 filters.And(filters.Eq(game => game.PriceObservation, null), filters.Eq(game => game.IsFree, true)));
         }
 
         if (query.OnlyOnSale)
             filter &= priced & filters.Gt("priceOverview.discountPercent", 0);
         if (query.MultiOwner)
-            filter &= filters.Exists("ownedBy.steamId.1");
+            filter &= new BsonDocument("$expr", new BsonDocument("$gte", new BsonArray { OwnerCount, 2 }));
 
         var direction = query.Descending ? -1 : 1;
         var sort = query.Sort switch
@@ -131,11 +132,15 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
             .Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static readonly BsonDocument OwnerCount = new("$cond", new BsonArray
+    private static readonly BsonDocument OwnerCount = new("$add", new BsonArray
     {
-        new BsonDocument("$isArray", "$ownedBy.steamId"),
-        new BsonDocument("$size", "$ownedBy.steamId"),
-        0
+        ArraySize("$ownedBy.steamId"),
+        ArraySize("$manualOwners")
+    });
+
+    private static BsonDocument ArraySize(string field) => new("$cond", new BsonArray
+    {
+        new BsonDocument("$isArray", field), new BsonDocument("$size", field), 0
     });
 
     private BsonDocument CardFields()
@@ -151,6 +156,7 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
         return new BsonDocument
         {
             { "appid", 1 }, { "name", 1 }, { "shortDescription", 1 }, { "headerImage", 1 },
+            { "platformName", 1 }, { "librarySource", 1 }, { "manualOwnerNames", "$manualOwners.name" },
             { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 }, { "ownedBy", 1 },
             { "ownerCount", OwnerCount },
             { "priceMissing", new BsonDocument("$cond", new BsonArray

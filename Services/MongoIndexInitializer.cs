@@ -67,6 +67,8 @@ public class MongoIndexInitializer : IHostedService
             {
                 await games.Indexes.CreateManyAsync([
                     appIdIndex,
+                    new CreateIndexModel<GameDetails>(Builders<GameDetails>.IndexKeys.Ascending(g => g.LibraryGameKey),
+                        new CreateIndexOptions { Name = "ux_library_game_key", Unique = true, Sparse = true }),
                     new CreateIndexModel<GameDetails>(Builders<GameDetails>.IndexKeys.Ascending("ownedBy.steamId"),
                         new CreateIndexOptions { Name = "games_by_steam_owner" })
                 ], cancellationToken: cancellationToken);

@@ -26,6 +26,11 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/catalog/owners", "public", 200, null },
         { "GET", "/api/catalog/filters", "public", 200, null },
         { "GET", "/api/Games", "public", 200, null },
+        { "POST", "/api/Games/manual", "admin", 201, null },
+        { "POST", "/api/Games/playnite", "admin", 400, null },
+        { "GET", "/api/Games/by-id/{id}", "public", 404, null },
+        { "GET", "/api/Games/by-id/{id}/cover", "public", 404, null },
+        { "DELETE", "/api/Games/by-id/{id}", "admin", 404, null },
         { "POST", "/api/Games/blacklist", "admin", 400, "0" },
         { "GET", "/api/Games/blacklist", "admin", 200, null },
         { "DELETE", "/api/Games/blacklist/{appId}", "admin", 204, null },
@@ -147,6 +152,7 @@ public sealed class EndpointContractTests : IDisposable
     [InlineData("POST", "/api/Quotes", """{"quoteText":"Blocked"}""")]
     [InlineData("DELETE", "/api/Quotes/0123456789abcdef01234567", null)]
     [InlineData("POST", "/api/Games/get-usernames", "[]")]
+    [InlineData("POST", "/api/Games/manual", null)]
     public async Task CookieAuthenticatedWritesRequireCsrf(string method, string path, string? body)
     {
         using var client = await _host.ClientAsync(Actor.Admin, csrf: false);
@@ -161,7 +167,19 @@ public sealed class EndpointContractTests : IDisposable
         string mediaType = "application/json")
     {
         using var request = new HttpRequestMessage(new HttpMethod(method), path);
-        if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, mediaType);
+        if (method == "POST" && path == "/api/Games/manual")
+            request.Content = new MultipartFormDataContent
+            {
+                { new StringContent("Fixture game"), "Name" },
+                { new StringContent("Nintendo 64"), "Platform" }
+            };
+        else if (method == "POST" && path == "/api/Games/playnite")
+            request.Content = new MultipartFormDataContent
+            {
+                { new StringContent("invalid"), "steamId" },
+                { new StringContent("Name,Sources,Game Id"), "file", "library.csv" }
+            };
+        else if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, mediaType);
         return await client.SendAsync(request);
     }
 

@@ -59,6 +59,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Jobs = Collection<UpdateJob>(_gamesDb, "updateJobs");
         Blacklist = Collection<BlacklistedAppId>(_gamesDb, "appBlacklist");
         Find<Quote, string?>(Quotes);
+        Find<GameDetails, byte[]?>(Games);
         Find<BlacklistedAppId, int>(Blacklist);
         Aggregate<GameDetails, CatalogCard>(Games);
         Aggregate<GameDetails, GameDetails>(Games);

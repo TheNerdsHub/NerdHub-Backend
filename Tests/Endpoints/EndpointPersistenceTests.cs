@@ -6,6 +6,7 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using Moq;
 using NerdHub.Models;
+using SkiaSharp;
 
 namespace NerdHub.Tests.Endpoints;
 
@@ -13,6 +14,72 @@ public sealed class EndpointPersistenceTests : IDisposable
 {
     private const string SteamId = "76561198000000001";
     private readonly EndpointHost _host = new();
+
+    [Fact]
+    public async Task ManualGamePersistsOwnersAndServesAResizedCoverByObjectId()
+    {
+        EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = SteamId, Username = "Linked player" });
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        using var bitmap = new SKBitmap(1600, 800);
+        bitmap.Erase(SKColors.CadetBlue);
+        using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        using var form = new MultipartFormDataContent
+        {
+            { new StringContent("  Emulated game  "), "Name" },
+            { new StringContent("Nintendo 64"), "Platform" },
+            { new StringContent("Plain text <example>"), "Description" },
+            { new StringContent(SteamId), "Owners[0].SteamId" },
+            { new StringContent("120"), "Owners[0].PlaytimeMinutes" },
+            { new StringContent("Local player"), "Owners[1].Name" },
+            { new StringContent("35"), "Owners[1].PlaytimeMinutes" },
+            { new StringContent("Other owner"), "Owners[2].Name" },
+            { new ByteArrayContent(png.ToArray()), "Cover", "cover.png" }
+        };
+        using var response = await admin.PostAsync("/api/Games/manual", form);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var saved = (GameDetails)Assert.Single(_host.Games.Invocations, call => call.Method.Name == "InsertOneAsync").Arguments[0];
+        Assert.Equal(saved.Id.ToString(), payload.GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, payload.GetProperty("appid").ValueKind);
+        Assert.False(payload.TryGetProperty("manualCover", out _));
+        Assert.False(saved.ToBsonDocument().Contains("appid"));
+        Assert.Equal("Emulated game", saved.Name);
+        Assert.Equal("Nintendo 64", saved.PlatformName);
+        Assert.Equal("Plain text <example>", saved.ShortDescription);
+        Assert.Equal(SteamId, Assert.Single(saved.OwnedBy!.SteamId!));
+        Assert.Equal(155, saved.TotalPlaytimeMinutes);
+        Assert.Null(saved.ManualOwners!.Single(owner => owner.Name == "Other owner").PlaytimeMinutes);
+
+        EndpointHost.Find(_host.Games, saved);
+        EndpointHost.Find<GameDetails, byte[]?>(_host.Games, saved.ManualCover);
+        using var guest = await _host.ClientAsync(Actor.Anonymous);
+        using var detail = await guest.GetAsync(response.Headers.Location);
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        using var image = await guest.GetAsync(saved.HeaderImage);
+        Assert.Equal(HttpStatusCode.OK, image.StatusCode);
+        Assert.Equal("image/webp", image.Content.Headers.ContentType!.MediaType);
+        Assert.True(image.Headers.CacheControl!.Public);
+        using var codec = SKCodec.Create(new MemoryStream(await image.Content.ReadAsByteArrayAsync()));
+        Assert.Equal(SKEncodedImageFormat.Webp, codec.EncodedFormat);
+        Assert.Equal(1280, codec.Info.Width);
+        Assert.Equal(640, codec.Info.Height);
+    }
+
+    [Fact]
+    public async Task AFileWithAnImageExtensionMustDecodeBeforeTheGameIsSaved()
+    {
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        using var form = new MultipartFormDataContent
+        {
+            { new StringContent("Game"), "Name" },
+            { new StringContent("Arcade"), "Platform" },
+            { new StringContent("Not a picture"), "Cover", "cover.png" }
+        };
+        using var response = await admin.PostAsync("/api/Games/manual", form);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        _host.Games.Verify(collection => collection.InsertOneAsync(It.IsAny<GameDetails>(),
+            It.IsAny<InsertOneOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
 
     [Theory]
     [InlineAutoData(-1, 0)]

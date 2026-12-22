@@ -148,7 +148,11 @@ public sealed class EndpointBehaviorTests : IDisposable
         Assert.Equal(new BsonArray(new[] { "Action", "Puzzle" }), Assert.Single(clauses["genres.description"])["$in"]);
         Assert.Equal("Multiplayer", Assert.Single(clauses["categories.description"])["$in"].AsBsonArray[0].AsString);
         Assert.Equal(new BsonArray(new[] { SteamId, SecondSteamId }), Assert.Single(clauses["ownedBy.steamId"])["$all"]);
-        Assert.True(Assert.Single(clauses["ownedBy.steamId.1"])["$exists"].AsBoolean);
+        var multiOwner = Assert.Single(clauses["$expr"])["$gte"].AsBsonArray;
+        Assert.Contains("$manualOwners", multiOwner[0].ToString());
+        Assert.Equal(2, multiOwner[1].AsInt32);
+        Assert.Contains(clauses["$or"].SelectMany(group => group.AsBsonArray),
+            alternative => alternative.AsBsonDocument.TryGetValue("appid", out var match) && match.IsBsonNull);
         var search = clauses["$or"].SelectMany(group => group.AsBsonArray)
             .Select(alternative => alternative.AsBsonDocument).Single(alternative => alternative.Contains("name"));
         Assert.Equal(new BsonRegularExpression(System.Text.RegularExpressions.Regex.Escape(literal), "i"), search["name"]);

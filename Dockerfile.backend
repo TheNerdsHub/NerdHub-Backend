@@ -10,15 +10,16 @@ ENV VERSION=$VERSION
 # Build stage
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
+ARG TARGETARCH
 
 # Copy csproj and restore NuGet packages
 COPY ["NerdHub-Backend.csproj", "./"]
-RUN dotnet restore "NerdHub-Backend.csproj"
+RUN dotnet restore "NerdHub-Backend.csproj" -a "$TARGETARCH" -p:SelfContained=false -p:UseAppHost=false
 
 # Copy all source files and publish. The test project is excluded from this
 # assembly by the csproj, and from the build context by .dockerignore.
 COPY . .
-RUN dotnet publish "NerdHub-Backend.csproj" -c Release -o /app/publish --no-restore
+RUN dotnet publish "NerdHub-Backend.csproj" -a "$TARGETARCH" --no-self-contained -p:UseAppHost=false -c Release -o /app/publish --no-restore
 
 # Final stage
 FROM base AS final

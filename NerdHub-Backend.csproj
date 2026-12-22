@@ -29,6 +29,8 @@
     <PackageReference Include="Microsoft.OpenApi" Version="2.11.0" />
     <PackageReference Include="MongoDB.Driver" Version="3.10.0" />
     <PackageReference Include="Scalar.AspNetCore" Version="2.16.16" />
+    <PackageReference Include="SkiaSharp" Version="4.156.3" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.156.3" />
   </ItemGroup>
 
 </Project>
