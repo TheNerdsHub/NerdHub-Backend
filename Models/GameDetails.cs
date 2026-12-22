@@ -429,6 +429,11 @@ public class SteamGermanyRatingDetails
 [BsonIgnoreExtraElements]
 public record UserPlaytimeData
 {
+    [BsonElement("isPlaynite")]
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
+    public bool? IsPlaynite { get; set; }
+
     [BsonElement("playtime_forever")]
     [JsonPropertyName("playtime_forever")]
     public int PlaytimeForever { get; set; }

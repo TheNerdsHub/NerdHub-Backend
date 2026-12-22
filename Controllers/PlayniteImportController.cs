@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -20,12 +21,16 @@ public sealed class PlayniteImportController(
     private const int MaxFileBytes = 4 * 1024 * 1024;
     private const int MaxRequestBytes = MaxFileBytes + 64 * 1024;
     private const int MaxRows = 20_000;
+    private const int MaxDuplicatePreviews = 100;
+    private const int MaxPlaytimeMinutes = 10_000_000;
+    private static readonly SemaphoreSlim ImportGate = new(1);
 
     [HttpPost]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxRequestBytes)]
     [RequestFormLimits(MultipartBodyLengthLimit = MaxRequestBytes)]
-    public async Task<IActionResult> Import([FromForm] IFormFile file, [FromForm] string steamId, CancellationToken token)
+    public async Task<IActionResult> Import([FromForm] IFormFile file, [FromForm] string steamId,
+        [FromForm] string? keepSeparate, CancellationToken token)
     {
         steamId = steamId.Trim();
         if (steamId.Length != 17 || !steamId.All(char.IsAsciiDigit) ||
@@ -45,14 +50,61 @@ public sealed class PlayniteImportController(
         catch (MalformedLineException ex) { return BadRequest($"Invalid CSV at line {ex.LineNumber}."); }
         catch (DecoderFallbackException) { return BadRequest("Save the CSV as UTF-8."); }
 
+        var approvedRows = new HashSet<int>();
+        foreach (var value in (keepSeparate ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var row) ||
+                row is < 1 or > MaxRows)
+                return BadRequest("Choose rows from this import to keep separate.");
+            approvedRows.Add(row);
+        }
+
+        await ImportGate.WaitAsync(token);
+        try { return Ok(await SaveImport(entries, skipped, steamId, approvedRows, token)); }
+        finally { ImportGate.Release(); }
+    }
+
+    private async Task<ImportResult> SaveImport(List<PlayniteGame> entries, int skipped, string steamId,
+        HashSet<int> approvedRows, CancellationToken token)
+    {
         var blacklist = entries.Any(game => game.Identity.AppId is not null)
             ? await steam.GetBlacklistAsync(token) : [];
         var games = mongo.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
+        var index = new PlayniteDuplicateIndex();
+        if (entries.Count > 0)
+        {
+            var catalog = await games.Find(Builders<GameDetails>.Filter.Empty).SortBy(game => game.Id)
+                .Project<GameDetails>(Builders<GameDetails>.Projection
+                    .Include(game => game.Id).Include(game => game.Name).Include(game => game.Appid)
+                    .Include(game => game.LibraryGameKey).Include(game => game.LibrarySource)
+                    .Include(game => game.PlatformName))
+                .ToListAsync(token);
+            foreach (var game in catalog)
+                index.Add(game.Name ?? "", game.LibrarySource, game.PlatformName, game.Appid, game.LibraryGameKey, game.Id);
+        }
+
         var now = DateTime.UtcNow.ToString("o");
         var writes = new List<WriteModel<GameDetails>>();
-        foreach (var game in entries)
+        var duplicates = new List<DuplicateReview>();
+        var reviewCount = 0;
+        // Prefer the Steam row when two new rows in the same file may represent the same game.
+        foreach (var game in entries.OrderBy(game => game.Identity.AppId is null))
         {
+            token.ThrowIfCancellationRequested();
             if (game.Identity.AppId is int id && blacklist.Contains(id)) { skipped++; continue; }
+            if (!index.ContainsIdentity(game.Identity))
+            {
+                var candidates = approvedRows.Contains(game.Row) ? [] : index.Find(game.Name);
+                if (candidates.Length > 0)
+                {
+                    reviewCount++;
+                    if (duplicates.Count < MaxDuplicatePreviews)
+                        duplicates.Add(new DuplicateReview(game.Row, game.Name, game.Identity.Source,
+                            game.Platform, candidates));
+                    continue;
+                }
+                index.Add(game.Name, game.Identity.Source, game.Platform, game.Identity.AppId, game.Identity.Key);
+            }
             writes.Add(CreateWrite(game, steamId, now));
         }
 
@@ -70,7 +122,7 @@ public sealed class PlayniteImportController(
             finally { cache.Remove(CatalogController.FiltersCacheKey); }
         }
 
-        return Ok(new { imported = writes.Count, skipped });
+        return new ImportResult(writes.Count, skipped + reviewCount, reviewCount, duplicates);
     }
 
     internal static (List<PlayniteGame> Games, int Skipped) ReadCsv(Stream stream, CancellationToken token = default)
@@ -83,13 +135,14 @@ public sealed class PlayniteImportController(
         var source = Column(header, "Sources", "Source", "Library");
         var id = Column(header, "Game Id", "GameId");
         var platform = Column(header, "Platforms", "Platform");
+        var playtime = Column(header, "Time Played", "Playtime");
         if (name < 0 || source < 0 || id < 0)
             throw new InvalidDataException("Export an English CSV with Name, Sources and Game Id columns.");
 
         var rows = 0;
         var skipped = 0;
         var entries = new List<PlayniteGame>();
-        var identities = new HashSet<(int?, string?)>();
+        var identities = new Dictionary<(int?, string?), int>();
         while (!csv.EndOfData)
         {
             token.ThrowIfCancellationRequested();
@@ -112,12 +165,26 @@ public sealed class PlayniteImportController(
             LibraryGame identity;
             try { identity = LibraryGame.From(fields[source], fields[id]); }
             catch (ArgumentException ex) { throw new InvalidDataException($"Line {line}. {ex.Message}", ex); }
-            if (!identities.Add((identity.AppId, identity.Key)))
+            int? minutes = null;
+            if (playtime >= 0 && !string.IsNullOrWhiteSpace(fields[playtime]))
             {
+                if (!long.TryParse(fields[playtime].Trim(), NumberStyles.None, CultureInfo.InvariantCulture,
+                        out var seconds) || seconds / 60 > MaxPlaytimeMinutes)
+                    throw new InvalidDataException($"Line {line} has an invalid Time Played value. Export total seconds.");
+                minutes = (int)(seconds / 60);
+            }
+
+            if (identities.TryGetValue((identity.AppId, identity.Key), out var previous))
+            {
+                // Duplicate records describe the same playtime total, so keep the largest value.
+                var earlier = entries[previous];
+                if (Nullable.Compare(minutes, earlier.PlaytimeMinutes) > 0)
+                    entries[previous] = earlier with { PlaytimeMinutes = minutes };
                 skipped++;
                 continue;
             }
-            entries.Add(new PlayniteGame(identity, title, platformName));
+            identities.Add((identity.AppId, identity.Key), entries.Count);
+            entries.Add(new PlayniteGame(identity, title, platformName, rows, minutes));
         }
         return (entries, skipped);
     }
@@ -149,6 +216,30 @@ public sealed class PlayniteImportController(
                 fields["platformName"] = Refresh("platformName", game.Platform);
         }
 
+        if (game.PlaytimeMinutes is int minutes)
+        {
+            var current = "$PlaytimeByUser." + owner;
+            var canReplace = new BsonDocument("$and", new BsonArray
+            {
+                new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$manualPlaytimeMinutes." + owner), "missing" }),
+                new BsonDocument("$or", new BsonArray
+                {
+                    new BsonDocument("$eq", new BsonArray { LibraryGame.IfMissing("PlaytimeByUser." + owner, BsonNull.Value), BsonNull.Value }),
+                    new BsonDocument("$eq", new BsonArray { current + ".isPlaynite", true })
+                })
+            });
+            fields["PlaytimeByUser"] = new BsonDocument("$cond", new BsonArray
+            {
+                canReplace,
+                new BsonDocument("$mergeObjects", new BsonArray
+                {
+                    "$PlaytimeByUser", new BsonDocument(owner,
+                        LibraryGame.Literal(new UserPlaytimeData { PlaytimeForever = minutes, IsPlaynite = true }.ToBsonDocument()))
+                }),
+                LibraryGame.IfMissing("PlaytimeByUser", "$$REMOVE")
+            });
+        }
+
         return new UpdateOneModel<GameDetails>(game.Identity.Filter,
             new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) })) { IsUpsert = true };
     }
@@ -163,5 +254,8 @@ public sealed class PlayniteImportController(
         return -1;
     }
 
-    internal sealed record PlayniteGame(LibraryGame Identity, string Name, string? Platform);
+    internal sealed record PlayniteGame(LibraryGame Identity, string Name, string? Platform, int Row, int? PlaytimeMinutes);
+    private sealed record DuplicateReview(int Row, string Name, string Source, string? Platform,
+        PlayniteDuplicateIndex.Candidate[] Matches);
+    private sealed record ImportResult(int Imported, int Skipped, int ReviewCount, List<DuplicateReview> PotentialDuplicates);
 }

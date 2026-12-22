@@ -122,7 +122,7 @@ namespace NerdHub.Services
             if (string.IsNullOrWhiteSpace(apiKey))
                 throw new InvalidOperationException("A Steam Web API key is required to import libraries.");
 
-            var owners = new Dictionary<int, Dictionary<string, UserPlaytimeData>>();
+            var owners = new Dictionary<int, Dictionary<string, UserPlaytimeData?>>();
             for (var index = 0; index < accounts.Length; index++)
             {
                 var account = accounts[index];
@@ -150,7 +150,7 @@ namespace NerdHub.Services
                                 continue;
                             if (!owners.TryGetValue(entry.AppId.Value, out var accountsForGame))
                                 owners[entry.AppId.Value] = accountsForGame = [];
-                            accountsForGame[account] = entry.ToPlaytimeData();
+                            accountsForGame[account] = entry.PlaytimeForever is not null ? entry.ToPlaytimeData() : null;
                         }
                     }
                 }
@@ -203,12 +203,12 @@ namespace NerdHub.Services
 
                     if (metadata is null && current is not null && playtime.All(entry =>
                             current.OwnedBy?.SteamId?.Contains(entry.Key) == true &&
-                            current.PlaytimeByUser?.TryGetValue(entry.Key, out var prior) == true &&
-                            prior.Equals(entry.Value with
+                            (entry.Value is null || current.PlaytimeByUser?.TryGetValue(entry.Key, out var prior) == true &&
+                            prior.IsPlaynite != true && prior.Equals(entry.Value with
                             {
                                 PlaytimeForever = current.ManualPlaytimeMinutes?.GetValueOrDefault(
                                     entry.Key, entry.Value.PlaytimeForever) ?? entry.Value.PlaytimeForever
-                            })))
+                            }))))
                     {
                         result.SkippedGamesCount++;
                         continue;
@@ -217,7 +217,10 @@ namespace NerdHub.Services
                     var fields = metadata is null ? new BsonDocument() : MetadataFields(metadata);
                     fields["LastModifiedTime"] = new BsonDocument("$literal", DateTime.UtcNow.ToString("o"));
                     fields["ownedBy"] = LibraryGame.WithOwners(playtime.Keys);
-                    fields["PlaytimeByUser"] = MergeSteamPlaytime(playtime);
+                    var reportedPlaytime = playtime.Where(entry => entry.Value is not null)
+                        .Select(entry => new KeyValuePair<string, UserPlaytimeData>(entry.Key, entry.Value!)).ToList();
+                    if (reportedPlaytime.Count > 0)
+                        fields["PlaytimeByUser"] = MergeSteamPlaytime(reportedPlaytime);
                     writes.Add(new UpdateOneModel<GameDetails>(filter.Eq(game => game.Appid, appId),
                         new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) }))
                     { IsUpsert = metadata is not null });
@@ -323,7 +326,7 @@ namespace NerdHub.Services
             return fields;
         }
 
-        private static BsonDocument MergeSteamPlaytime(Dictionary<string, UserPlaytimeData> playtime) =>
+        private static BsonDocument MergeSteamPlaytime(IEnumerable<KeyValuePair<string, UserPlaytimeData>> playtime) =>
             new("$mergeObjects", new BsonArray
             {
                 "$PlaytimeByUser",

@@ -175,11 +175,22 @@ loads from its original URLs.
 ## Playnite Imports
 
 In Playnite's Library Exporter Advanced add-on, export an English CSV with **Name**,
-**Sources** and **Game Id**. **Platforms** is optional. In NerdHub, open **Admin →
+**Sources** and **Game Id**. **Platforms** and **Time Played** are optional. In NerdHub, open **Admin →
 Import Playnite Library**, choose the linked account whose library you exported, and
 upload the file. Upload a fresh export to add newly listed games. Imports add owners
 and update Playnite-sourced titles and platforms. They skip rows missing a source or
 game ID, duplicate rows, and blocked Steam apps.
+
+Playnite exports **Time Played** in seconds. NerdHub saves whole minutes per
+owner and game. A new import replaces that owner's previous Playnite total. When
+Steam reports a total for the same owner, NerdHub uses Steam's total, including
+zero. A manually entered total takes priority over both.
+
+Exact IDs match existing records. If a new ID has a matching or near-matching
+title in the catalog or the same export, NerdHub skips it and shows it under
+**Possible duplicates**. Check the games that really are separate and choose
+**Import checked games separately**. When two new rows match, the Steam row
+is considered first. The review displays up to 100 rows per import.
 
 For the same game, manually supplied fields take priority over Steam data, and
 direct Steam data takes priority over Playnite. **Match an imported game** in
