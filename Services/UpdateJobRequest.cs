@@ -29,10 +29,11 @@ internal static class UpdateJobRequest
                     throw new ArgumentException("Supply one App ID or omit it to refresh the catalog.");
                 return new UpdateRequest { Kind = request.Kind, AppIds = apps };
             case "wishlists":
+            case "itad-backfill":
             case "steam-match-review":
                 return new UpdateRequest { Kind = request.Kind };
             default:
-                throw new ArgumentException("Choose a libraries, prices, metadata, wishlists, or steam-match-review update.");
+                throw new ArgumentException("Choose a libraries, prices, metadata, wishlists, itad-backfill, or steam-match-review update.");
         }
     }
 
@@ -45,6 +46,7 @@ internal static class UpdateJobRequest
             "prices" => UpdateJobKind.Prices,
             "metadata" => UpdateJobKind.Metadata,
             "wishlists" => UpdateJobKind.Wishlists,
+            "itad-backfill" => UpdateJobKind.ItadBackfill,
             "steam-match-review" => UpdateJobKind.SteamMatchReview,
             _ => throw new InvalidOperationException("Unknown update job type.")
         },

@@ -164,8 +164,10 @@ public sealed class UpdateJobs(
                 owned.UpdatedGamesCount + owned.SkippedGamesCount + owned.EmptyLibraries.Count > 0 ? "Partial" : "Failed",
             UpdateGamePricesResult prices when prices.FailedGamesCount > 0 =>
                 prices.FailedGamesCount < prices.TotalGamesCount ? "Partial" : "Failed",
+            UpdateGamePricesResult { StoreBatchFailures: > 0 } => "Partial",
             WishlistSyncResult wishlists when wishlists.Unavailable + wishlists.Failed > 0 =>
                 wishlists.Synced > 0 ? "Partial" : "Failed",
+            ItadBackfillResult { Failed: > 0 } backfill => backfill.Failed == backfill.Checked ? "Failed" : "Partial",
             SteamMatchReviewResult review when review.Failed > 0 =>
                 review.Failed == review.Checked ? "Failed" : "Partial",
             _ => "Completed"
@@ -180,11 +182,19 @@ public sealed class UpdateJobs(
             return await services.GetRequiredService<SteamMatchReview>().Scan(job.Id, token);
 
         var steam = services.GetRequiredService<SteamService>();
+        if (job.Kind == UpdateJobKind.ItadBackfill)
+            return await services.GetRequiredService<StorePrices>().Backfill(job.Id, await steam.GetBlacklistAsync(token),
+                services.GetRequiredService<IProgressTracker>(), token);
+        if (job.Kind == UpdateJobKind.Prices)
+        {
+            var result = await steam.UpdateAllGamePricesAsync(job.Id, job.BatchSize, token);
+            await services.GetRequiredService<StorePrices>().Refresh(result, token);
+            return result;
+        }
         return job.Kind switch
         {
             UpdateJobKind.Libraries => await steam.UpdateOwnedGamesAsync(
                 job.SteamIds!, job.OverrideExisting, job.AppIds, job.Id, token),
-            UpdateJobKind.Prices => await steam.UpdateAllGamePricesAsync(job.Id, job.BatchSize, token),
             UpdateJobKind.Metadata => await steam.UpdateAllGameInfoAsync(job.Id, job.AppIds?.SingleOrDefault(), token),
             UpdateJobKind.PendingMetadata => await steam.UpdatePendingGameInfoAsync(job.Id, job.AppIds ?? [], token),
             _ => throw new InvalidOperationException("Unknown update job type.")

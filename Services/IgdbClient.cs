@@ -1,3 +1,4 @@
+using NerdHub.Models;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -11,7 +12,9 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
     private const string GamesUrl = "https://api.igdb.com/v4/games";
     private const string MultiQueryUrl = "https://api.igdb.com/v4/multiquery";
     private const string SearchFields = "id,name,slug,first_release_date,cover.image_id,platforms.name,game_type.type";
-    private const string MetadataFields = SearchFields +
+    private const string StoreFields = "external_games.external_game_source.name,external_games.uid,external_games.url," +
+        "external_games.platform.name,external_games.countries,websites.url";
+    private const string MetadataFields = SearchFields + "," + StoreFields +
         ",summary,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher";
     // IGDB's game_type IDs retain the values of the former category enum.
     private const int MainGame = 0;
@@ -54,6 +57,9 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
     internal Task<IgdbGame?> SearchById(long id, CancellationToken token) => Find(id, SearchFields, token);
 
     internal Task<IgdbGame?> Get(long id, CancellationToken token) => Find(id, MetadataFields, token);
+
+    internal Task<IgdbGame[]> Stores(IEnumerable<long> ids, CancellationToken token) =>
+        Query<IgdbGame>(GamesUrl, $"fields id,{StoreFields}; where id = ({string.Join(',', ids)}); limit 200;", token);
 
     private async Task<IgdbGame?> Find(long id, string fields, CancellationToken token)
     {
@@ -133,12 +139,28 @@ internal sealed record IgdbType(string Type);
 internal sealed record IgdbCover([property: JsonPropertyName("image_id")] string ImageId);
 internal sealed record IgdbCompany(IgdbName Company, bool Developer, bool Publisher);
 
+internal sealed record IgdbListing([property: JsonPropertyName("external_game_source")] IgdbName? Source,
+    string? Uid, string? Url, IgdbName? Platform, int[]? Countries);
+internal sealed record IgdbWebsite(string? Url);
+
 internal sealed record IgdbGame(long Id, string Name, string? Slug, string? Summary, IgdbCover? Cover,
     IgdbName[]? Genres, IgdbName[]? Platforms,
     [property: JsonPropertyName("first_release_date")] long? FirstReleaseDate,
     [property: JsonPropertyName("game_type")] IgdbType? GameType,
-    [property: JsonPropertyName("involved_companies")] IgdbCompany[]? InvolvedCompanies)
+    [property: JsonPropertyName("involved_companies")] IgdbCompany[]? InvolvedCompanies,
+    [property: JsonPropertyName("external_games")] IgdbListing[]? ExternalGames = null, IgdbWebsite[]? Websites = null)
 {
+    internal Storefront[] Listings()
+    {
+        var products = (ExternalGames ?? []).Where(item => item.Countries is not { Length: > 0 } || item.Countries.Contains(840))
+            .Select(item => Storefront.Create(item.Source?.Name, item.Platform?.Name, item.Uid, item.Url))
+            .OfType<Storefront>().DistinctBy(store => (store.Name, store.ProductId ?? store.Url)).ToArray();
+        var links = (Websites ?? []).Select(item => Storefront.Create(null, null, null, item.Url))
+            .OfType<Storefront>().Where(link => !products.Any(product => product.Name == link.Name));
+        return products.Concat(links).DistinctBy(store => (store.Name, store.Url, store.ProductId))
+            .OrderBy(store => store.Priority).ToArray();
+    }
+
     internal string? CoverUrl(string size) => Cover?.ImageId is { Length: > 0 } imageId
         ? $"https://images.igdb.com/igdb/image/upload/t_{size}/{Uri.EscapeDataString(imageId)}.jpg" : null;
 

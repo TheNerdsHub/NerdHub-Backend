@@ -194,6 +194,20 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         }).OrderByDescending(item => item.similarity));
     }
 
+    [HttpGet("steam")]
+    public async Task<IActionResult> SearchSteamCatalog([FromQuery, StringLength(200)] string? title, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return BadRequest("Enter a Steam game title.");
+        try
+        {
+            var results = await steam.SearchTitlesAsync(title.Trim(), token);
+            var blocked = await steam.GetBlacklistAsync(token);
+            return Ok(results.Where(item => !blocked.Contains(item.Id)).Select(item => new { item.Id, item.Name }));
+        }
+        catch (Exception error) when (SteamMatchReview.LookupFailed(error, token))
+        { return Problem("Steam search is temporarily unavailable.", statusCode: StatusCodes.Status502BadGateway); }
+    }
+
     [HttpPost("by-id/{id}/steam")]
     public async Task<IActionResult> LinkSteam(string id, [FromBody] SteamLink request, CancellationToken token)
     {
@@ -339,12 +353,18 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
     {
         var fields = new BsonDocument { { "igdbId", match.Id }, { "LastModifiedTime", now.UtcDateTime.ToString("o") } };
 
+        fields["storefronts"] = LibraryGame.Literal(new BsonArray(match.Listings().Select(store => store.ToBsonDocument())));
+
         void FillText(string field, string? value)
         {
             if (string.IsNullOrWhiteSpace(value)) return;
             fields[field] = new BsonDocument("$cond", new BsonArray
             {
-                new BsonDocument("$eq", new BsonArray { LibraryGame.IfMissing(field, ""), "" }),
+                new BsonDocument("$and", new BsonArray
+                {
+                    new BsonDocument("$not", new BsonArray { LibraryGame.IsManual(field) }),
+                    new BsonDocument("$eq", new BsonArray { LibraryGame.IfMissing(field, ""), "" })
+                }),
                 LibraryGame.Literal(value), "$" + field
             });
         }

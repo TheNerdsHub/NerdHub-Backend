@@ -93,6 +93,20 @@ public class GameDetails
     public long? IgdbId { get; set; }
 
     [BsonIgnoreIfNull]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ItadId { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Storefront[]? Storefronts { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UsPrices? UsPrices { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Notes { get; set; }
+
+    [BsonIgnoreIfNull]
     [JsonIgnore]
     public bool? IgnoreSteamMatch { get; set; }
 
@@ -214,7 +228,13 @@ public class GameDetails
 [BsonIgnoreExtraElements]
 public record ManualGameOwner(string Name, int? PlaytimeMinutes);
 
-public sealed record GameEdition(ObjectId Id, int? Appid, string? Name, string? PlatformName, string? LibrarySource);
+public sealed record GameEdition(ObjectId Id, int? Appid, string? Name, string? PlatformName, string? LibrarySource)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? IgdbId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ItadId { get; init; }
+}
 
 [BsonIgnoreExtraElements]
 public class OwnedBy

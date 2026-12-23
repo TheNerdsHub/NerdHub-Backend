@@ -95,7 +95,7 @@ public sealed class GameMerges(IMongoClient client)
     {
         var editions = aliases.Prepend(canonical).ToArray();
         canonical.Editions = editions.Select(game => new GameEdition(
-            game.Id, game.Appid, game.Name, game.PlatformName, game.LibrarySource)).ToArray();
+            game.Id, game.Appid, game.Name, game.PlatformName, game.LibrarySource) { IgdbId = game.IgdbId, ItadId = game.ItadId }).ToArray();
         canonical.OwnedBy ??= new OwnedBy();
         canonical.OwnedBy.SteamId = editions.SelectMany(game => game.OwnedBy?.SteamId ?? [])
             .Distinct(StringComparer.Ordinal).ToList();

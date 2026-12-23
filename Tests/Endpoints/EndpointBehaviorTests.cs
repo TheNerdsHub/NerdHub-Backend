@@ -183,6 +183,10 @@ public sealed class EndpointBehaviorTests : IDisposable
             $"/api/catalog?search={Uri.EscapeDataString($" {literal} ")}&genres=Action&genres=Puzzle" +
             $"&categories=Multiplayer&owners={SteamId}&owners={SecondSteamId}&hideNoPrice=true&multiOwner=true&onlyOnSale={onlyOnSale}");
         Assert.Equal(0, page.GetProperty("total").GetInt32());
+        var count = _host.Games.Invocations.Where(call => call.Method.Name == "AggregateAsync")
+            .Select(call => call.Arguments[0]).OfType<PipelineDefinition<GameDetails, AggregateCountResult>>()
+            .Single().Render(EndpointHost.RenderArgs(_host.Games)).Documents;
+        Assert.Equal(Pipeline(_host.Games).TakeWhile(stage => !stage.Contains("$project")), count.TakeWhile(stage => !stage.Contains("$count")));
         var rendered = Pipeline(_host.Games).Single(stage => stage.Contains("$match"))["$match"].AsBsonDocument;
         var clauses = Conjuncts(rendered).ToLookup(element => element.Name, element => element.Value);
         Assert.Equal(new BsonArray(new[] { "Action", "Puzzle" }), Assert.Single(clauses["genres.description"])["$in"]);
@@ -680,7 +684,7 @@ public sealed class EndpointBehaviorTests : IDisposable
 
     private static IReadOnlyList<BsonDocument> Pipeline(Mock<IMongoCollection<GameDetails>> collection) =>
         collection.Invocations.Where(call => call.Method.Name == "AggregateAsync")
-            .Select(call => ((PipelineDefinition<GameDetails, CatalogCard>)call.Arguments[0])
-                .Render(EndpointHost.RenderArgs(collection)).Documents)
+            .Select(call => call.Arguments[0]).OfType<PipelineDefinition<GameDetails, CatalogCard>>()
+            .Select(pipeline => pipeline.Render(EndpointHost.RenderArgs(collection)).Documents)
             .Single().ToList();
 }

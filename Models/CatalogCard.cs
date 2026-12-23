@@ -23,6 +23,8 @@ public class CatalogCard
     public string? LibrarySource { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? ManualOwnerNames { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PriceStore { get; set; }
     public PriceOverview? PriceOverview { get; set; }
     public PriceObservation? PriceObservation { get; set; }
     public bool? IsFree { get; set; }

@@ -91,7 +91,7 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
         if (hasMore) results.RemoveAt(CatalogQuery.PageSize);
         long? count = null;
         if (query.IncludeTotal)
-            count = state.Parents.Count == 0
+            count = state.Parents.Count == 0 && !query.HideNoPrice && !query.OnlyOnSale
                 ? await _games.CountDocumentsAsync(filter, cancellationToken: cancellationToken)
                 : (await matching.Count().FirstOrDefaultAsync(cancellationToken))?.Count ?? 0;
         return new PageResult<CatalogCard>(results, count, hasMore);
@@ -114,6 +114,8 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
     private IAggregateFluent<GameDetails> Catalog(GameMergeState state)
     {
         var catalog = _games.Aggregate();
+        if (region.Country == "us" && region.Currency == "USD")
+            catalog = WithBestPrice(catalog);
         if (state.Parents.Count == 0) return catalog;
 
         var groups = state.Parents.GroupBy(entry => entry.Value);
@@ -140,6 +142,37 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
                 { "manualOwnerNames", UnionVariants("manualOwners.name") }
             }));
     }
+
+    // US offers are stored cheapest first. Keep native Steam when free or tied.
+    private static IAggregateFluent<GameDetails> WithBestPrice(IAggregateFluent<GameDetails> games) =>
+        games.AppendStage<GameDetails>(BsonDocument.Parse("""
+        { "$set": { "offer": { "$arrayElemAt": [
+            { "$filter": { "input": "$usPrices.offers", "as": "item", "cond": { "$and": [
+                { "$eq": ["$usPrices.stale", false] },
+                { "$eq": ["$$item.price.currency", "USD"] },
+                { "$or": [
+                    { "$eq": ["$$item.expiry", null] },
+                    { "$gt": ["$$item.expiry", "$$NOW"] }
+                ] },
+                { "$ne": ["$priceObservation.status", "free"] },
+                { "$or": [
+                    { "$ne": ["$priceObservation.status", "priced"] },
+                    { "$ne": ["$priceObservation.country", "us"] },
+                    { "$ne": ["$priceOverview.currency", "USD"] },
+                    { "$lt": ["$$item.price.final", "$priceOverview.final"] }
+                ] }
+            ] } } }, 0
+        ] } } }
+        """)).AppendStage<GameDetails>(BsonDocument.Parse("""
+        { "$set": {
+            "priceStore": "$offer.store.name",
+            "priceOverview": { "$ifNull": ["$offer.price", "$priceOverview"] },
+            "priceObservation": { "$cond": ["$offer",
+                { "status": "priced", "country": "us", "checkedAt": "$usPrices.checkedAt", "observedAt": "$usPrices.checkedAt" },
+                "$priceObservation"
+            ] }
+        } }
+        """));
 
     private static BsonDocument UnionVariants(string field) =>
         new("$reduce", new BsonDocument
@@ -208,7 +241,7 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
             { "platformName", 1 }, { "librarySource", 1 },
             { "manualOwnerNames", LibraryGame.IfMissing("manualOwnerNames", "$manualOwners.name") },
             { "mergedAppIds", "$variants.appid" }, { "editionCount", ArraySize("$variantIds") },
-            { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 }, { "ownedBy", 1 },
+            { "priceStore", 1 }, { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 }, { "ownedBy", 1 },
             { "partyPlay", 1 },
             { "ownerCount", OwnerCount },
             { "priceMissing", new BsonDocument("$cond", new BsonArray

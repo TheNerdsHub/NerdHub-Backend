@@ -9,7 +9,8 @@ public enum UpdateJobKind
     Metadata,
     Wishlists,
     PendingMetadata,
-    SteamMatchReview
+    SteamMatchReview,
+    ItadBackfill
 }
 
 public class UpdateJob

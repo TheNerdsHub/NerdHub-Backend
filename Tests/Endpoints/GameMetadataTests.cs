@@ -11,6 +11,62 @@ namespace NerdHub.Tests.Endpoints;
 
 public sealed class GameMetadataTests
 {
+    [Theory]
+    [InlineData("AppId", "appid")]
+    [InlineData("IgdbId", "igdbId")]
+    public async Task AddingAProviderIdImportsMetadataWithoutRequiringManualFields(string input, string identity)
+    {
+        using var igdb = new FixtureIgdb();
+        using var host = new EndpointHost(igdb: igdb);
+        using var admin = await host.ClientAsync(Actor.Admin);
+        host.SteamResponse = _ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"42":{"success":true,"data":{"type":"game","name":"Offline Racer"}}}""")
+        };
+        host.Games.Setup(collection => collection.FindOneAndUpdateAsync(
+                It.IsAny<FilterDefinition<GameDetails>>(), It.IsAny<UpdateDefinition<GameDetails>>(),
+                It.IsAny<FindOneAndUpdateOptions<GameDetails, GameDetails>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GameDetails { Name = "Offline Racer" });
+        using var form = new MultipartFormDataContent { { new StringContent("42"), input } };
+
+        using var response = await admin.PostAsync("/api/Games/manual", form);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "FindOneAndUpdateAsync");
+        var render = EndpointHost.RenderArgs(host.Games);
+        Assert.Equal(42, ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(render)[identity].ToInt64());
+        var stages = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(render).AsBsonArray;
+        Assert.Contains(stages, stage => stage["$set"].AsBsonDocument.TryGetValue(identity, out var value) && value.ToInt64() == 42);
+        Assert.Contains("Offline Racer", stages.ToString());
+        Assert.DoesNotContain(stages, stage => stage["$set"].AsBsonDocument.Contains("manualFields"));
+        Assert.True(((FindOneAndUpdateOptions<GameDetails, GameDetails>)write.Arguments[2]).IsUpsert);
+    }
+
+    [Fact]
+    public async Task EditingNotesStoresLiteralTextWithoutOverridingProviderFields()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+                It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        var game = new GameDetails();
+        const string instructions = "$HOME/mods\nUse the high resolution texture pack.";
+        var path = $"/api/Games/by-id/{game.Id}/details";
+        using var saved = await admin.PostAsJsonAsync(path, new { notes = instructions });
+        using var cleared = await admin.PostAsJsonAsync(path, new { notes = "" });
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
+
+        var render = EndpointHost.RenderArgs(host.Games);
+        var updates = host.Games.Invocations.Where(call => call.Method.Name == "UpdateOneAsync")
+            .Select(call => ((UpdateDefinition<GameDetails>)call.Arguments[1]).Render(render).AsBsonArray[0]["$set"])
+            .ToArray();
+        Assert.Equal(instructions, updates[0]["notes"]["$literal"].AsString);
+        Assert.Equal("$$REMOVE", updates[1]["notes"].AsString);
+        Assert.All(updates, update => Assert.Equal(2, update.AsBsonDocument.ElementCount));
+    }
+
     [Fact]
     public async Task PendingSteamJobOnlyQueuesSelectedPendingApps()
     {
@@ -69,6 +125,8 @@ public sealed class GameMetadataTests
         var matches = await admin.GetFromJsonAsync<JsonElement>($"/api/Games/metadata/by-id/{game.Id}/steam");
         Assert.Equal(new[] { 81, 82, 83 }, matches.EnumerateArray().Select(item => item.GetProperty("appId").GetInt32()));
         Assert.Equal(new[] { 2, 1, 0 }, matches.EnumerateArray().Select(item => item.GetProperty("similarity").GetInt32()));
+        var results = await admin.GetFromJsonAsync<JsonElement>("/api/Games/metadata/steam?title=Offline%20Racer");
+        Assert.Equal(new[] { 83, 82, 81 }, results.EnumerateArray().Select(item => item.GetProperty("id").GetInt32()));
     }
 
     [Fact]

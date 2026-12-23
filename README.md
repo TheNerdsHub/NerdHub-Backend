@@ -100,6 +100,23 @@ by pasting in whatever the code now emits.
     VERSION="dev-prerelease"
     ```
 
+### US storefront prices
+
+Use **Admin → Game Catalog Updates → Backfill ITAD IDs** or post `{"kind":"itad-backfill"}` to
+`/api/update-jobs` to populate missing `itadId` values without a pricing key. Games with no linked
+Steam app use IGDB product IDs from supported PC stores. Conflicting or missing matches stay
+unlinked and can be retried. Blacklisted Steam apps are skipped. Game details link to the matched
+IsThereAnyDeal page. Price updates also fill missing IDs and reuse existing matches.
+
+The existing price job refreshes US storefront listings for IGDB-linked games, including older links.
+Set `Itad__ApiKey` (`ITAD_API_KEY` in Compose) for [IsThereAnyDeal](https://docs.isthereanydeal.com/) prices.
+Check ITAD access terms before enabling it for a private group. Keep the default Steam region of US/USD for comparisons.
+
+The job matches exact shop product IDs, preferring a linked Steam app ID. Listings without a match can appear
+without a price. Catalog cards, sale filters and price sorts use the cheapest current US PC offer across
+direct stores and third-party sellers. Steam wins ties. Console listings are links only.
+A failed ITAD batch keeps previous offers marked as last known and excludes them from comparisons.
+
 ### IGDB Metadata
 
 The admin console lists catalog games without a metadata provider and flags entries waiting

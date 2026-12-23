@@ -14,7 +14,7 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Route("api/Games")]
 public sealed class ManualGamesController(IMongoClient client, UserMappingService users, IMemoryCache cache, GameMerges merges,
-    ManualGameBlacklist manualBlacklist, SteamService steam) : ControllerBase
+    ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock) : ControllerBase
 {
     private const int MaxOwners = 100;
     private const int MaxPlaytimeMinutes = 10_000_000;
@@ -31,8 +31,14 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
     {
         var name = form.Name?.Trim();
         var platform = form.Platform?.Trim();
-        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(platform))
+        var hasProvider = form.AppId.HasValue || form.IgdbId.HasValue;
+        if (form.AppId is <= 0 || form.IgdbId is <= 0 || form.AppId.HasValue && form.IgdbId.HasValue)
+            return BadRequest("Enter one positive Steam app ID or IGDB ID.");
+        if (!hasProvider && (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(platform)))
             return BadRequest("Enter a game title and platform.");
+        if (hasProvider && new[] { form.ExistingGameId, form.LibrarySource, form.LibraryGameId }
+            .Any(value => !string.IsNullOrWhiteSpace(value)))
+            return BadRequest("Choose a metadata provider or an imported game identity.");
 
         ObjectId? existingId = null;
         if (!string.IsNullOrWhiteSpace(form.ExistingGameId))
@@ -105,26 +111,51 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             }
         }
 
+        BsonDocument? steamFields = null;
+        IgdbGame? igdbMatch = null;
+        if (form.AppId is int steamIdInput)
+        {
+            if ((await steam.GetBlacklistAsync(token)).Contains(steamIdInput))
+                return Conflict("This Steam app is blacklisted.");
+            GameDetails? details;
+            try { details = await steam.LookupTitleAsync(steamIdInput, token); }
+            catch (Exception error) when (SteamMatchReview.LookupFailed(error, token))
+            { return Problem("Steam details are temporarily unavailable.", statusCode: StatusCodes.Status502BadGateway); }
+            if (details?.Type != "game" || string.IsNullOrWhiteSpace(details.Name))
+                return BadRequest("Steam did not return a game for this app ID.");
+            library = new LibraryGame("Steam", steamIdInput, null);
+            steamFields = SteamService.MetadataFields(details);
+        }
+        else if (form.IgdbId is long igdbId)
+        {
+            if (!igdb.Enabled) return Problem("IGDB is not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
+            try { igdbMatch = await igdb.Get(igdbId, token); }
+            catch (IgdbUnavailableException error)
+            { return Problem(error.Message, statusCode: StatusCodes.Status502BadGateway); }
+            if (igdbMatch is null) return NotFound("This IGDB game could not be found.");
+        }
+
         await manualBlacklist.Mutations.WaitAsync(token);
         try
         {
             if (library?.AppId is int appId && (await steam.GetBlacklistAsync(token)).Contains(appId) ||
-                ((library?.Key is not null || library is null && existingId is null) &&
-                    await manualBlacklist.Contains(ManualGameBlacklist.Key(library?.Key, name, platform), token)))
+                (!hasProvider && (library?.Key is not null || library is null && existingId is null) &&
+                    await manualBlacklist.Contains(ManualGameBlacklist.Key(library?.Key, name!, platform), token)))
                 return Conflict("This game is blacklisted. Remove it from the blacklist before adding it.");
 
-            return await Save(game, library, existingId, token);
+            return await Save(game, library, existingId, steamFields, igdbMatch, token);
         }
         finally { manualBlacklist.Mutations.Release(); }
     }
 
-    private async Task<IActionResult> Save(GameDetails game, LibraryGame? library, ObjectId? existingId, CancellationToken token)
+    private async Task<IActionResult> Save(GameDetails game, LibraryGame? library, ObjectId? existingId,
+        BsonDocument? steamFields, IgdbGame? igdbMatch, CancellationToken token)
     {
-        if (library is not null || existingId is not null)
+        if (library is not null || existingId is not null || igdbMatch is not null)
         {
             try
             {
-                var saved = await SaveLinked(game, library, existingId, token);
+                var saved = await SaveLinked(game, library, existingId, steamFields, igdbMatch, token);
                 if (saved is null)
                     return Conflict("The NerdHub game is missing or already has a different ID for this library.");
                 cache.Remove(CatalogController.FiltersCacheKey);
@@ -146,27 +177,42 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
     }
 
     private Task<GameDetails> SaveLinked(GameDetails game, LibraryGame? library, ObjectId? existingId,
-        CancellationToken token)
+        BsonDocument? steamFields, IgdbGame? igdbMatch, CancellationToken token)
     {
         var filters = Builders<GameDetails>.Filter;
-        var filter = existingId is ObjectId id ? filters.Eq(item => item.Id, id) : library!.Filter;
+        var filter = existingId is ObjectId id ? filters.Eq(item => item.Id, id)
+            : igdbMatch is not null ? filters.Eq(item => item.IgdbId, igdbMatch.Id) : library!.Filter;
         var fields = new BsonDocument
         {
-            { "name", LibraryGame.Literal(game.Name!) },
-            { "platformName", LibraryGame.Literal(game.PlatformName!) },
             { "type", LibraryGame.IfMissing("type", "game") },
             { "LastModifiedTime", LibraryGame.Literal(game.LastModifiedTime) }
         };
+        var manualFields = new BsonArray();
+        if (!string.IsNullOrWhiteSpace(game.Name))
+        {
+            fields["name"] = LibraryGame.Literal(game.Name);
+            manualFields.Add("name");
+        }
+        else if (igdbMatch is not null)
+            fields["name"] = LibraryGame.IfMissing("name", LibraryGame.Literal(igdbMatch.Name));
+        if (!string.IsNullOrWhiteSpace(game.PlatformName))
+        {
+            fields["platformName"] = LibraryGame.Literal(game.PlatformName);
+            manualFields.Add("platformName");
+        }
         if (library?.AppId is int appId)
         {
             if (existingId is not null) filter &= library.Filter | filters.Eq(item => item.Appid, null);
-            var newSteamLink = existingId is null
-                ? new BsonDocument("$eq", new BsonArray { "$_id", game.Id })
-                : new BsonDocument("$eq", new BsonArray { LibraryGame.IfMissing("appid", 0), 0 });
-            fields["needsSteamMetadata"] = new BsonDocument("$cond", new BsonArray
+            if (steamFields is null)
             {
-                newSteamLink, true, LibraryGame.IfMissing("needsSteamMetadata", "$$REMOVE")
-            });
+                var newSteamLink = existingId is null
+                    ? new BsonDocument("$eq", new BsonArray { "$_id", game.Id })
+                    : new BsonDocument("$eq", new BsonArray { LibraryGame.IfMissing("appid", 0), 0 });
+                fields["needsSteamMetadata"] = new BsonDocument("$cond", new BsonArray
+                {
+                    newSteamLink, true, LibraryGame.IfMissing("needsSteamMetadata", "$$REMOVE")
+                });
+            }
             fields["appid"] = appId;
         }
         else if (library?.Key is string key)
@@ -176,7 +222,6 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             fields["librarySource"] = LibraryGame.Literal(library.Source);
         }
 
-        var manualFields = new BsonArray { "name", "platformName" };
         if (!string.IsNullOrWhiteSpace(game.ShortDescription))
         {
             fields["shortDescription"] = LibraryGame.Literal(game.ShortDescription);
@@ -191,8 +236,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             fields["manualCover"] = LibraryGame.Literal(new BsonBinaryData(game.ManualCover));
             manualFields.Add("headerImage");
         }
-        fields["manualFields"] = new BsonDocument("$setUnion", new BsonArray
-            { LibraryGame.IfMissing("manualFields", new BsonArray()), manualFields });
+        if (manualFields.Count > 0) fields["manualFields"] = MarkManual(manualFields);
 
         if (game.OwnedBy?.SteamId is { Count: > 0 } steamIds)
             fields["ownedBy"] = LibraryGame.WithOwners(steamIds);
@@ -219,11 +263,14 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             });
         }
 
-        var update = new PipelineUpdateDefinition<GameDetails>(new[]
+        var stages = new List<BsonDocument>
         {
-            new BsonDocument("$set", new BsonDocument("_id", LibraryGame.IfMissing("_id", game.Id))),
-            new BsonDocument("$set", fields)
-        });
+            new("$set", new BsonDocument("_id", LibraryGame.IfMissing("_id", game.Id)))
+        };
+        if (steamFields is not null) stages.Add(new("$set", steamFields));
+        stages.Add(new("$set", fields));
+        if (igdbMatch is not null) stages.Add(new("$set", GameMetadataController.MetadataFields(igdbMatch, clock.GetUtcNow())));
+        var update = new PipelineUpdateDefinition<GameDetails>(stages.ToArray());
         return _games.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<GameDetails>
         {
             IsUpsert = existingId is null,
@@ -231,6 +278,9 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             Projection = Builders<GameDetails>.Projection.Exclude(item => item.ManualCover)
         }, token);
     }
+
+    private static BsonDocument MarkManual(BsonArray fields) => new("$setUnion", new BsonArray
+        { LibraryGame.IfMissing("manualFields", new BsonArray()), fields });
 
     [HttpGet("by-id/{id}")]
     public async Task<IActionResult> Get(string id, CancellationToken token)
@@ -284,10 +334,41 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         var fields = new BsonDocument
         {
             { "name", LibraryGame.Literal(title) },
-            { "manualFields", new BsonDocument("$setUnion", new BsonArray
-                { LibraryGame.IfMissing("manualFields", new BsonArray()), new BsonArray { "name" } }) },
+            { "manualFields", MarkManual(new BsonArray { "name" }) },
             { "LastModifiedTime", DateTime.UtcNow.ToString("o") }
         };
+        var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
+        var result = await _games.UpdateOneAsync(game => game.Id == gameId, update, cancellationToken: token);
+        if (result.MatchedCount == 0) return NotFound("This game is no longer in the catalog.");
+        cache.Remove(CatalogController.FiltersCacheKey);
+        return NoContent();
+    }
+
+    [HttpPost("by-id/{id}/details")]
+    [Authorize(Policy = Access.Admin)]
+    public async Task<IActionResult> EditDetails(string id, [FromBody] GameDetailsEdit edit, CancellationToken token)
+    {
+        if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
+        var title = edit.Name?.Trim();
+        if (title == "") return BadRequest("Enter a game title.");
+
+        var fields = new BsonDocument();
+        var manualFields = new BsonArray();
+        void SetText(string field, string? value, bool isManual = true)
+        {
+            if (value is null) return;
+            if (isManual) manualFields.Add(field);
+            fields[field] = string.IsNullOrWhiteSpace(value) ? new BsonString("$$REMOVE") : LibraryGame.Literal(value.Trim());
+        }
+        SetText("name", title);
+        SetText("platformName", edit.PlatformName);
+        SetText("shortDescription", edit.ShortDescription);
+        SetText("notes", edit.Notes, isManual: false);
+        if (fields.ElementCount == 0) return BadRequest("Enter a change to save.");
+        if (manualFields.Count > 0) fields["manualFields"] = MarkManual(manualFields);
+        fields["LastModifiedTime"] = clock.GetUtcNow().UtcDateTime.ToString("o");
+        var state = await merges.Read(token);
+        if (state.Root(gameId) != gameId) return Conflict("This game was merged. Reload its details before editing.");
         var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
         var result = await _games.UpdateOneAsync(game => game.Id == gameId, update, cancellationToken: token);
         if (result.MatchedCount == 0) return NotFound("This game is no longer in the catalog.");
@@ -330,6 +411,14 @@ public sealed class GameTitleEdit
     [StringLength(200)] public string? Name { get; set; }
 }
 
+public sealed class GameDetailsEdit
+{
+    [StringLength(200)] public string? Name { get; set; }
+    [StringLength(80)] public string? PlatformName { get; set; }
+    [StringLength(4000)] public string? ShortDescription { get; set; }
+    [StringLength(12000)] public string? Notes { get; set; }
+}
+
 public sealed class PartyPlayEdit
 {
     [JsonRequired] public PartyPlay? PartyPlay { get; set; }
@@ -337,6 +426,8 @@ public sealed class PartyPlayEdit
 
 public sealed class ManualGameForm
 {
+    public int? AppId { get; set; }
+    public long? IgdbId { get; set; }
     [StringLength(200)] public string? Name { get; set; }
     [StringLength(80)] public string? Platform { get; set; }
     [StringLength(4000)] public string? Description { get; set; }

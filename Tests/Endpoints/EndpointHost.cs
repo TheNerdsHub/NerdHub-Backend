@@ -86,6 +86,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Find<GameDetails, int?>(Games);
         Find<BlacklistedAppId, int>(Blacklist);
         Aggregate<GameDetails, CatalogCard>(Games);
+        Aggregate<GameDetails, AggregateCountResult>(Games);
         Aggregate<GameDetails, GameDetails>(Games);
         Aggregate<Quote, Quote>(Quotes);
         Delete(Games, 0);

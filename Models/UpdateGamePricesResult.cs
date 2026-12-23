@@ -2,6 +2,7 @@ namespace NerdHub.Models
 {
     public class UpdateGamePricesResult
     {
+        public int StoreBatchFailures { get; set; }
         public int TotalGamesCount { get; set; }
         public int UpdatedGamesCount { get; set; }
         public int SkippedGamesCount { get; set; }

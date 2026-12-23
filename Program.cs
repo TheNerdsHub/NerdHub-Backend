@@ -31,6 +31,12 @@ builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<GameMerges>();
 builder.Services.AddSingleton<ManualGameBlacklist>();
 builder.Services.AddSingleton<IgdbClient>();
+builder.Services.AddScoped<StorePrices>();
+builder.Services.AddHttpClient("itad", client =>
+{
+    client.BaseAddress = new Uri("https://api.isthereanydeal.com/");
+    client.Timeout = TimeSpan.FromSeconds(20);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddResponseCompression(options => options.EnableForHttps = true);
 var oidcEnabled = builder.AddNerdHubAccess();
 var keyDirectory = builder.Configuration["Auth:DataProtectionPath"];
