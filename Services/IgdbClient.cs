@@ -9,7 +9,22 @@ namespace NerdHub.Services;
 public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration configuration, TimeProvider clock)
 {
     private const string GamesUrl = "https://api.igdb.com/v4/games";
+    private const string MultiQueryUrl = "https://api.igdb.com/v4/multiquery";
     private const string SearchFields = "id,name,slug,first_release_date,cover.image_id,platforms.name,game_type.type";
+    private const string MetadataFields = SearchFields +
+        ",summary,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher";
+    // IGDB's game_type IDs retain the values of the former category enum.
+    private const int MainGame = 0;
+    private const int Update = 14;
+    private const string Variants = "3,8,9,11"; // Bundle, remake, remaster, port.
+    private static readonly (string Name, string Filter, int Limit)[] SearchTiers =
+    [
+        ("main", $"game_type = {MainGame} & version_parent = null", 12),
+        ("variants", $"game_type = ({Variants})", 8),
+        ("editions", $"game_type = {MainGame} & version_parent != null", 4),
+        ("other", $"game_type != ({MainGame},{Variants},{Update}) | game_type = null", 6),
+        ("updates", $"game_type = {Update}", 4)
+    ];
     private readonly string? _clientId = configuration["Igdb:ClientId"];
     private readonly string? _clientSecret = configuration["Igdb:ClientSecret"];
     private readonly SemaphoreSlim _requests = new(1);
@@ -19,22 +34,34 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
 
     internal bool Enabled => !string.IsNullOrWhiteSpace(_clientId) && !string.IsNullOrWhiteSpace(_clientSecret);
 
-    internal Task<IgdbGame[]> Search(string title, CancellationToken token)
+    internal async Task<IgdbGame[]> Search(string title, CancellationToken token)
     {
         var query = string.Concat(title.Select(character =>
-            char.IsControl(character) || character is '"' or '\\' or ';' ? ' ' : character)).Trim();
-        return query.Length == 0 ? Task.FromResult(Array.Empty<IgdbGame>()) :
-            Query($"search \"{query}\"; fields {SearchFields}; limit 12;", token);
+            char.IsControl(character) || character is '"' or '\\' or ';' or '{' or '}' ? ' ' : character)).Trim();
+        if (query.Length == 0) return [];
+
+        // Filter by type before each limit so a broad search cannot crowd out the main games.
+        var body = string.Join('\n', SearchTiers.Select(tier => FormattableString.Invariant(
+            $"query games \"{tier.Name}\" {{ search \"{query}\"; fields {SearchFields}; where {tier.Filter}; limit {tier.Limit}; }};")));
+        var groups = await Query<IgdbSearchGroup>(MultiQueryUrl, body, token);
+        var byName = groups.ToLookup(group => group.Name, StringComparer.Ordinal);
+        return SearchTiers.SelectMany(tier => byName[tier.Name].SelectMany(group => group.Result ?? [])
+                .OrderByDescending(game => string.Equals(game.Name, title, StringComparison.OrdinalIgnoreCase))
+                .Take(tier.Limit))
+            .DistinctBy(game => game.Id).ToArray();
     }
 
-    internal async Task<IgdbGame?> Get(long id, CancellationToken token)
+    internal Task<IgdbGame?> SearchById(long id, CancellationToken token) => Find(id, SearchFields, token);
+
+    internal Task<IgdbGame?> Get(long id, CancellationToken token) => Find(id, MetadataFields, token);
+
+    private async Task<IgdbGame?> Find(long id, string fields, CancellationToken token)
     {
-        var fields = SearchFields + ",summary,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher";
-        var games = await Query(FormattableString.Invariant($"fields {fields}; where id = {id}; limit 1;"), token);
+        var games = await Query<IgdbGame>(GamesUrl, FormattableString.Invariant($"fields {fields}; where id = {id}; limit 1;"), token);
         return games.FirstOrDefault(game => game.Id == id);
     }
 
-    private async Task<IgdbGame[]> Query(string query, CancellationToken token)
+    private async Task<T[]> Query<T>(string url, string query, CancellationToken token)
     {
         await _requests.WaitAsync(token);
         try
@@ -42,12 +69,12 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
             using var client = clients.CreateClient("igdb");
             try
             {
-                return await Send(client, query, token);
+                return await Send<T>(client, url, query, token);
             }
             catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)
             {
                 _token = null;
-                return await Send(client, query, token);
+                return await Send<T>(client, url, query, token);
             }
         }
         catch (Exception error) when (error is HttpRequestException or JsonException ||
@@ -61,7 +88,7 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
         finally { _requests.Release(); }
     }
 
-    private async Task<IgdbGame[]> Send(HttpClient client, string query, CancellationToken token)
+    private async Task<T[]> Send<T>(HttpClient client, string url, string query, CancellationToken token)
     {
         if (_token is null || clock.GetUtcNow() >= _tokenExpires)
         {
@@ -83,18 +110,20 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
         if (delay > TimeSpan.Zero) await Task.Delay(delay, clock, token);
         _nextRequest = clock.GetUtcNow().AddMilliseconds(275);
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, GamesUrl);
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
         request.Headers.Add("Client-ID", _clientId!);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
         request.Content = new StringContent(query);
         using var result = await client.SendAsync(request, token);
         result.EnsureSuccessStatusCode();
-        return await result.Content.ReadFromJsonAsync<IgdbGame[]>(token) ?? [];
+        return await result.Content.ReadFromJsonAsync<T[]>(token) ?? [];
     }
 
     private sealed record IgdbToken(
         [property: JsonPropertyName("access_token")] string AccessToken,
         [property: JsonPropertyName("expires_in")] int ExpiresIn);
+
+    private sealed record IgdbSearchGroup(string Name, IgdbGame[]? Result);
 }
 
 internal sealed class IgdbUnavailableException(string message, Exception cause) : Exception(message, cause);

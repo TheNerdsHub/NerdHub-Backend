@@ -261,12 +261,23 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
     }
 
     [HttpGet("igdb")]
-    public async Task<IActionResult> Search([FromQuery, Required, StringLength(200)] string title, CancellationToken token)
+    public async Task<IActionResult> Search([FromQuery, StringLength(200)] string? title, [FromQuery] long? id,
+        CancellationToken token)
     {
+        var query = title?.Trim();
+        var hasTitle = !string.IsNullOrEmpty(query);
+        if (id.HasValue == hasTitle || id is <= 0)
+            return BadRequest("Enter either a title or a positive IGDB ID.");
         if (!igdb.Enabled) return Problem("IGDB is not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
         try
         {
-            var games = await igdb.Search(title, token);
+            IgdbGame[] games;
+            if (id is long gameId)
+            {
+                var match = await igdb.SearchById(gameId, token);
+                games = match is null ? [] : [match];
+            }
+            else games = await igdb.Search(query!, token);
             return Ok(games.Select(game => new
             {
                 game.Id, game.Name, game.Slug, year = game.ReleasedAt?.Year, type = game.GameType?.Type,

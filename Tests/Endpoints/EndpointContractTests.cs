@@ -56,6 +56,7 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/Games/playnite", "admin", 400, null },
         { "GET", "/api/Games/by-id/{id}", "public", 404, null },
         { "GET", "/api/Games/by-id/{id}/cover", "public", 404, null },
+        { "POST", "/api/Games/by-id/{id}/title", "admin", 404, """{"name":"Cleaned title"}""" },
         { "POST", "/api/Games/by-id/{id}/party-play", "admin", 400, """{"partyPlay":{"minPlayers":9,"maxPlayers":4,"singleCopy":false}}""" },
         { "DELETE", "/api/Games/by-id/{id}", "admin", 404, null },
         { "POST", "/api/Games/blacklist", "admin", 400, "0" },

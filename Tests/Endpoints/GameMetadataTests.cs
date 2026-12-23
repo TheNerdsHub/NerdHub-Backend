@@ -196,9 +196,15 @@ public sealed class GameMetadataTests
         Assert.Contains("needsSteamMetadata", unlinked.ToString());
 
         var matches = await admin.GetFromJsonAsync<JsonElement>("/api/Games/metadata/igdb?title=Offline%20Racer");
+        Assert.Equal(new long[] { 42, 43, 44, 45, 46, 47 }, matches.EnumerateArray().Select(game => game.GetProperty("id").GetInt64()));
         Assert.Equal(42, matches[0].GetProperty("id").GetInt64());
         Assert.Equal("PC", matches[0].GetProperty("platforms")[0].GetString());
         Assert.Equal(2000, matches[0].GetProperty("year").GetInt32());
+
+        var exact = await admin.GetFromJsonAsync<JsonElement>("/api/Games/metadata/igdb?id=42");
+        Assert.Equal(42, Assert.Single(exact.EnumerateArray()).GetProperty("id").GetInt64());
+        var missing = await admin.GetFromJsonAsync<JsonElement>("/api/Games/metadata/igdb?id=123456");
+        Assert.Empty(missing.EnumerateArray());
 
         host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
             It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
@@ -207,9 +213,13 @@ public sealed class GameMetadataTests
         using var response = await admin.PostAsJsonAsync($"/api/Games/metadata/by-id/{game.Id}/igdb", new { igdbId = 42 });
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         Assert.Equal(1, igdb.TokenRequests);
-        Assert.Equal(2, igdb.GameRequests.Count);
+        Assert.Equal(4, igdb.GameRequests.Count);
         Assert.Contains("search \"Offline Racer\";", igdb.GameRequests[0]);
+        Assert.Contains("where game_type = 0 & version_parent = null;", igdb.GameRequests[0]);
         Assert.Contains("where id = 42;", igdb.GameRequests[1]);
+        Assert.DoesNotContain("search", igdb.GameRequests[1]);
+        Assert.Contains("where id = 123456;", igdb.GameRequests[2]);
+        Assert.Contains("summary", igdb.GameRequests[3]);
 
         var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
         var filter = ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(EndpointHost.RenderArgs(host.Games));
@@ -241,10 +251,28 @@ public sealed class GameMetadataTests
                 return new(HttpStatusCode.OK) { Content = new StringContent("""{"access_token":"fixture","expires_in":3600}""") };
             }
 
-            Assert.Equal("https://api.igdb.com/v4/games", request.RequestUri?.AbsoluteUri);
+            Assert.Equal("api.igdb.com", request.RequestUri?.Host);
             Assert.Equal("fixture-igdb", Assert.Single(request.Headers.GetValues("Client-ID")));
             Assert.Equal("Bearer fixture", request.Headers.Authorization?.ToString());
             GameRequests.Add(await request.Content!.ReadAsStringAsync(token));
+            if (request.RequestUri?.AbsolutePath == "/v4/multiquery")
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        [
+                          {"name":"updates","result":[{"id":47,"name":"Offline Racer Update"}]},
+                          {"name":"variants","result":[{"id":44,"name":"Offline Racer Remake"}]},
+                          {"name":"other","result":[{"id":46,"name":"Offline Racer DLC"}]},
+                          {"name":"main","result":[
+                            {"id":43,"name":"Offline Racer 2"},
+                            {"id":42,"name":"Offline Racer","first_release_date":946684800,"platforms":[{"id":6,"name":"PC"}]}
+                          ]},
+                          {"name":"editions","result":[{"id":45,"name":"Offline Racer Gold"}]}
+                        ]
+                        """)
+                };
+
+            Assert.Equal("/v4/games", request.RequestUri?.AbsolutePath);
             return new(HttpStatusCode.OK)
             {
                 Content = new StringContent("""

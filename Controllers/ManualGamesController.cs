@@ -273,6 +273,28 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         return File(cover, "image/webp");
     }
 
+    [HttpPost("by-id/{id}/title")]
+    [Authorize(Policy = Access.Admin)]
+    public async Task<IActionResult> Rename(string id, [FromBody] GameTitleEdit edit, CancellationToken token)
+    {
+        if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
+        var title = edit.Name?.Trim();
+        if (string.IsNullOrEmpty(title)) return BadRequest("Enter a game title.");
+
+        var fields = new BsonDocument
+        {
+            { "name", LibraryGame.Literal(title) },
+            { "manualFields", new BsonDocument("$setUnion", new BsonArray
+                { LibraryGame.IfMissing("manualFields", new BsonArray()), new BsonArray { "name" } }) },
+            { "LastModifiedTime", DateTime.UtcNow.ToString("o") }
+        };
+        var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
+        var result = await _games.UpdateOneAsync(game => game.Id == gameId, update, cancellationToken: token);
+        if (result.MatchedCount == 0) return NotFound("This game is no longer in the catalog.");
+        cache.Remove(CatalogController.FiltersCacheKey);
+        return NoContent();
+    }
+
     [HttpPost("by-id/{id}/party-play")]
     [Authorize(Policy = Access.Admin)]
     public async Task<IActionResult> SetPartyPlay(string id, [FromBody] PartyPlayEdit edit, CancellationToken token)
@@ -302,6 +324,11 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
 }
 
 public sealed record GameMergeRequest(string? SourceId, string? TargetId);
+
+public sealed class GameTitleEdit
+{
+    [StringLength(200)] public string? Name { get; set; }
+}
 
 public sealed class PartyPlayEdit
 {
