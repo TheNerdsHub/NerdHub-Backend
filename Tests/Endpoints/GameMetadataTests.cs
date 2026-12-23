@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Moq;
 using NerdHub.Models;
@@ -68,6 +69,75 @@ public sealed class GameMetadataTests
         var matches = await admin.GetFromJsonAsync<JsonElement>($"/api/Games/metadata/by-id/{game.Id}/steam");
         Assert.Equal(new[] { 81, 82, 83 }, matches.EnumerateArray().Select(item => item.GetProperty("appId").GetInt32()));
         Assert.Equal(new[] { 2, 1, 0 }, matches.EnumerateArray().Select(item => item.GetProperty("similarity").GetInt32()));
+    }
+
+    [Fact]
+    public async Task IgnoringSteamMatchingOnlyChangesTheSteamReviewQueue()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var game = new GameDetails { Name = "Offline Racer", IgdbId = 42 };
+        host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+            It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+
+        using var response = await admin.PostAsync($"/api/Games/metadata/by-id/{game.Id}/ignore-steam-match", null);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        var render = EndpointHost.RenderArgs(host.Games);
+        var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
+        Assert.Equal(game.Id, ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(render)["_id"].AsObjectId);
+        var update = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(render);
+        Assert.True(update["$set"]["ignoreSteamMatch"].AsBoolean);
+        Assert.True(update["$set"]["steamMatchIgnoredAt"].IsBsonDateTime);
+
+        foreach (var queue in new[] { "igdb", "match", "all" })
+        {
+            using var list = await admin.GetAsync($"/api/Games/metadata/unlinked?queue={queue}");
+            list.EnsureSuccessStatusCode();
+        }
+        var filters = host.Games.Invocations.Where(call => call.Method.Name == "FindAsync")
+            .Select(call => ((FilterDefinition<GameDetails>)call.Arguments[0]).Render(render)).ToArray();
+        Assert.Equal(3, filters.Length);
+        Assert.True(filters[0]["ignoreSteamMatch"]["$ne"].AsBoolean);
+        Assert.All(filters.Skip(1), filter => Assert.False(filter.Contains("ignoreSteamMatch")));
+
+        using var restore = await admin.DeleteAsync($"/api/Games/metadata/by-id/{game.Id}/ignore-steam-match");
+        Assert.Equal(HttpStatusCode.NoContent, restore.StatusCode);
+        var restored = host.Games.Invocations.Last(call => call.Method.Name == "UpdateOneAsync");
+        var restoreFields = ((UpdateDefinition<GameDetails>)restored.Arguments[1]).Render(render);
+        Assert.False(restoreFields["$set"]["ignoreSteamMatch"].AsBoolean);
+        Assert.True(restoreFields["$unset"].AsBsonDocument.Contains("steamMatchIgnoredAt"));
+    }
+
+    [Fact]
+    public async Task SteamScanOnlyIgnoresConfirmedEmptySearches()
+    {
+        using var host = new EndpointHost();
+        var empty = new GameDetails { Name = "Empty" };
+        var matches = new GameDetails { Name = "Matches" };
+        var unknown = new GameDetails { Name = "Unknown" };
+        EndpointHost.Find(host.Games, empty, matches, unknown);
+        host.SteamResponse = uri => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(uri.Query switch
+            {
+                var query when query.Contains("term=Empty", StringComparison.Ordinal) => """{"total":0}""",
+                var query when query.Contains("term=Matches", StringComparison.Ordinal) => """{"total":1,"items":[]}""",
+                _ => "{}"
+            })
+        };
+        host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+            It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+
+        using var scope = host.Services.CreateScope();
+        var review = scope.ServiceProvider.GetRequiredService<SteamMatchReview>();
+        Assert.Equal(new SteamMatchReviewResult(3, 1, 1, 1), await review.Scan("scan", CancellationToken.None));
+        var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
+        var filter = ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(EndpointHost.RenderArgs(host.Games));
+        Assert.Equal(empty.Id, filter["_id"].AsObjectId);
+        Assert.True(filter["ignoreSteamMatch"].IsBsonNull);
     }
 
     [Fact]

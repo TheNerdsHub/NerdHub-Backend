@@ -15,7 +15,8 @@ namespace NerdHub.Controllers;
 [Authorize(Policy = Access.Admin)]
 [Route("api/Games/metadata")]
 public sealed class GameMetadataController(IMongoClient client, GameMerges merges, IgdbClient igdb,
-    IMemoryCache cache, TimeProvider clock, UpdateJobs jobs, SteamService steam, ManualGameBlacklist blacklist) : ControllerBase
+    IMemoryCache cache, TimeProvider clock, UpdateJobs jobs, SteamService steam, ManualGameBlacklist blacklist,
+    SteamMatchReview steamReview) : ControllerBase
 {
     private const int PageSize = 20;
     private readonly IMongoCollection<GameDetails> _games =
@@ -27,34 +28,40 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
     private static readonly ProjectionDefinitionBuilder<GameDetails> Fields = Builders<GameDetails>.Projection;
 
     [HttpGet("unlinked")]
-    public async Task<object> Unlinked([FromQuery] int page, [FromQuery] string? queue, CancellationToken token)
+    public async Task<object> Unlinked([FromQuery] int page, [FromQuery] string? queue, [FromQuery] string? sort,
+        CancellationToken token)
     {
         var state = await merges.Read(token);
-        var filter = state.Roots & (queue switch
+        var filter = queue switch
         {
-            "igdb" => !HasSteamId & !WithoutIgdb,
-            "match" => !HasSteamId & WithoutIgdb,
-            _ => (!HasSteamId & WithoutIgdb) | await RefreshableSteam(token)
-        });
-        if (queue == "igdb" && state.Parents.Count > 0)
-        {
-            var aliasIds = state.Parents.Keys.Select(ObjectId.Parse);
-            var steamAliases = await _games.Find(HasSteamId & Games.In(game => game.Id, aliasIds))
-                .Project(game => game.Id).ToListAsync(token);
-            filter &= Games.Nin(game => game.Id, steamAliases.Select(state.Root).Distinct());
-        }
+            "igdb" => await steamReview.Candidates(state, token) & !SteamMatchReview.Ignored,
+            "ignored" => state.Roots & SteamMatchReview.Ignored,
+            "match" => state.Roots & !HasSteamId & WithoutIgdb,
+            _ => state.Roots & ((!HasSteamId & WithoutIgdb) | await RefreshableSteam(token))
+        };
         var total = await _games.CountDocumentsAsync(filter, cancellationToken: token);
         var lastPage = (int)Math.Clamp((total + PageSize - 1) / PageSize, 1, int.MaxValue / PageSize);
         page = Math.Clamp(page, 1, lastPage);
-        var games = await _games.Find(filter).SortBy(game => game.Name).ThenBy(game => game.Id)
+        var order = Builders<GameDetails>.Sort;
+        var byName = order.Ascending(game => game.Name).Ascending(game => game.Id);
+        var ordered = queue == "ignored" ? sort switch
+        {
+            "name" => byName,
+            "name-desc" => order.Descending(game => game.Name).Ascending(game => game.Id),
+            "oldest" => order.Ascending(game => game.SteamMatchIgnoredAt).Ascending(game => game.Name).Ascending(game => game.Id),
+            _ => order.Descending(game => game.SteamMatchIgnoredAt).Ascending(game => game.Name).Ascending(game => game.Id)
+        } : byName;
+        var games = await _games.Find(filter).Sort(ordered)
             .Skip((page - 1) * PageSize).Limit(PageSize)
             .Project<GameDetails>(Fields.Include(game => game.Name).Include(game => game.Appid)
-                .Include(game => game.LibrarySource).Include(game => game.PlatformName).Include(game => game.IsPlayniteImport))
+                .Include(game => game.LibrarySource).Include(game => game.PlatformName).Include(game => game.IsPlayniteImport)
+                .Include(game => game.SteamMatchIgnoredAt))
             .ToListAsync(token);
         var items = games.Select(game => new
         {
             game.Id, game.Name, game.Appid, game.LibrarySource, game.PlatformName, game.IsPlayniteImport,
-            canBlacklist = game.Appid is not > 0 && queue != "igdb" && !state.Contains(game.Id)
+            game.SteamMatchIgnoredAt,
+            canBlacklist = game.Appid is not > 0 && queue is not ("igdb" or "ignored") && !state.Contains(game.Id)
         });
         return new { items, total, page, lastPage, igdbEnabled = igdb.Enabled };
     }
@@ -138,19 +145,42 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         finally { blacklist.Mutations.Release(); }
     }
 
+    [HttpPost("by-id/{id}/ignore-steam-match")]
+    public async Task<IActionResult> IgnoreSteamMatch(string id, CancellationToken token)
+    {
+        if (!ObjectId.TryParse(id, out var gameId)) return BadRequest("Choose a valid NerdHub game.");
+        var state = await merges.Read(token);
+        var filter = Games.Eq(game => game.Id, gameId) & state.Roots & SteamMatchReview.Candidate;
+        var result = await _games.UpdateOneAsync(filter & !SteamMatchReview.Ignored,
+            SteamMatchReview.MarkIgnored(clock.GetUtcNow().UtcDateTime), cancellationToken: token);
+        return result.MatchedCount > 0 || await _games.Find(filter & SteamMatchReview.Ignored).AnyAsync(token)
+            ? NoContent() : NotFound("This game is no longer waiting for a Steam match.");
+    }
+
+    [HttpDelete("by-id/{id}/ignore-steam-match")]
+    public async Task<IActionResult> RestoreSteamMatch(string id, CancellationToken token)
+    {
+        if (!ObjectId.TryParse(id, out var gameId)) return BadRequest("Choose a valid NerdHub game.");
+        var filter = Games.Eq(game => game.Id, gameId) & Games.Ne(game => game.IgnoreSteamMatch, null);
+        var update = Builders<GameDetails>.Update.Set(game => game.IgnoreSteamMatch, false)
+            .Unset(game => game.SteamMatchIgnoredAt);
+        var result = await _games.UpdateOneAsync(filter, update, cancellationToken: token);
+        return result.MatchedCount == 0 ? NotFound("This game is no longer on the Steam ignore list.") : NoContent();
+    }
+
     [HttpGet("by-id/{id}/steam")]
     public async Task<IActionResult> SearchSteam(string id, [FromQuery, StringLength(200)] string? title, CancellationToken token)
     {
         if (!ObjectId.TryParse(id, out var gameId)) return BadRequest("Choose a valid NerdHub game.");
         var state = await merges.Read(token);
-        var game = await _games.Find(Games.Eq(item => item.Id, gameId) & state.Roots & !HasSteamId & !WithoutIgdb)
+        var game = await _games.Find(Games.Eq(item => item.Id, gameId) & state.Roots & SteamMatchReview.Candidate)
             .Project<GameDetails>(Fields.Include(item => item.Name)).FirstOrDefaultAsync(token);
         if (game is null) return NotFound("This game is no longer waiting for a Steam match.");
         var query = string.IsNullOrWhiteSpace(title) ? game.Name?.Trim() : title.Trim();
         if (string.IsNullOrEmpty(query)) return Ok(Array.Empty<object>());
         SteamService.SteamTitle[] results;
         try { results = await steam.SearchTitlesAsync(query, token); }
-        catch (Exception error) when (SteamLookupFailed(error, token))
+        catch (Exception error) when (SteamMatchReview.LookupFailed(error, token))
         { return Problem("Steam search is temporarily unavailable.", statusCode: StatusCodes.Status502BadGateway); }
 
         var blocked = await steam.GetBlacklistAsync(token);
@@ -180,7 +210,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         if (!request.MergeExisting)
         {
             try { details = await steam.LookupTitleAsync(request.AppId, token); }
-            catch (Exception error) when (SteamLookupFailed(error, token))
+            catch (Exception error) when (SteamMatchReview.LookupFailed(error, token))
             { return Problem("Steam details are temporarily unavailable.", statusCode: StatusCodes.Status502BadGateway); }
             if (details?.Type != "game") return BadRequest("Steam did not return a game for this app ID.");
         }
@@ -229,9 +259,6 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         }
         finally { blacklist.Mutations.Release(); }
     }
-
-    private static bool SteamLookupFailed(Exception error, CancellationToken token) =>
-        !token.IsCancellationRequested && error is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException;
 
     [HttpGet("igdb")]
     public async Task<IActionResult> Search([FromQuery, Required, StringLength(200)] string title, CancellationToken token)

@@ -95,6 +95,7 @@ builder.Services.AddSingleton<ISteamRateLimiter>(_ => new SteamRateLimiter());
 // Register SteamService
 builder.Services.AddSingleton<SteamStoreRegion>();
 builder.Services.AddScoped<SteamService>();
+builder.Services.AddScoped<SteamMatchReview>();
 builder.Services.AddScoped<SteamSocialService>();
 // Register UserMappingService
 builder.Services.AddScoped<UserMappingService>();

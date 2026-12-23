@@ -94,6 +94,14 @@ public class GameDetails
 
     [BsonIgnoreIfNull]
     [JsonIgnore]
+    public bool? IgnoreSteamMatch { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
+    public DateTime? SteamMatchIgnoredAt { get; set; }
+
+    [BsonIgnoreIfNull]
+    [JsonIgnore]
     public List<string>? ManualFields { get; set; }
 
     [BsonIgnoreIfNull]

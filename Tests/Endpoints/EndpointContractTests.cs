@@ -50,6 +50,8 @@ public sealed class EndpointContractTests : IDisposable
         { "DELETE", "/api/Games/metadata/manual-blacklist/{id}", "admin", 204, null },
         { "POST", "/api/Games/metadata/by-id/{id}/blacklist-and-delete", "admin", 404, null },
         { "GET", "/api/Games/metadata/by-id/{id}/steam", "admin", 404, null },
+        { "POST", "/api/Games/metadata/by-id/{id}/ignore-steam-match", "admin", 404, null },
+        { "DELETE", "/api/Games/metadata/by-id/{id}/ignore-steam-match", "admin", 404, null },
         { "POST", "/api/Games/metadata/by-id/{id}/steam", "admin", 400, "{}" },
         { "POST", "/api/Games/playnite", "admin", 400, null },
         { "GET", "/api/Games/by-id/{id}", "public", 404, null },

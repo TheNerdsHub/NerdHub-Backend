@@ -329,18 +329,32 @@ namespace NerdHub.Services
 
         internal async Task<SteamTitle[]> SearchTitlesAsync(string title, CancellationToken token)
         {
-            var url = $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(title)}&l=english&cc={_region.Country}";
-            var body = await FetchWithRetryAndRateLimitAsync(_httpClientFactory.CreateClient("steam"), url, null, token);
-            return JsonSerializer.Deserialize<SteamTitleSearch>(body, JsonDefaults.CreateResponseOptions())?.Items?
-                .Where(item => item.Type == "app" && item.Id > 0 && !string.IsNullOrWhiteSpace(item.Name))
+            var result = await FetchTitleSearch(title, null, token);
+            return result?.Items?.Where(item => item.Type == "app" && item.Id > 0 && !string.IsNullOrWhiteSpace(item.Name))
                 .DistinctBy(item => item.Id).ToArray() ?? [];
+        }
+
+        internal async Task<bool> HasTitleResults(string title, string operationId, CancellationToken token)
+        {
+            var result = await FetchTitleSearch(title, operationId, token);
+            if (result?.Total > 0 || result?.Items is { Length: > 0 }) return true;
+            if (result?.Total == 0 || result?.Items is { Length: 0 }) return false;
+            throw new JsonException("Steam search did not report a result count or items.");
+        }
+
+        private async Task<SteamTitleSearch?> FetchTitleSearch(string title, string? operationId, CancellationToken token)
+        {
+            var url = $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(title)}&l=english&cc={_region.Country}";
+            using var client = _httpClientFactory.CreateClient("steam");
+            var body = await FetchWithRetryAndRateLimitAsync(client, url, operationId, token);
+            return JsonSerializer.Deserialize<SteamTitleSearch>(body, JsonDefaults.CreateResponseOptions());
         }
 
         internal async Task<GameDetails?> LookupTitleAsync(int appId, CancellationToken token) =>
             (await FetchGameDetailsAsync(_httpClientFactory.CreateClient("steam"), appId, Guid.NewGuid().ToString(), token)).Game;
 
         internal sealed record SteamTitle(int Id, string Name, string Type);
-        private sealed record SteamTitleSearch(SteamTitle[]? Items);
+        private sealed record SteamTitleSearch(int? Total, SteamTitle[]? Items);
 
         internal static BsonDocument MetadataFields(GameDetails game)
         {

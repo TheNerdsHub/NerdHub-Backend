@@ -8,7 +8,8 @@ public enum UpdateJobKind
     Prices,
     Metadata,
     Wishlists,
-    PendingMetadata
+    PendingMetadata,
+    SteamMatchReview
 }
 
 public class UpdateJob

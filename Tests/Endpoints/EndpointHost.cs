@@ -96,6 +96,10 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             It.IsAny<FilterDefinition<QuoteCategory>>(), It.IsAny<UpdateDefinition<QuoteCategory>>(),
             It.IsAny<FindOneAndUpdateOptions<QuoteCategory, QuoteCategory>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((QuoteCategory)null!);
+        Games.Setup(collection => collection.UpdateOneAsync(
+            It.IsAny<FilterDefinition<GameDetails>>(), It.IsAny<UpdateDefinition<GameDetails>>(),
+            It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(0, 0, null));
         Mappings.Setup(collection => collection.UpdateOneAsync(
             It.IsAny<FilterDefinition<UserMapping>>(), It.IsAny<UpdateDefinition<UserMapping>>(),
             It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))

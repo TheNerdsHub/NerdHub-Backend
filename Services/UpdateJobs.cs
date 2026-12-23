@@ -166,6 +166,8 @@ public sealed class UpdateJobs(
                 prices.FailedGamesCount < prices.TotalGamesCount ? "Partial" : "Failed",
             WishlistSyncResult wishlists when wishlists.Unavailable + wishlists.Failed > 0 =>
                 wishlists.Synced > 0 ? "Partial" : "Failed",
+            SteamMatchReviewResult review when review.Failed > 0 =>
+                review.Failed == review.Checked ? "Failed" : "Partial",
             _ => "Completed"
         };
     }
@@ -174,6 +176,8 @@ public sealed class UpdateJobs(
     {
         if (job.Kind == UpdateJobKind.Wishlists)
             return await services.GetRequiredService<SteamSocialService>().SyncWishlistsAsync(job.Id, token);
+        if (job.Kind == UpdateJobKind.SteamMatchReview)
+            return await services.GetRequiredService<SteamMatchReview>().Scan(job.Id, token);
 
         var steam = services.GetRequiredService<SteamService>();
         return job.Kind switch
