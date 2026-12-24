@@ -63,7 +63,7 @@ public sealed class SteamSocialTests : IDisposable
 
         Assert.Equal(3, _host.SteamRequests.Count);
         var filter = (FilterDefinition<UserMapping>)_host.Mappings.Invocations.Single(i => i.Method.Name == "FindAsync").Arguments[0];
-        var accounts = filter.Render(EndpointHost.RenderArgs(_host.Mappings))["_id"]["$in"].AsBsonArray;
+        var accounts = filter.Render(EndpointHost.RenderArgs(_host.Mappings))["steamId"]["$in"].AsBsonArray;
         Assert.Equal(new BsonArray { First, Second }, accounts);
         Assert.All(_host.SteamRequests, url => Assert.Equal("fixture-key",
             QueryHelpers.ParseQuery(new Uri(url).Query)["key"].ToString()));
@@ -90,7 +90,8 @@ public sealed class SteamSocialTests : IDisposable
     public async Task WishlistSyncOnlyReplacesItemsWhenSteamReturnsAnExplicitList(string steamPayload,
         string expectedStatus, bool replacesItems)
     {
-        EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = First, Username = "Zoe" });
+        EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = First, Username = "Zoe" },
+            new UserMapping { Username = "Quote contributor", DiscordId = "100000000000000004" });
         _host.SteamResponse = uri => uri.AbsolutePath.Contains("GetWishlist")
             ? Json("{\"response\":" + steamPayload + "}")
             : Json("""{"response":{"store_items":[{"appid":620,"name":"Portal 2"}]}}""");
@@ -116,6 +117,7 @@ public sealed class SteamSocialTests : IDisposable
             Assert.Equal(7, item["priority"].AsInt32);
         }
         var request = Assert.Single(_host.SteamRequests, url => url.Contains("GetWishlist"));
+        Assert.Equal(First, QueryHelpers.ParseQuery(new Uri(request).Query)["steamid"].ToString());
         Assert.Equal("fixture-key", QueryHelpers.ParseQuery(new Uri(request).Query)["key"].ToString());
     }
 

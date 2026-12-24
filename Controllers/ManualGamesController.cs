@@ -90,7 +90,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             }
         }
 
-        if (steamIds.Count > 0 && (await users.GetUserMappingsAsync(steamIds, token)).Count != steamIds.Count)
+        if (steamIds.Count > 0 && (await users.GetSteamMappingsAsync(token, steamIds)).Count != steamIds.Count)
             return BadRequest("One or more linked owners no longer exist. Refresh the admin page and try again.");
 
         var game = new GameDetails
@@ -445,7 +445,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
                 normalized.Add(new OwnerLink(steamId, platform));
             }
             var ids = normalized.Select(link => link.SteamId).Distinct().ToArray();
-            if (ids.Length > 0 && (await users.GetUserMappingsAsync(ids, token)).Count != ids.Length)
+            if (ids.Length > 0 && (await users.GetSteamMappingsAsync(token, ids)).Count != ids.Length)
                 return BadRequest("One or more linked owners no longer exist. Refresh the page and try again.");
 
             fields["ownerLinks"] = LibraryGame.LinkDocuments(normalized);

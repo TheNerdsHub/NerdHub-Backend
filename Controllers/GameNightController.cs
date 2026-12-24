@@ -37,7 +37,7 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
             ids.Any(id => id is not { Length: 17 } || !id.All(char.IsAsciiDigit)) ||
             plan.Systems.Any(system => string.IsNullOrWhiteSpace(system) || system.Length > 80)) return null;
         var identities = await users.ReadIdentitiesAsync(token);
-        var players = ids.Select(identities.MemberFor).OfType<UserMapping>().DistinctBy(item => item.SteamId).ToArray();
+        var players = ids.Select(identities.MemberFor).OfType<SteamAccount>().DistinctBy(item => item.SteamId).ToArray();
         if (players.Length != ids.Length) return null;
 
         var labels = players.ToDictionary(item => item.SteamId,

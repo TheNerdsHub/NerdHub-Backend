@@ -21,7 +21,7 @@ public sealed class LibraryReviewsController(LibraryReconciliation library, IMon
     {
         var rows = await library.Reviews.Find(Builders<LibraryReview>.Filter.Empty)
             .SortByDescending(row => row.CheckedAt).ThenBy(row => row.Id).ToListAsync(token);
-        var labels = (await users.GetUserMappingsAsync(rows.Select(row => row.SteamId), token))
+        var labels = (await users.GetSteamMappingsAsync(token, rows.Select(row => row.SteamId)))
             .ToDictionary(user => user.SteamId, user => user.Nickname ?? user.Username);
         return Ok(rows.Select(row => new
         {

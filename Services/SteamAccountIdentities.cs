@@ -2,16 +2,16 @@ using NerdHub.Models;
 
 namespace NerdHub.Services;
 
-internal sealed class SteamAccountIdentities(IReadOnlyList<UserMapping> mappings)
+internal sealed class SteamAccountIdentities(IReadOnlyList<SteamAccount> mappings)
 {
-    private readonly Dictionary<string, UserMapping> _byId = mappings.ToDictionary(account => account.SteamId, StringComparer.Ordinal);
+    private readonly Dictionary<string, SteamAccount> _byId = mappings.ToDictionary(account => account.SteamId, StringComparer.Ordinal);
     private readonly ILookup<string, string> _alternates = mappings.Where(account => account.AlternateOf != null)
         .ToLookup(account => account.AlternateOf!, account => account.SteamId, StringComparer.Ordinal);
 
-    internal IReadOnlyList<UserMapping> Mappings => mappings;
-    internal IEnumerable<UserMapping> Members => mappings.Where(account => account.AlternateOf is null);
+    internal IReadOnlyList<SteamAccount> Mappings => mappings;
+    internal IEnumerable<SteamAccount> Members => mappings.Where(account => account.AlternateOf is null);
     internal string PrimaryId(string steamId) => _byId.GetValueOrDefault(steamId)?.AlternateOf ?? steamId;
-    internal UserMapping? MemberFor(string steamId) => _byId.GetValueOrDefault(PrimaryId(steamId));
+    internal SteamAccount? MemberFor(string steamId) => _byId.GetValueOrDefault(PrimaryId(steamId));
 
     internal string[] AccountsFor(string steamId)
     {

@@ -210,6 +210,18 @@ GOG, PlayStation and Plex handles and URLs have no effect on integration IDs, li
 ownership or roles. Profiles display the linked accounts when a `steam_id` or
 `discord_id` claim (also accepted in camel case) identifies a linked person.
 
+### Members who only use Discord
+
+In **Admin → Accounts**, enter a username and Discord user ID and leave Steam ID
+blank. Quotes logged under that Discord ID display the nickname, or the username
+when the nickname is blank. This applies to earlier quotes, too. Edit the row
+to add a Steam ID later. Only Steam accounts appear in game and sync controls.
+
+`POST /api/Games/add-or-update-user-mapping` accepts an omitted, blank, or null
+`steamId` when `discordId` is present. The admin list returns `steamId: null`
+for Discord-only rows. On startup, NerdHub copies existing 17-digit mapping
+keys into the indexed `steamId` field, preserving document keys and alt links.
+
 ### Alternate Steam accounts
 
 In **Admin → Accounts**, add both Steam IDs and put the Discord ID on the primary

@@ -33,7 +33,7 @@ public sealed class PlayniteImportController(
     {
         steamId = steamId.Trim();
         if (steamId.Length != 17 || !steamId.All(char.IsAsciiDigit) ||
-            (await users.GetUserMappingsAsync([steamId], token)).Count != 1)
+            (await users.GetSteamMappingsAsync(token, [steamId])).Count != 1)
             return BadRequest("Choose a linked account for this library.");
         if (file.Length is 0 or > MaxFileBytes)
             return BadRequest("Choose a CSV file up to 4 MB.");

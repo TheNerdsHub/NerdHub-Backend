@@ -1,3 +1,4 @@
+using MongoDB.Bson;
 using MongoDB.Driver;
 using NerdHub.Models;
 
@@ -79,14 +80,7 @@ public class MongoIndexInitializer : IHostedService
                     new CreateIndexModel<Quote>(Builders<Quote>.IndexKeys.Ascending(quote => quote.MessageId),
                         new CreateIndexOptions { Name = "quotes_by_message_id" })
                 ], cancellationToken: cancellationToken);
-                await mappings.Indexes.CreateOneAsync(new CreateIndexModel<UserMapping>(
-                    Builders<UserMapping>.IndexKeys.Ascending(mapping => mapping.DiscordId),
-                    new CreateIndexOptions<UserMapping>
-                    {
-                        Name = "unique_linked_discord_account",
-                        Unique = true,
-                        PartialFilterExpression = UserMappingService.LinkedDiscordAccounts
-                    }), cancellationToken: cancellationToken);
+                await EnsureAccountMappings(mappings, cancellationToken);
                 await blacklist.Indexes.CreateOneAsync(new CreateIndexModel<BlacklistedAppId>(
                     Builders<BlacklistedAppId>.IndexKeys.Ascending(entry => entry.AppId),
                     new CreateIndexOptions { Name = "unique_blacklisted_app", Unique = true, Sparse = true }),
@@ -127,6 +121,32 @@ public class MongoIndexInitializer : IHostedService
                 throw;
             }
         }
+    }
+
+    private static async Task EnsureAccountMappings(IMongoCollection<UserMapping> mappings, CancellationToken token)
+    {
+        var fields = Builders<UserMapping>.IndexKeys;
+        await mappings.Indexes.CreateManyAsync([
+            new CreateIndexModel<UserMapping>(fields.Ascending(mapping => mapping.DiscordId),
+                new CreateIndexOptions<UserMapping>
+                {
+                    Name = "unique_linked_discord_account", Unique = true,
+                    PartialFilterExpression = UserMappingService.LinkedDiscordAccounts
+                }),
+            new CreateIndexModel<UserMapping>(fields.Ascending(mapping => mapping.SteamId),
+                new CreateIndexOptions { Name = "unique_linked_steam_account", Unique = true, Sparse = true })
+        ], cancellationToken: token);
+
+        // Older rows stored the Steam ID only in _id. Copy it once, keeping every
+        // existing key and alt link. New mappings use Mongo's generated ObjectId.
+        var filter = Builders<UserMapping>.Filter;
+        var legacy = filter.Exists(mapping => mapping.SteamId, false) &
+            filter.Regex("_id", new BsonRegularExpression("^[0-9]{17}$"));
+        var backfill = Builders<UserMapping>.Update.Pipeline(new[]
+        {
+            new BsonDocument("$set", new BsonDocument("steamId", "$_id"))
+        });
+        await mappings.UpdateManyAsync(legacy, backfill, cancellationToken: token);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

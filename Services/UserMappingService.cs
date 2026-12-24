@@ -1,6 +1,5 @@
 using MongoDB.Driver;
 using NerdHub.Models;
-using Microsoft.Extensions.Logging;
 
 namespace NerdHub.Services
 {
@@ -10,22 +9,34 @@ namespace NerdHub.Services
             Builders<UserMapping>.Filter.Gt(account => account.DiscordId, "");
 
         private readonly IMongoCollection<UserMapping> _userMappings;
-        private readonly ILogger<UserMappingService> _logger;
-
-        public UserMappingService(IMongoClient client, ILogger<UserMappingService> logger)
+        public UserMappingService(IMongoClient client)
         {
-            _logger = logger;
-
             var database = client.GetDatabase("NH-Games");
             _userMappings = database.GetCollection<UserMapping>("UserMappings");
         }
 
-        public Task<List<UserMapping>> GetUserMappingsAsync(IEnumerable<string> steamIds, CancellationToken token) =>
-            _userMappings.Find(Builders<UserMapping>.Filter.In(account => account.SteamId,
-                steamIds.Distinct(StringComparer.Ordinal))).ToListAsync(token);
+        public Task<List<UserMapping>> GetAllUserMappingsAsync(CancellationToken token = default) =>
+            _userMappings.Find(_ => true).ToListAsync(token);
+
+        public async Task<List<SteamAccount>> GetSteamMappingsAsync(CancellationToken token, IEnumerable<string>? steamIds = null)
+        {
+            var filters = Builders<UserMapping>.Filter;
+            var filter = steamIds == null
+                ? filters.Exists(account => account.SteamId)
+                : filters.In(account => account.SteamId, steamIds.Distinct(StringComparer.Ordinal));
+            var mappings = await _userMappings.Find(filter).ToListAsync(token);
+            var accounts = new List<SteamAccount>(mappings.Count);
+            foreach (var mapping in mappings)
+            {
+                if (mapping.SteamId is { Length: > 0 } steamId)
+                    accounts.Add(new SteamAccount(steamId, mapping.Username, mapping.Nickname, mapping.DiscordId)
+                        { AlternateOf = mapping.AlternateOf });
+            }
+            return accounts;
+        }
 
         internal async Task<SteamAccountIdentities> ReadIdentitiesAsync(CancellationToken token) =>
-            new(await GetAllUserMappingsAsync(token));
+            new(await GetSteamMappingsAsync(token));
 
         internal enum LinkResult { Saved, Missing, Conflict }
 
@@ -63,42 +74,30 @@ namespace NerdHub.Services
             return link.MatchedCount == 1 ? LinkResult.Saved : LinkResult.Conflict;
         }
 
-        public async Task AddOrUpdateUserMappingAsync(string steamId, string username, string? nickname = null, string? discordId = null)
+        internal Task AddOrUpdateUserMappingAsync(UserMapping mapping, CancellationToken token)
         {
-            try
+            var filters = Builders<UserMapping>.Filter;
+            var byDiscordOnly = filters.Eq(account => account.DiscordId, mapping.DiscordId) &
+                filters.Exists(account => account.SteamId, false);
+            var filter = byDiscordOnly;
+            var update = Builders<UserMapping>.Update
+                .Set(account => account.Username, mapping.Username)
+                .Set(account => account.Nickname, mapping.Nickname)
+                .Set(account => account.DiscordId, mapping.DiscordId);
+
+            if (mapping.SteamId is { } steamId)
             {
-                _logger.LogInformation("Adding or updating user mapping for SteamId: {SteamId}, Username: {Username}, Nickname: {Nickname}, DiscordId: {DiscordId}", steamId, username, nickname, discordId);
-                var filters = Builders<UserMapping>.Filter;
-                var filter = filters.Eq(mapping => mapping.SteamId, steamId);
-                // Keep provider claims on the primary. The Steam ID index rejects an upsert
-                // against an existing alternate if the caller tries to give it a Discord ID.
-                if (!string.IsNullOrEmpty(discordId))
-                    filter &= filters.In(mapping => mapping.PrimarySteamId, [null, steamId]);
-                var update = Builders<UserMapping>.Update
-                    .Set(mapping => mapping.Username, username)
-                    .Set(mapping => mapping.Nickname, nickname)
-                    .Set(mapping => mapping.DiscordId, discordId);
-                await _userMappings.UpdateOneAsync(filter, update, new UpdateOptions { IsUpsert = true });
-                _logger.LogInformation("From Service: Successfully added or updated user mapping for SteamId: {SteamId}", steamId);
+                filter = filters.Eq(account => account.SteamId, steamId);
+                if (!string.IsNullOrEmpty(mapping.DiscordId))
+                {
+                    // Attach a first Steam account to an existing Discord-only row in
+                    // one write. The unique indexes guard both IDs against conflicts.
+                    filter &= filters.In(account => account.PrimarySteamId, [null, steamId]);
+                    filter |= byDiscordOnly;
+                }
+                update = update.Set(account => account.SteamId, steamId);
             }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "An error occurred while adding or updating user mapping for SteamId: {SteamId}", steamId);
-                throw; // Re-throw the exception to be handled by the caller
-            }
-        }
-        public async Task<List<UserMapping>> GetAllUserMappingsAsync(CancellationToken token = default)
-        {
-            try
-            {
-                _logger.LogInformation("Fetching all user mappings from the database.");
-                return await _userMappings.Find(_ => true).ToListAsync(token);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "An error occurred while fetching all user mappings.");
-                throw; // Re-throw the exception to be handled by the caller
-            }
+            return _userMappings.UpdateOneAsync(filter, update, new UpdateOptions { IsUpsert = true }, token);
         }
     }
 }

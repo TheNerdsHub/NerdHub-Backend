@@ -77,7 +77,7 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
 
         var identities = await users.ReadIdentitiesAsync(token);
         var mappings = query.DiscordIds ? identities.Members : identities.Mappings;
-        var linked = new List<UserMapping>();
+        var linked = new List<SteamAccount>();
         var unresolved = new List<string>();
         foreach (var item in participants)
         {
@@ -142,7 +142,7 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
         var identities = await users.ReadIdentitiesAsync(token);
         identities.Collapse(game);
         var accounts = (game.OwnedBy?.SteamId ?? []).Distinct(StringComparer.Ordinal)
-            .Select(identities.MemberFor).OfType<UserMapping>();
+            .Select(identities.MemberFor).OfType<SteamAccount>();
         return new(new GameDetailResponse(game), accounts.ToDictionary(account => account.SteamId,
             account => string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname));
     }
@@ -167,5 +167,5 @@ public sealed class SharedGameLookup
 public sealed record GameName(string? Name, int? Appid);
 public sealed record GameLookupResponse(GameDetailResponse? Game = null,
     Dictionary<string, string>? OwnerLabels = null, GameName[]? Matches = null, bool? HasMore = null);
-public sealed record SharedGameResponse(UserMapping[] Users, List<string> Unresolved, int PartySize,
+public sealed record SharedGameResponse(SteamAccount[] Users, List<string> Unresolved, int PartySize,
     int TargetSize, PartyCandidate[] Games, int Total);

@@ -1,14 +1,13 @@
-using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
 using System.Text.Json.Serialization;
 
 namespace NerdHub.Models
 {
-    public class UserMapping
+    [BsonIgnoreExtraElements]
+    public sealed class UserMapping
     {
-        [BsonId]
-        [BsonRepresentation(BsonType.String)] // Use string to store Steam IDs as strings
-        public required string SteamId { get; set; }
+        [BsonElement("steamId"), BsonIgnoreIfNull]
+        public string? SteamId { get; set; }
 
         [BsonElement("username")]
         public required string Username { get; set; }
@@ -24,5 +23,11 @@ namespace NerdHub.Models
         public string? PrimarySteamId { get; set; }
 
         internal string? AlternateOf => PrimarySteamId == SteamId ? null : PrimarySteamId;
+    }
+
+    // Game and sync callers only receive accounts with a usable Steam ID.
+    public sealed record SteamAccount(string SteamId, string Username, string? Nickname, string? DiscordId)
+    {
+        internal string? AlternateOf { get; init; }
     }
 }

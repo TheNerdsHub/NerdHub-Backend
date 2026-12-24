@@ -30,7 +30,7 @@ public sealed class SteamSocialService(
     public async Task<WishlistSyncResult> SyncWishlistsAsync(string operationId, CancellationToken token, string[]? selected = null)
     {
         if (!IsConfigured) throw new InvalidOperationException("Configure the Steam Web API key before syncing wishlists.");
-        var accounts = (await users.GetAllUserMappingsAsync(token)).Where(user => selected == null || selected.Contains(user.SteamId)).ToList();
+        var accounts = await users.GetSteamMappingsAsync(token, selected);
         var failedAccounts = new List<string>();
         var titles = new Dictionary<int, string?>();
         int synced = 0, unavailable = 0, failed = 0, itemCount = 0;
@@ -81,7 +81,7 @@ public sealed class SteamSocialService(
 
     public async Task<object> ReadWishlistsAsync(string? steamId, CancellationToken token)
     {
-        var accounts = (await users.GetAllUserMappingsAsync(token)).OrderBy(DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
+        var accounts = (await users.GetSteamMappingsAsync(token)).OrderBy(DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
         var selected = accounts.FirstOrDefault(account => account.SteamId == steamId) ?? accounts.FirstOrDefault();
         var list = selected is null ? null : await _wishlists.Find(row => row.SteamId == selected.SteamId).FirstOrDefaultAsync(token);
         var items = list?.Status == "synced" ? list.Items : [];
@@ -132,7 +132,7 @@ public sealed class SteamSocialService(
 
     public async Task<SteamAchievementProgress[]> GetProgressAsync(int appId, string[] owners, CancellationToken token)
     {
-        var accounts = (await users.GetUserMappingsAsync(owners, token)).OrderBy(DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
+        var accounts = (await users.GetSteamMappingsAsync(token, owners)).OrderBy(DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
         var result = new SteamAchievementProgress[accounts.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, accounts.Length), new ParallelOptions
         {
@@ -221,7 +221,7 @@ public sealed class SteamSocialService(
         finally { gate.Release(); }
     }
 
-    private static string DisplayName(UserMapping account) =>
+    private static string DisplayName(SteamAccount account) =>
         string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname;
 
     private static string? HttpsUrl(string? url) =>

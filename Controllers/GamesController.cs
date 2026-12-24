@@ -221,7 +221,7 @@ namespace NerdHub.Controllers
             {
                 if (steamIds.Count > 500) return BadRequest("Too many Steam IDs.");
                 if (steamIds.Any(id => id is null)) return BadRequest("Steam IDs cannot be null.");
-                var mappings = (await _userMappingService.GetUserMappingsAsync(steamIds, token))
+                var mappings = (await _userMappingService.GetSteamMappingsAsync(token, steamIds))
                     .ToDictionary(mapping => mapping.SteamId);
                 var usernames = new Dictionary<string, object>();
                 foreach (var steamId in steamIds.Distinct())
@@ -248,32 +248,37 @@ namespace NerdHub.Controllers
         [ProducesResponseType(400)] // Bad Request
         [ProducesResponseType(409)] // Account already linked
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping)
+        public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping, CancellationToken token)
         {
-            if (!IsSteamId(userMapping.SteamId) ||
-                string.IsNullOrWhiteSpace(userMapping.Username) || userMapping.Username.Length > 80)
-                return BadRequest("A valid Steam ID and username are required.");
+            userMapping.SteamId = string.IsNullOrWhiteSpace(userMapping.SteamId) ? null : userMapping.SteamId.Trim();
+            userMapping.DiscordId = string.IsNullOrWhiteSpace(userMapping.DiscordId) ? null : userMapping.DiscordId.Trim();
+            if (userMapping.SteamId is null && userMapping.DiscordId is null)
+            {
+                const string missingId = "Enter a Steam ID or a Discord ID.";
+                ModelState.AddModelError(nameof(userMapping.DiscordId), missingId);
+                return ValidationProblem(detail: missingId);
+            }
+            if (userMapping.SteamId != null && !IsSteamId(userMapping.SteamId))
+                return BadRequest("Steam IDs must contain 17 digits.");
+            if (userMapping.DiscordId is { } discordId &&
+                (discordId[0] == '0' || !discordId.All(char.IsAsciiDigit) || !ulong.TryParse(discordId, out _)))
+                return BadRequest("Enter a numeric Discord user ID.");
+            if (string.IsNullOrWhiteSpace(userMapping.Username) || userMapping.Username.Length > 80)
+                return BadRequest("Enter a username with 1 to 80 characters.");
 
             try
             {
-                _logger.LogInformation("Received request to add or update user mapping for SteamId: {SteamId}", userMapping.SteamId);
-                await _userMappingService.AddOrUpdateUserMappingAsync(
-                    userMapping.SteamId, 
-                    userMapping.Username, 
-                    userMapping.Nickname, 
-                    userMapping.DiscordId?.Trim()
-                );
-                _logger.LogInformation("From Controller: Successfully added or updated user mapping for SteamId: {SteamId}", userMapping.SteamId);
+                await _userMappingService.AddOrUpdateUserMappingAsync(userMapping, token);
                 changes.Publish();
-                return Ok(new { message = $"User mapping for SteamId {userMapping.SteamId} updated successfully." });
+                return Ok(new { message = "Account saved." });
             }
             catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
-                return Conflict("Each Discord ID belongs to one primary Steam account. To add another Steam account for that person, link it as an alternate.");
+                return Conflict("That ID already belongs to a linked account. Edit the existing account or link the second Steam account as an alt.");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _logger.LogError(ex, "An error occurred while adding or updating the user mapping for SteamId: {SteamId}", userMapping.SteamId);
+                _logger.LogError(ex, "Failed to save the user mapping.");
                 return StatusCode(500, "An error occurred while adding or updating the user mapping.");
             }
         }
@@ -302,12 +307,12 @@ namespace NerdHub.Controllers
         [HttpGet("get-all-usernames")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> GetAllUsernames()
+        public async Task<IActionResult> GetAllUsernames(CancellationToken token)
         {
             try
             {
                 _logger.LogInformation("Received request to fetch all usernames.");
-                var userMappings = await _userMappingService.GetAllUserMappingsAsync();
+                var userMappings = await _userMappingService.GetAllUserMappingsAsync(token);
                 var response = userMappings.Select(mapping => new
                 {
                     SteamId = mapping.SteamId,
@@ -315,7 +320,7 @@ namespace NerdHub.Controllers
                     Nickname = mapping.Nickname,
                     DiscordId = mapping.DiscordId,
                     PrimarySteamId = mapping.AlternateOf,
-                    CanLinkAsAlt = mapping.PrimarySteamId is null && string.IsNullOrWhiteSpace(mapping.DiscordId)
+                    CanLinkAsAlt = mapping.SteamId != null && mapping.PrimarySteamId is null && string.IsNullOrWhiteSpace(mapping.DiscordId)
                 }).ToList();
                 return Ok(response);
             }

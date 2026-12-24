@@ -16,7 +16,7 @@ public sealed class WishlistDeals(IMongoClient mongo, UserMappingService users, 
 
     internal async Task<Dictionary<int, WishlistDeal>> Load(HashSet<int>? targets, CancellationToken token)
     {
-        var people = (await users.GetAllUserMappingsAsync(token)).ToDictionary(user => user.SteamId,
+        var people = (await users.GetSteamMappingsAsync(token)).ToDictionary(user => user.SteamId,
             user => string.IsNullOrWhiteSpace(user.Nickname) ? user.Username : user.Nickname);
         if (people.Count == 0) return [];
         var lists = await _lists.Find(list => list.Status == "synced" && people.Keys.Contains(list.SteamId)).ToListAsync(token);
