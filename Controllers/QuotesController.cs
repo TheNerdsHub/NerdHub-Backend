@@ -91,22 +91,21 @@ namespace NerdHub.Controllers
         public Task<ActionResult<QuotePage>> GetArchivedPage([FromQuery] QuoteQuery query, CancellationToken cancellationToken) =>
             PageOfQuotes(query, true, cancellationToken);
 
-        private async Task<ActionResult<QuotePage>> PageOfQuotes(QuoteQuery query, bool archived, CancellationToken cancellationToken)
+        private ActionResult? ResolveQuery(QuoteQuery query, out string? guild)
         {
-            var filters = Builders<Quote>.Filter;
-            if (Resolve(query.GuildId, out var guild) is { } invalid) return invalid;
+            if (Resolve(query.GuildId, out guild) is { } invalid) return invalid;
             if (query.GroupBy is not (null or "quotedPersons" or "submitter" or "channel"))
                 return BadRequest("Invalid quote grouping.");
-            if (query.Sort == QuoteQuery.SortByQuoteCount && query.Quote == null)
-                query.GroupBy = "quotedPersons";
-            var names = await _names.Load(cancellationToken);
-            var archive = Visible(guild, archived);
-            var filter = archive;
+            if (query.Quote != null && !ObjectId.TryParse(query.Quote, out _))
+                return BadRequest("Invalid quote ID.");
+            return null;
+        }
+
+        private static FilterDefinition<Quote> ApplyFilters(FilterDefinition<Quote> filter, QuoteQuery query, QuoteLabels names)
+        {
+            var filters = Builders<Quote>.Filter;
             if (query.Quote != null)
-            {
-                if (!ObjectId.TryParse(query.Quote, out _)) return BadRequest("Invalid quote ID.");
                 filter &= filters.Eq(quote => quote.Id, query.Quote);
-            }
             if (!string.IsNullOrWhiteSpace(query.Search))
             {
                 var search = query.Search.Trim();
@@ -139,6 +138,18 @@ namespace NerdHub.Controllers
                 filter &= filters.Gte(quote => quote.Timestamp, from.UtcDateTime);
             if (query.Before is { } before)
                 filter &= filters.Lt(quote => quote.Timestamp, before.UtcDateTime);
+            return filter;
+        }
+
+        private async Task<ActionResult<QuotePage>> PageOfQuotes(QuoteQuery query, bool archived, CancellationToken cancellationToken)
+        {
+            if (ResolveQuery(query, out var guild) is { } invalid) return invalid;
+            if (query.Sort == QuoteQuery.SortByQuoteCount && query.Quote == null)
+                query.GroupBy = "quotedPersons";
+            var names = await _names.Load(cancellationToken);
+            var archive = Visible(guild, archived);
+            var filter = ApplyFilters(archive, query, names);
+            var filters = Builders<Quote>.Filter;
 
             var skip = (int)Math.Min((long)(Math.Max(query.Page, 1) - 1) * QuoteQuery.PageSize, int.MaxValue);
             if (query.GroupBy != null || (query.Sort == "submitter" && names.Loggers.Count > 0) ||
@@ -315,13 +326,19 @@ namespace NerdHub.Controllers
         public async Task<IActionResult> GetSelection([FromQuery] string? person, [FromQuery] string? guildId,
             [FromQuery] bool archived, CancellationToken token)
         {
-            if (Resolve(guildId, out var guild) is { } invalid) return invalid;
             if (string.IsNullOrWhiteSpace(person)) return BadRequest("A speaker name is required.");
+            return await GetVisibleSelection(new QuoteQuery { GuildId = guildId, Persons = [person] }, archived, token);
+        }
 
-            // Select a snapshot of IDs across pages. Quotes added later are not part of the edit.
-            var names = await _names.Load(token);
-            var ids = await _quotes.Find(Visible(guild, archived) & Speakers(names.Originals([person])))
-                .Project(q => q.Id).ToListAsync(token);
+        [Authorize(Policy = Access.Admin)]
+        [HttpGet("selection/visible")]
+        public async Task<IActionResult> GetVisibleSelection([FromQuery] QuoteQuery query, [FromQuery] bool archived,
+            CancellationToken token)
+        {
+            if (ResolveQuery(query, out var guild) is { } invalid) return invalid;
+            // Take one ID per matching document before grouping or paging. Later arrivals stay unselected.
+            var filter = ApplyFilters(Visible(guild, archived), query, await _names.Load(token));
+            var ids = await _quotes.Find(filter).Project(q => q.Id).ToListAsync(token);
             return Ok(ids);
         }
 

@@ -194,6 +194,42 @@ public sealed class EndpointPersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task VisibleSelectionUsesThePageFiltersWithoutGroupingOrPaging()
+    {
+        var ids = Enumerable.Range(0, 133).Select(_ => ObjectId.GenerateNewId().ToString()).ToArray();
+        EndpointHost.Find<Quote, string?>(_host.Quotes, ids);
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        const string query = "?guildId=71&page=2&search=fixture&persons=Alice&persons=Bob&submitters=Carol" +
+            "&submitters=Dan&channels=lounge&from=2024-02-29T00:00:00Z&before=2024-03-01T00:00:00Z";
+        using var page = await admin.GetAsync("/api/Quotes/page" + query);
+        page.EnsureSuccessStatusCode();
+        var result = await admin.GetFromJsonAsync<string[]>("/api/Quotes/selection/visible" + query + "&groupBy=quotedPersons");
+        Assert.Equal(ids, result);
+
+        var reads = _host.Quotes.Invocations.Where(call => call.Method.Name == "FindAsync").ToArray();
+        Assert.Equal(2, reads.Length);
+        var args = EndpointHost.RenderArgs(_host.Quotes);
+        Assert.Equal(((FilterDefinition<Quote>)reads[0].Arguments[0]).Render(args),
+            ((FilterDefinition<Quote>)reads[1].Arguments[0]).Render(args));
+        var options = (FindOptions<Quote, string?>)reads[1].Arguments[1];
+        Assert.Null(options.Skip);
+        Assert.Null(options.Limit);
+        Assert.NotNull(options.Projection);
+    }
+
+    [Theory]
+    [InlineData("quote=invalid")]
+    [InlineData("guildId=invalid")]
+    [InlineData("groupBy=invalid")]
+    public async Task InvalidVisibleSelectionNeverFallsBackToTheWholeLibrary(string query)
+    {
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        using var result = await admin.GetAsync("/api/Quotes/selection/visible?" + query);
+        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+        Assert.Empty(_host.Quotes.Invocations);
+    }
+
+    [Fact]
     public async Task SelectingASpeakerReturnsAllMatchingIdsAndTreatsNamesLiterally()
     {
         string[] ids = Enumerable.Range(0, QuoteQuery.PageSize + 3).Select(_ => ObjectId.GenerateNewId().ToString()).ToArray();

@@ -123,6 +123,7 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Quotes/archived/page", "admin", 200, null },
         { "GET", "/api/Quotes/archived/filters", "admin", 200, null },
         { "GET", "/api/Quotes/selection", "admin", 400, null },
+        { "GET", "/api/Quotes/selection/visible", "admin", 200, null },
         { "GET", "/api/Quotes/speakers", "admin", 200, null },
         { "PUT", "/api/Quotes/speakers", "admin", 400, """{"source":"missing","target":"missing","revision":0}""" },
         { "PUT", "/api/Quotes/archive", "admin", 200, """{"ids":["0123456789abcdef01234567"],"archived":true}""" },

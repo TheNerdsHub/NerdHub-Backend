@@ -262,6 +262,7 @@ Discord bot credentials cannot access these routes.
 | --- | --- |
 | `GET /api/Quotes/archived/page` and `/api/Quotes/archived/filters` | Browse archived quotes and the corresponding filters. |
 | `GET /api/Quotes/selection?person=Parker&archived=false` | Select matching IDs across all pages, including merged names. |
+| `GET /api/Quotes/selection/visible?submitters=Parker&archived=false` | Return one ID for each quote matching the page filters across all pages, before grouping. Set `archived=true` to select only archived matches. |
 | `PUT /api/Quotes/archive` | Send `{"ids":["..."],"archived":true}` to archive or `false` to restore. The response includes the number changed. |
 | `GET /api/Quotes/speakers` | Show speaker counts across active and archived quotes, current alias rules and a revision. |
 | `PUT /api/Quotes/speakers` | Send `{"source":"Alex","target":"Alexander","revision":0}` with the current revision. Set `target` to `null` to undo an existing merge. A stale revision returns HTTP 409. |
