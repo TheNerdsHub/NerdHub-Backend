@@ -97,6 +97,8 @@ namespace NerdHub.Controllers
             if (Resolve(query.GuildId, out var guild) is { } invalid) return invalid;
             if (query.GroupBy is not (null or "quotedPersons" or "submitter" or "channel"))
                 return BadRequest("Invalid quote grouping.");
+            if (query.Sort == QuoteQuery.SortByQuoteCount && query.Quote == null)
+                query.GroupBy = "quotedPersons";
             var names = await _names.Load(cancellationToken);
             var archive = Visible(guild, archived);
             var filter = archive;

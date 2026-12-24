@@ -41,7 +41,10 @@ public static class QuoteGrouping
         // it. A conversation appears once per participating speaker, once in the total.
         var groups = entries.SelectMany(row => Groups(row).Select(label => (label, row.Id)))
             .GroupBy(item => item.label, StringComparer.OrdinalIgnoreCase);
-        if (query.GroupBy == "quotedPersons" && query.Sort == "quotedPersons")
+        if (query.Sort == QuoteQuery.SortByQuoteCount)
+            groups = (query.Descending ? groups.OrderByDescending(group => group.Count()) : groups.OrderBy(group => group.Count()))
+                .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
+        else if (query.GroupBy == "quotedPersons" && query.Sort == "quotedPersons")
             groups = query.Descending
                 ? groups.OrderByDescending(group => group.Key, StringComparer.OrdinalIgnoreCase)
                 : groups.OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase);

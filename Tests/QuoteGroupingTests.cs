@@ -5,6 +5,31 @@ namespace NerdHub.Tests;
 
 public class QuoteGroupingTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void QuoteCountSortUsesWholeGroupsAndStableTies(bool descending)
+    {
+        var headers = Enumerable.Range(0, 50).Select(index => new QuoteHeader(
+            index.ToString(), DateTime.UnixEpoch.AddSeconds(index), ["Alex"], "", "", "")).ToList();
+        headers.Add(new("shared", DateTime.UnixEpoch.AddDays(1), ["Alex", "Alexander", "Bob"], "", "", ""));
+        headers.Add(new("carol", DateTime.UnixEpoch.AddDays(2), ["Carol"], "", "", ""));
+        var labels = new QuoteLabels(new QuoteAliases { Rules = [new("Alex", "Alexander")] }, []);
+        var options = new QuoteQuery
+        {
+            GroupBy = "quotedPersons", Sort = QuoteQuery.SortByQuoteCount, Descending = descending
+        };
+
+        var placements = QuoteGrouping.Order(headers, options, labels);
+        var groups = placements.Select(item => item.Group).Distinct().ToArray();
+        var alexander = new QuoteGroup("Alexander", 51);
+        var bob = new QuoteGroup("Bob", 1);
+        var carol = new QuoteGroup("Carol", 1);
+        Assert.Equal(descending ? [alexander, bob, carol] : new[] { bob, carol, alexander }, groups);
+        Assert.Equal(51, placements.Count(item => item.Group == alexander));
+        Assert.Single(placements, item => item.Group == alexander && item.Id == "shared");
+    }
+
     [Fact]
     public void SpeakerAliasChainsDoNotChangeTheOriginalQuoteOrTheByline()
     {

@@ -3,6 +3,7 @@ namespace NerdHub.Models;
 public class QuoteQuery
 {
     public const int PageSize = 48;
+    public const string SortByQuoteCount = "quoteCount";
 
     public string? GuildId { get; set; }
     public string? Quote { get; set; }
