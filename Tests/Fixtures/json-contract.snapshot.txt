@@ -20,6 +20,7 @@ demos[].description : String
 detailedDescription : String
 developers[] : String
 dlc[] : Number
+editRevision : Number
 extUserAccountNotice : Null
 fullGame : Null
 genres[].description : String

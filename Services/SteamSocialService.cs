@@ -10,7 +10,7 @@ using NerdHub.Services.Interfaces;
 namespace NerdHub.Services;
 
 public sealed class SteamSocialService(
-    IMongoClient mongo, SteamService steam, UserMappingService users, IConfiguration configuration,
+    IMongoClient mongo, SteamHttp steam, UserMappingService users, IConfiguration configuration,
     IHttpClientFactory clients, SteamStoreRegion region, IMemoryCache cache, IProgressTracker progress,
     ILogger<SteamSocialService> logger)
 {
@@ -27,10 +27,11 @@ public sealed class SteamSocialService(
     public async Task<bool> IsCatalogGameAsync(int appId, CancellationToken token) =>
         await _games.Find(game => game.Appid == appId).Project(game => game.Appid).FirstOrDefaultAsync(token) is > 0;
 
-    public async Task<WishlistSyncResult> SyncWishlistsAsync(string operationId, CancellationToken token)
+    public async Task<WishlistSyncResult> SyncWishlistsAsync(string operationId, CancellationToken token, string[]? selected = null)
     {
         if (!IsConfigured) throw new InvalidOperationException("Configure the Steam Web API key before syncing wishlists.");
-        var accounts = await users.GetAllUserMappingsAsync(token);
+        var accounts = (await users.GetAllUserMappingsAsync(token)).Where(user => selected == null || selected.Contains(user.SteamId)).ToList();
+        var failedAccounts = new List<string>();
         var titles = new Dictionary<int, string?>();
         int synced = 0, unavailable = 0, failed = 0, itemCount = 0;
         foreach (var account in accounts)
@@ -72,9 +73,10 @@ public sealed class SteamSocialService(
             }
             else if (status == "unavailable") unavailable++;
             else failed++;
+            if (status != "synced") failedAccounts.Add(account.SteamId);
             await _wishlists.UpdateOneAsync(list => list.SteamId == account.SteamId, update, new UpdateOptions { IsUpsert = true }, token);
         }
-        return new(synced, unavailable, failed, itemCount);
+        return new(synced, unavailable, failed, itemCount, failedAccounts.Count > 0 ? [.. failedAccounts] : null);
     }
 
     public async Task<object> ReadWishlistsAsync(string? steamId, CancellationToken token)
@@ -115,9 +117,22 @@ public sealed class SteamSocialService(
                     HttpsUrl(entry.Icon), HttpsUrl(entry.IconGray), entry.Hidden != 0)).ToArray();
         }, _ => SchemaLifetime, token);
 
-    public async Task<SteamAchievementProgress[]> GetProgressAsync(int appId, CancellationToken token)
+    public async Task<string[]?> GetSteamOwnersAsync(int appId, CancellationToken token)
     {
-        var accounts = (await users.GetAllUserMappingsAsync(token)).OrderBy(DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
+        // Only this app's owners can have progress here. Other merged editions
+        // and non-Steam links still count as owners throughout the catalog.
+        var game = await _games.Find(game => game.Appid == appId)
+            .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Appid)
+                .Include(game => game.LibrarySource).Include(game => game.OwnedBy).Include(game => game.OwnerLinks))
+            .FirstOrDefaultAsync(token);
+        if (game is null) return null;
+        return GameOwnershipMerge.LibraryLinks(game).Concat(game.OwnerLinks ?? [])
+            .Where(GameOwnershipMerge.IsSteam).Select(link => link.SteamId).Distinct().ToArray();
+    }
+
+    public async Task<SteamAchievementProgress[]> GetProgressAsync(int appId, string[] owners, CancellationToken token)
+    {
+        var accounts = (await users.GetUserMappingsAsync(owners, token)).OrderBy(DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
         var result = new SteamAchievementProgress[accounts.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, accounts.Length), new ParallelOptions
         {
@@ -187,7 +202,7 @@ public sealed class SteamSocialService(
         if (keyed) query["key"] = ApiKey;
         var url = QueryHelpers.AddQueryString("https://api.steampowered.com/" + method, query);
         using var client = clients.CreateClient("steam");
-        var json = await steam.FetchWithRetryAndRateLimitAsync(client, url, operationId, token);
+        var json = await steam.GetAsync(client, url, operationId, token);
         return JsonSerializer.Deserialize<T>(json, SteamJson.Options);
     }
 

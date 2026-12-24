@@ -9,12 +9,18 @@ public class CatalogCard
 {
     [BsonId]
     public ObjectId Id { get; set; }
+    public long EditRevision { get; set; }
     public int? Appid { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MatchedAppId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? PriceExpiry { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<int>? MergedAppIds { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int EditionCount { get; set; }
     public string? Name { get; set; }
+    [JsonConverter(typeof(GameSummaryConverter))]
     public string? ShortDescription { get; set; }
     public string? HeaderImage { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

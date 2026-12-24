@@ -29,9 +29,9 @@ namespace NerdHub.Controllers
             try
             {
                 var categories = await _quoteCategories.Find(_ => true)
-                    .SortByDescending(c => c.UpdatedAt)
+                    .SortByDescending(c => c.UpdatedAt).ThenByDescending(c => c.Id)
                     .ToListAsync();
-                return Ok(categories);
+                return Ok(categories.DistinctBy(c => c.GuildId));
             }
             catch (Exception ex)
             {
@@ -49,31 +49,33 @@ namespace NerdHub.Controllers
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(category.GuildId) || string.IsNullOrWhiteSpace(category.CategoryId) ||
+                if (!System.Text.RegularExpressions.Regex.IsMatch(category.GuildId, @"^[1-9][0-9]{0,19}\z") || string.IsNullOrWhiteSpace(category.CategoryId) ||
                     category.ChannelType is not (null or "single" or "category"))
                 {
                     return BadRequest("A guild, channel ID, and valid monitoring type are required.");
                 }
 
-                var now = DateTime.UtcNow;
-                var existing = await _quoteCategories.FindOneAndUpdateAsync(
-                    current => current.GuildId == category.GuildId,
+                // Resolve historical duplicates by newest record, also used by GET.
+                // A previously unseen guild has a deterministic ObjectId. Concurrent
+                // first writes therefore upsert the same unique _id.
+                var current = await _quoteCategories.Find(c => c.GuildId == category.GuildId)
+                    .SortByDescending(c => c.UpdatedAt).ThenByDescending(c => c.Id).FirstOrDefaultAsync();
+                category.Id = current?.Id ?? category.GuildId.PadLeft(24, '0');
+                category.CreatedAt = category.UpdatedAt = DateTime.UtcNow;
+                var previous = await _quoteCategories.FindOneAndUpdateAsync(
+                    row => row.Id == category.Id && row.GuildId == category.GuildId,
                     Builders<QuoteCategory>.Update
-                        .Set(current => current.CategoryId, category.CategoryId)
-                        .Set(current => current.CategoryName, category.CategoryName)
-                        .Set(current => current.ChannelType, category.ChannelType)
-                        .Set(current => current.UpdatedAt, now),
-                    new FindOneAndUpdateOptions<QuoteCategory>
-                    {
-                        Sort = Builders<QuoteCategory>.Sort.Descending(current => current.UpdatedAt),
-                        ReturnDocument = ReturnDocument.After
-                    });
-                if (existing is not null) return Ok(existing);
-
-                category.CreatedAt = now;
-                category.UpdatedAt = now;
-                await _quoteCategories.InsertOneAsync(category);
-
+                        .SetOnInsert(row => row.CreatedAt, category.CreatedAt)
+                        .Set(row => row.CategoryId, category.CategoryId)
+                        .Set(row => row.CategoryName, category.CategoryName)
+                        .Set(row => row.ChannelType, category.ChannelType)
+                        .Set(row => row.UpdatedAt, category.UpdatedAt),
+                    new FindOneAndUpdateOptions<QuoteCategory> { IsUpsert = true, ReturnDocument = ReturnDocument.Before });
+                if (previous != null)
+                {
+                    category.CreatedAt = previous.CreatedAt;
+                    return Ok(category);
+                }
                 return CreatedAtAction(nameof(GetQuoteCategories), new { id = category.Id }, category);
             }
             catch (Exception ex)
@@ -93,7 +95,7 @@ namespace NerdHub.Controllers
             try
             {
                 var category = await _quoteCategories.Find(c => c.GuildId == guildId)
-                    .SortByDescending(c => c.UpdatedAt).FirstOrDefaultAsync();
+                    .SortByDescending(c => c.UpdatedAt).ThenByDescending(c => c.Id).FirstOrDefaultAsync();
                 
                 if (category == null)
                 {

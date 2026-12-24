@@ -33,12 +33,14 @@ internal static class ImageProxy
             using var upstream = await client.GetAsync(AvifPath + source, token);
             if (upstream.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden)
                 return Results.NotFound();
-            if (!upstream.IsSuccessStatusCode || upstream.Content.Headers.ContentType?.MediaType != "image/avif")
+            // imgproxy keeps tiny sources in their original raster format.
+            var mediaType = upstream.Content.Headers.ContentType?.MediaType;
+            if (!upstream.IsSuccessStatusCode || mediaType is not ("image/avif" or "image/png" or "image/jpeg" or "image/webp"))
                 return Results.StatusCode(StatusCodes.Status502BadGateway);
 
             context.Response.Headers.CacheControl = upstream.Headers.CacheControl?.ToString() ?? "public, max-age=86400";
             context.Response.Headers.XContentTypeOptions = "nosniff";
-            return Results.Bytes(await upstream.Content.ReadAsByteArrayAsync(token), "image/avif");
+            return Results.Bytes(await upstream.Content.ReadAsByteArrayAsync(token), mediaType);
         }
         catch (Exception error) when (error is HttpRequestException ||
                                       error is OperationCanceledException && !token.IsCancellationRequested)

@@ -44,6 +44,21 @@ public static class BracketDraw
         }
     }
 
+    public static BracketStanding[] Score(Bracket bracket, IEnumerable<BracketPicks> sheets, string mine)
+    {
+        var entries = sheets.Where(sheet => sheet.Winners.Any(pick => pick != null))
+            .Select(sheet => new BracketStanding(0, sheet.DisplayName ?? "Player",
+                sheet.Winners.Zip(bracket.Winners).Count(pair => pair.First != null && pair.First == pair.Second),
+                sheet.Winners.Count(pick => pick != null), sheet.Id == mine))
+            .OrderByDescending(row => row.Points).ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        for (var i = 0; i < entries.Length; i++)
+        {
+            var rank = i > 0 && entries[i - 1].Points == entries[i].Points ? entries[i - 1].Rank : i + 1;
+            entries[i] = entries[i] with { Rank = rank };
+        }
+        return entries;
+    }
+
     public static bool TryChoose(Bracket bracket, string?[] winners, ChooseWinner choice, bool prediction,
         out string?[] updated, out int cleared)
     {

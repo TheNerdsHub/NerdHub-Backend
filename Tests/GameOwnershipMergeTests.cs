@@ -120,6 +120,27 @@ public class GameOwnershipMergeTests
     }
 
     [Fact]
+    public void SteamSyncAddsAStoreForAnExistingLinkedOwnerOnlyOnce()
+    {
+        var game = new GameDetails
+        {
+            Appid = 220,
+            OwnedBy = new OwnedBy { SteamId = [Alice, Bob], LibraryOwners = [new(Alice, "Steam")] },
+            OwnerLinks = [new(Bob, "Epic")]
+        };
+        var steam = new Dictionary<string, List<int>> { [Bob] = [220] };
+        var times = new Dictionary<string, Dictionary<int, UserPlaytimeData>>();
+
+        var refreshed = GameOwnershipMerge.PreserveLocalState(new GameDetails { Appid = 220 }, game);
+        Assert.True(GameOwnershipMerge.ApplyOwnership(refreshed, 220, steam, times));
+        Assert.False(GameOwnershipMerge.ApplyOwnership(refreshed, 220, steam, times));
+        Assert.Equal([Alice, Bob], refreshed.OwnedBy!.SteamId);
+        var platforms = GameOwnershipMerge.Platforms([refreshed]);
+        Assert.Equal(["Steam"], platforms[Alice]);
+        Assert.Equal(["Epic", "Steam"], platforms[Bob]);
+    }
+
+    [Fact]
     public void UsersWhoDoNotOwnTheGameAreNotAdded()
     {
         var game = new GameDetails { Appid = 220 };

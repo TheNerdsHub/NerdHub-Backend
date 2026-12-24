@@ -24,9 +24,8 @@ public class MongoIndexInitializer : IHostedService
     }
 
     /// <summary>
-    /// Mongo and the API start together under compose, and <c>depends_on</c> only waits for
-    /// the container to start, not for it to accept connections. Retry across that window
-    /// rather than dying on a cold boot.
+    /// Compose waits for MongoDB readiness. Also tolerate a brief outage or
+    /// a cold start when the API runs independently of Compose.
     /// </summary>
     private const int MaxAttempts = 4;
 
@@ -75,6 +74,8 @@ public class MongoIndexInitializer : IHostedService
                 ], cancellationToken: cancellationToken);
                 await quotes.Indexes.CreateManyAsync([
                     newestQuoteIndex,
+                    new CreateIndexModel<Quote>(Builders<Quote>.IndexKeys.Ascending(q => q.GuildId)
+                        .Descending(q => q.Timestamp).Descending(q => q.Id), new CreateIndexOptions { Name = "quotes_by_archive" }),
                     new CreateIndexModel<Quote>(Builders<Quote>.IndexKeys.Ascending(quote => quote.MessageId),
                         new CreateIndexOptions { Name = "quotes_by_message_id" })
                 ], cancellationToken: cancellationToken);
@@ -90,7 +91,13 @@ public class MongoIndexInitializer : IHostedService
                     Builders<BlacklistedAppId>.IndexKeys.Ascending(entry => entry.AppId),
                     new CreateIndexOptions { Name = "unique_blacklisted_app", Unique = true, Sparse = true }),
                     cancellationToken: cancellationToken);
+                await _client.GetDatabase("NH-Games").GetCollection<GameNightList>("gameNightLists").Indexes
+                    .CreateOneAsync(new CreateIndexModel<GameNightList>(Builders<GameNightList>.IndexKeys.Ascending(row => row.ExpiresAt),
+                        new CreateIndexOptions { Name = "expire_shared_lists", ExpireAfter = TimeSpan.Zero }),
+                        cancellationToken: cancellationToken);
                 await jobs.Indexes.CreateManyAsync([
+                    new CreateIndexModel<UpdateJob>(Builders<UpdateJob>.IndexKeys.Descending(job => job.QueuedAt)
+                        .Descending(job => job.Id), new CreateIndexOptions { Name = "recent_updates" }),
                     new CreateIndexModel<UpdateJob>(Builders<UpdateJob>.IndexKeys.Ascending(job => job.ExpiresAt),
                         new CreateIndexOptions { Name = "expire_completed_jobs", ExpireAfter = TimeSpan.Zero }),
                     new CreateIndexModel<UpdateJob>(Builders<UpdateJob>.IndexKeys.Ascending(job => job.ActiveKey),

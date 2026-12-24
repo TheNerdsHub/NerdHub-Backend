@@ -5,6 +5,26 @@ namespace NerdHub.Tests;
 
 public class BracketDrawTests
 {
+    [Fact]
+    public void StandingsExcludeEmptySheetsAndShareTheRankOnTies()
+    {
+        var bracket = Draw(4);
+        bracket.Winners = ["Team 1", "Team 3", null];
+        var sheets = new BracketPicks[]
+        {
+            new() { Id = "a", DisplayName = "Alice", Winners = ["Team 1", "Team 3", null] },
+            new() { Id = "b", DisplayName = "Bob", Winners = ["Team 1", "Team 3", "Team 1"] },
+            new() { Id = "c", DisplayName = "Charlie", Winners = [null, null, null] },
+            new() { Id = "d", Winners = [null, "Team 4", null] }
+        };
+        var results = BracketDraw.Score(bracket, sheets, "b");
+        Assert.Equal([1, 1, 3], results.Select(row => row.Rank));
+        Assert.Equal([2, 2, 0], results.Select(row => row.Points));
+        Assert.Equal("Bob", Assert.Single(results, row => row.Mine).Name);
+        bracket.Winners[1] = "Team 4";
+        Assert.All(BracketDraw.Score(bracket, sheets, "b"), row => Assert.Equal(1, row.Rank));
+    }
+
     private static Bracket Draw(int size) => new()
     {
         Size = size,

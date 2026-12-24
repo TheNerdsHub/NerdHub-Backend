@@ -6,11 +6,7 @@ namespace NerdHub.Services;
 
 /// <summary>
 /// In-memory progress for long-running update operations.
-/// <para>
-/// State is per-process and does not survive a restart. That is acceptable only because
-/// a single instance runs; if the service is ever scaled out, progress polling will need
-/// to move to shared storage along with the operations themselves.
-/// </para>
+/// The worker persists these snapshots to MongoDB at each heartbeat.
 /// </summary>
 public class ProgressTracker : IProgressTracker
 {
@@ -27,10 +23,10 @@ public class ProgressTracker : IProgressTracker
         _lastSweep = _timeProvider.GetUtcNow();
     }
 
-    public void SetProgress(string operationId, int progress, string phase, string message)
+    public void SetProgress(string operationId, int progress, string phase, string message, int? processed = null, int? total = null, string? provider = null)
     {
         _progressStore[operationId] = new Entry(
-            new ProgressInfo { Progress = progress, Phase = phase, Message = message },
+            new ProgressInfo { Progress = progress, Phase = phase, Message = message, Processed = processed, Total = total, Provider = provider },
             _timeProvider.GetUtcNow());
 
         EvictExpired();
@@ -54,6 +50,7 @@ public class ProgressTracker : IProgressTracker
                 {
                     // Keep the progress already made — this is a pause, not a restart.
                     Progress = existing.Info.Progress,
+                    Processed = existing.Info.Processed, Total = existing.Info.Total, Provider = existing.Info.Provider,
                     Phase = "Rate Limited",
                     Message = message,
                     RetryAfterSeconds = retryAfterSeconds

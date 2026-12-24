@@ -4,6 +4,8 @@ public class QuoteQuery
 {
     public const int PageSize = 48;
 
+    public string? GuildId { get; set; }
+    public string? Quote { get; set; }
     public string? Search { get; set; }
     public string[] Persons { get; set; } = [];
     public string[] Submitters { get; set; } = [];

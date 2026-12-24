@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using NerdHub.Authentication;
 using NerdHub.Models;
@@ -11,23 +12,30 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Route("api/brackets")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class BracketsController(IMongoClient client) : ControllerBase
+public sealed class BracketsController(IMongoClient client, TimeProvider clock, IConfiguration settings) : ControllerBase
 {
     private readonly IMongoCollection<Bracket> _brackets = client.GetDatabase("NH-Games").GetCollection<Bracket>("brackets");
     private readonly IMongoCollection<BracketPicks> _picks = client.GetDatabase("NH-Games").GetCollection<BracketPicks>("bracketPicks");
 
+    private readonly IMongoCollection<MemberProfile> _profiles = client.GetDatabase("NH-Games").GetCollection<MemberProfile>("memberProfiles");
+
     private FilterDefinition<Bracket> Visible(string? guildId)
     {
         if (!Access.IsBot(User)) return Builders<Bracket>.Filter.Empty;
-        return Builders<Bracket>.Filter.Where(b => b.GuildId == (guildId ?? ""));
+        return Builders<Bracket>.Filter.Where(b => b.DiscordEnabled || b.GuildId == (guildId ?? ""));
     }
 
     private Task<Bracket> GetBracket(string id, string? guildId, CancellationToken ct) =>
         _brackets.Find(Visible(guildId) & Builders<Bracket>.Filter.Eq(b => b.Id, id)).FirstOrDefaultAsync(ct);
 
-    private static object Detail(Bracket bracket) => new
+    private DateTime Now => clock.GetUtcNow().UtcDateTime;
+
+    private static string Tag(string id, int revision, bool locked) => $"W/\"bracket-{id}-{revision}-{(locked ? 1 : 0)}\"";
+
+    private object Detail(Bracket bracket) => new
     {
-        bracket.Id, bracket.Name, bracket.Size, bracket.Rounds, bracket.Teams, bracket.GuildId, bracket.Revision,
+        bracket.Id, bracket.Name, bracket.Size, bracket.Rounds, bracket.Teams, bracket.GuildId, discordEnabled = bracket.DiscordEnabled || bracket.GuildId != null, bracket.Revision,
+        bracket.PickDeadline, picksLocked = bracket.PickDeadline <= Now, bracket.Corrections,
         matches = BracketDraw.Matches(bracket, bracket.Winners)
     };
 
@@ -35,10 +43,11 @@ public sealed class BracketsController(IMongoClient client) : ControllerBase
     [Authorize(Policy = Access.MemberOrBot)]
     public async Task<IActionResult> List(string? guildId, CancellationToken ct)
     {
-        var brackets = await _brackets.Find(Visible(guildId)).SortByDescending(b => b.Id).ToListAsync(ct);
+        var brackets = await _brackets.Find(Visible(guildId)).SortByDescending(b => b.Id)
+            .Project<Bracket>(Builders<Bracket>.Projection.Exclude(b => b.Corrections)).ToListAsync(ct);
         return Ok(brackets.Select(b => new
         {
-            b.Id, b.Name, b.Size, b.Rounds, template = b.Teams.Length == 0,
+            b.Id, b.Name, b.Size, b.Rounds, b.PickDeadline, template = b.Teams.Length == 0,
             completed = b.Winners.Count(w => w != null), champion = b.Winners.LastOrDefault()
         }));
     }
@@ -47,8 +56,37 @@ public sealed class BracketsController(IMongoClient client) : ControllerBase
     [Authorize(Policy = Access.MemberOrBot)]
     public async Task<IActionResult> Get(string id, string? guildId, CancellationToken ct)
     {
+        if (!ObjectId.TryParse(id, out _)) return NotFound();
+        if (Request.Headers.ContainsKey("If-None-Match"))
+        {
+            var stamp = await _brackets.Find(Visible(guildId) & Builders<Bracket>.Filter.Eq(b => b.Id, id))
+                .Project(b => new { b.Revision, b.PickDeadline }).FirstOrDefaultAsync(ct);
+            if (stamp == null) return NotFound();
+            var tag = Tag(id, stamp.Revision, stamp.PickDeadline <= Now);
+            if (Request.Headers.GetCommaSeparatedValues("If-None-Match").Any(value => value == tag || value == "*"))
+            {
+                Response.Headers.ETag = tag;
+                return StatusCode(StatusCodes.Status304NotModified);
+            }
+        }
         var bracket = await GetBracket(id, guildId, ct);
-        return bracket == null ? NotFound() : Ok(Detail(bracket));
+        if (bracket == null) return NotFound();
+        Response.Headers.ETag = Tag(id, bracket.Revision, bracket.PickDeadline <= Now);
+        return Ok(Detail(bracket));
+    }
+
+    [HttpDelete("{id}")]
+    [Authorize(Policy = Access.Admin)]
+    public async Task<IActionResult> Delete(string id, CancellationToken ct)
+    {
+        if (!ObjectId.TryParse(id, out _)) return NotFound();
+        var result = await _brackets.DeleteOneAsync(b => b.Id == id, ct);
+        if (result.DeletedCount == 0) return NotFound();
+
+        // Picks are separate documents keyed by bracket ID and user or browser.
+        var prefix = id + ":";
+        await _picks.DeleteManyAsync(p => p.Id.StartsWith(prefix), CancellationToken.None);
+        return NoContent();
     }
 
     [HttpPost]
@@ -66,13 +104,18 @@ public sealed class BracketsController(IMongoClient client) : ControllerBase
             input.Teams.Select(t => t.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != input.Size))
             return BadRequest("Enter a unique name of up to 40 characters for each entrant.");
 
+        var deadline = input.PickDeadline?.UtcDateTime;
+        if (deadline != null && (template || deadline <= Now))
+            return BadRequest("Set a future pick deadline on a master bracket.");
+
         var guild = string.IsNullOrWhiteSpace(input.GuildId) ? null : input.GuildId.Trim();
         if (guild != null && (template || guild.Length is < 17 or > 20 || !guild.All(char.IsAsciiDigit)))
             return BadRequest("Enter a numeric Discord server ID for a master bracket.");
 
         var bracket = new Bracket
         {
-            Name = input.Name.Trim(), Size = input.Size, GuildId = guild,
+            Name = input.Name.Trim(), Size = input.Size, GuildId = guild, DiscordEnabled = !template && guild == null && input.DiscordEnabled,
+            PickDeadline = deadline,
             Teams = input.Teams.Select(t => t.Trim()).ToArray(),
             Rounds = input.Rounds.Select(r => r.Trim()).ToArray(),
             Winners = template ? [] : new string?[input.Size - 1]
@@ -88,6 +131,7 @@ public sealed class BracketsController(IMongoClient client) : ControllerBase
         var bracket = await GetBracket(id, guildId, ct);
         if (bracket == null) return NotFound();
         if (bracket.Revision != choice.Revision) return Stale();
+        if (bracket.PickDeadline > Now) return Conflict("Results can be entered once picks close.");
         if (!BracketDraw.TryChoose(bracket, bracket.Winners, choice, false, out var winners, out var cleared))
             return BadRequest("Select a participant in a ready match.");
         if (Access.IsBot(User) && (choice.Winner == null || bracket.Winners[choice.Match - 1] != null))
@@ -95,6 +139,14 @@ public sealed class BracketsController(IMongoClient client) : ControllerBase
         if (cleared > 0 && !choice.Confirm)
             return Conflict(new { cleared, message = $"This correction will clear {cleared} later result(s)." });
 
+        if (bracket.Winners[choice.Match - 1] is { } previous && previous != choice.Winner)
+        {
+            var removed = bracket.Winners.Select((winner, index) => (winner, index))
+                .Where(pair => pair.index != choice.Match - 1 && pair.winner != null && winners[pair.index] == null)
+                .Select(pair => new ClearedMatch(pair.index + 1, pair.winner!)).ToArray();
+            var entry = new BracketCorrection(bracket.Revision + 1, choice.Match, previous, choice.Winner, Now, removed);
+            bracket.Corrections = [entry, .. bracket.Corrections.Take(99)];
+        }
         bracket.Winners = winners;
         bracket.Revision++;
         var result = await _brackets.ReplaceOneAsync(b => b.Id == id && b.Revision == choice.Revision,
@@ -119,6 +171,31 @@ public sealed class BracketsController(IMongoClient client) : ControllerBase
         return $"{id}:browser:{browser:N}";
     }
 
+    [HttpGet("{id}/standings")]
+    [Authorize(Policy = Access.Member)]
+    public async Task<IActionResult> Standings(string id, CancellationToken ct)
+    {
+        var bracket = await GetBracket(id, null, ct);
+        if (bracket == null || bracket.Teams.Length == 0) return NotFound();
+        if (bracket.PickDeadline == null || bracket.PickDeadline > Now)
+            return Conflict("Standings are available after the pick deadline.");
+        var prefix = id + ":";
+        var sheets = await _picks.Find(p => p.Id.StartsWith(prefix)).ToListAsync(ct);
+        return Ok(BracketDraw.Score(bracket, sheets, SheetId(id)));
+    }
+
+    private async Task<string> PlayerLabel(CancellationToken ct)
+    {
+        if (User.FindFirstValue("sub") != null)
+        {
+            var key = MemberKey.For(User, settings);
+            var profile = await _profiles.Find(member => member.Id == key).FirstOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(profile?.DisplayName)) return profile.DisplayName;
+        }
+        // Never send subjects, email addresses or browser identifiers to fellow players.
+        return "Player " + Guid.NewGuid().ToString("N")[..6];
+    }
+
     [HttpGet("{id}/picks")]
     [Authorize(Policy = Access.Member)]
     public Task<IActionResult> GetPicks(string id, CancellationToken ct) => Picks(id, null, ct);
@@ -136,10 +213,14 @@ public sealed class BracketsController(IMongoClient client) : ControllerBase
             ?? new BracketPicks { Id = key, Winners = new string?[bracket.Size - 1] };
         if (choice != null)
         {
+            if (bracket.PickDeadline <= Now) return Conflict("Picks are closed for this bracket.");
             if (sheet.Revision != choice.Revision) return Stale();
             if (!BracketDraw.TryChoose(bracket, sheet.Winners, choice, true, out var winners, out _))
                 return BadRequest("Choose one of the two teams in your matchup.");
 
+            if (bracket.PickDeadline.HasValue && sheet.DisplayName == null)
+                sheet.DisplayName = await PlayerLabel(ct);
+            if (bracket.PickDeadline <= Now) return Conflict("Picks are closed for this bracket.");
             sheet.Winners = winners;
             sheet.Revision++;
             try
@@ -147,6 +228,12 @@ public sealed class BracketsController(IMongoClient client) : ControllerBase
                 var result = await _picks.ReplaceOneAsync(p => p.Id == key && p.Revision == choice.Revision,
                     sheet, new ReplaceOptions { IsUpsert = choice.Revision == 0 }, ct);
                 if (result.MatchedCount == 0 && result.UpsertedId == null) return Stale();
+                // A first pick can race deletion and upsert after the cleanup finished.
+                if (result.UpsertedId != null && !await _brackets.Find(b => b.Id == id).AnyAsync(CancellationToken.None))
+                {
+                    await _picks.DeleteOneAsync(p => p.Id == key, CancellationToken.None);
+                    return NotFound();
+                }
             }
             catch (MongoWriteException e) when (e.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {

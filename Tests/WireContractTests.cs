@@ -17,10 +17,26 @@ public class WireContractTests
     /// </summary>
     private static readonly JsonSerializerOptions ResponseOptions = JsonDefaults.CreateResponseOptions();
 
+    [Theory]
+    [InlineData("The &quot;Perpetual Testing Initiative&quot;", "The \"Perpetual Testing Initiative\"")]
+    [InlineData("Hide &amp; seek", "Hide & seek")]
+    [InlineData("&#39;A&#39; &amp;lt;", "'A' &lt;")]
+    public void SummariesDecodeOnceForDetailsAndCardsWithoutChangingStoredHtmlOrNotes(string input, string expected)
+    {
+        var game = new GameDetails { ShortDescription = input, DetailedDescription = input, Notes = input };
+        var card = new CatalogCard { ShortDescription = input };
+        var details = JsonSerializer.SerializeToElement(new GameDetailResponse(game), ResponseOptions);
+        Assert.Equal(expected, details.GetProperty("shortDescription").GetString());
+        Assert.Equal(expected, JsonSerializer.SerializeToElement(card, ResponseOptions).GetProperty("shortDescription").GetString());
+        Assert.Equal(input, details.GetProperty("notes").GetString());
+        Assert.Equal(input, details.GetProperty("detailedDescription").GetString());
+        Assert.Equal(input, game.ToBsonDocument()["shortDescription"].AsString);
+    }
+
     [Fact]
     public void ServedJsonMatchesTheContractTheFrontendConsumes()
     {
-        var json = JsonSerializer.Serialize(ContractSnapshots.SampleGameFromFixture(), ResponseOptions);
+        var json = JsonSerializer.Serialize(new GameDetailResponse(ContractSnapshots.SampleGameFromFixture()), ResponseOptions);
         var actual = ContractSnapshots.JsonKeyPaths(json);
         var expected = ContractSnapshots.ReadSnapshot("json-contract.snapshot.txt");
 

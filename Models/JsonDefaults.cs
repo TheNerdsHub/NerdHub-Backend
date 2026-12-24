@@ -1,4 +1,6 @@
+using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace NerdHub.Models;
 
@@ -28,4 +30,15 @@ public static class JsonDefaults
         Apply(options);
         return options;
     }
+}
+
+// Steam encodes its plain-text summaries. Decode once on output, including for
+// previously imported games. Rich descriptions and user notes have separate contracts.
+internal sealed class GameSummaryConverter : JsonConverter<string>
+{
+    public override string? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+        reader.GetString();
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(WebUtility.HtmlDecode(value));
 }

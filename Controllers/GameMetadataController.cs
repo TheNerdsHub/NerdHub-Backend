@@ -2,7 +2,6 @@ using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Caching.Memory;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using NerdHub.Authentication;
@@ -15,7 +14,7 @@ namespace NerdHub.Controllers;
 [Authorize(Policy = Access.Admin)]
 [Route("api/Games/metadata")]
 public sealed class GameMetadataController(IMongoClient client, GameMerges merges, IgdbClient igdb,
-    IMemoryCache cache, TimeProvider clock, UpdateJobs jobs, SteamService steam, ManualGameBlacklist blacklist,
+    CatalogChanges changes, TimeProvider clock, UpdateJobs jobs, SteamService steam, ManualGameBlacklist blacklist,
     SteamMatchReview steamReview) : ControllerBase
 {
     private const int PageSize = 20;
@@ -139,7 +138,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
                 if (added) await blacklist.Remove(gameId, token);
                 return Conflict("This game changed. Refresh the list and try again.");
             }
-            cache.Remove(CatalogController.FiltersCacheKey);
+            changes.Publish();
             return NoContent();
         }
         finally { blacklist.Mutations.Release(); }
@@ -246,7 +245,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
                 if (!request.MergeExisting) return Conflict("This Steam app already exists in NerdHub. Confirm the merge to link it.");
                 if (!await _games.Find(identity & !HasSteamId & Games.Eq(item => item.IgdbId, game.IgdbId)).AnyAsync(token))
                     return Conflict("The catalog changed. Refresh the list and try again.");
-                if (await merges.Merge(gameId, target, token) != GameMerges.MergeResult.Saved)
+                if (await merges.Merge(gameId, target, token, User.Identity?.Name ?? "Admin") != GameMerges.MergeResult.Saved)
                     return Conflict("The catalog changed. Refresh the list and try again.");
             }
             else
@@ -268,7 +267,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
                 { return Conflict("This Steam app was just added to NerdHub. Search again to review the merge."); }
             }
 
-            cache.Remove(CatalogController.FiltersCacheKey);
+            changes.Publish();
             return NoContent();
         }
         finally { blacklist.Mutations.Release(); }
@@ -343,7 +342,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
                 return Conflict("This game changed. Refresh the list and try again.");
             }
 
-            cache.Remove(CatalogController.FiltersCacheKey);
+            changes.Publish();
             return NoContent();
         }
         finally { blacklist.Mutations.Release(); }

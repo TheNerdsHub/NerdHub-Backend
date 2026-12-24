@@ -15,7 +15,7 @@ internal static class UpdateJobRequest
                 return new UpdateRequest
                 {
                     Kind = request.Kind,
-                    SteamIds = SteamService.ParseSteamIds(string.Join(",", request.SteamIds))
+                    SteamIds = SteamLibrarySync.ParseSteamIds(string.Join(",", request.SteamIds))
                         .Order(StringComparer.Ordinal).ToArray(),
                     OverrideExisting = request.OverrideExisting,
                     AppIds = apps

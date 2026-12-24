@@ -11,9 +11,10 @@ This repository contains the .NET 10 backend for the NerdHub application. It ser
 
 ## Key Files
 
-- `Controllers/GamesController.cs`: Manages all game-related API endpoints.
-- `Services/SteamService.cs`: Handles all interactions with the Steam Web API.
-- `Models/GameDetails.cs`: The persisted game document and the shape served to clients.
+- `Controllers/CatalogController.cs`, `ManualGamesController.cs` and `GameLookupController.cs` handle library browsing, edits and bot queries.
+- `Services/GameMerges.cs`, `GameOffers.cs` and `PartyPlanner.cs` resolve titles, regional offers and playable modes.
+- `Services/SteamHttp.cs`, `SteamLibrarySync.cs` and `SteamPriceRefresh.cs` handle Steam requests, library updates and price batches.
+- `Models/GameDetails.cs` represents a persisted edition. `GameDetailResponse`, `CatalogCard`, `GameOffer` and `PartyCandidate` describe client responses.
 - `Models/Steam/`: Steam's wire format, mapped into the domain model on ingest. Keep the
   two separate — merging them is what previously let Steam's naming and type quirks leak
   into the API contract.
@@ -29,9 +30,9 @@ A game is its own entity, identified by an ObjectId `_id`. Storefront identifier
 | `_id` | The game's identity. Independent of any storefront. |
 | `appid` | Steam's app id. Null for games that are not on Steam. |
 
-This shape exists so non-Steam titles can be added without a second collection, and so a
-game owned by different people on different stores stays a single document — the Discord
-`/sharedgame` command and playtime aggregation both depend on that.
+Each edition has its own document. Group membership in `gameMerges` lets catalog and
+Discord searches return one title while preserving the original editions. The combined
+owner count is for browsing. Party Play checks each copy’s edition and store separately.
 
 > **`appid` uniqueness is enforced by a sparse unique index** (`ux_appid`), created at
 > startup by `Services/MongoIndexInitializer.cs`. It was previously a free side effect of
@@ -81,13 +82,17 @@ If a change to `Models/` makes those tests fail, the diff is telling you which c
 which stored documents you are about to break. Update the snapshots deliberately, never
 by pasting in whatever the code now emits.
 
+The Docker integration suite checks the live OpenAPI operation list, runs the same
+edition and price examples through browser and Discord endpoints, and checks output
+against both TypeScript clients with `tests/check-contracts.mjs`.
+
 ## Getting Started
 
 ### Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 - A running MongoDB instance
-- A Steam Web API Key
+- A Steam Web API key for Steam libraries, wishlists and achievements
 
 ### Configuration
 
@@ -102,7 +107,7 @@ by pasting in whatever the code now emits.
 
 ### US storefront prices
 
-Use **Admin → Game Catalog Updates → Backfill ITAD IDs** or post `{"kind":"itad-backfill"}` to
+Use **Admin → Maintenance → Catalog Updates → Backfill ITAD IDs** or post `{"kind":"itad-backfill"}` to
 `/api/update-jobs` to populate missing `itadId` values without a pricing key. Games with no linked
 Steam app use IGDB product IDs from supported PC stores. Conflicting or missing matches stay
 unlinked and can be retried. Blacklisted Steam apps are skipped. Game details link to the matched
@@ -116,6 +121,10 @@ The job matches exact shop product IDs, preferring a linked Steam app ID. Listin
 without a price. Catalog cards, sale filters and price sorts use the cheapest current US PC offer across
 direct stores and third-party sellers. Steam wins ties. Console listings are links only.
 A failed ITAD batch keeps previous offers marked as last known and excludes them from comparisons.
+`bestOffer` and `steamOffer` carry store, currency where priced, observation time and
+expiry when known. Exact App ID lookups use the matched edition. Steam and storefront
+refreshes stream projected batches. Progress separates attempted, matched, skipped,
+failed and superseded writes. Store discovery can reuse a check for seven days.
 
 ### IGDB Metadata
 
@@ -159,6 +168,7 @@ The Docker end-to-end suite also exercises the real database, browser, and Disco
 > which fails the build with `NETSDK1226`. Work around it locally with a (gitignored)
 > `Directory.Build.props` setting `<AllowMissingPrunePackageData>true</AllowMissingPrunePackageData>`.
 > CI uses the official SDK image and is unaffected.
+
 ## Unified Deployment and Access
 
 The standalone `ghcr.io/thenerdshub/nerdhub-backend` package is deprecated. Use
@@ -167,8 +177,15 @@ The standalone `ghcr.io/thenerdshub/nerdhub-backend` package is deprecated. Use
 
 The unified app image builds from this checkout and NerdHub-Frontend through the
 [NerdHub-Docker](https://github.com/TheNerdsHub/NerdHub-Docker) repository. It serves the SvelteKit build
-alongside the API. The original game endpoints remain available for the Discord bot.
-The web library uses `/api/catalog`, and the quote archive uses `/api/Quotes/page`.
+alongside the API. The published static asset manifest supplies compressed scripts and
+styles. Only the SvelteKit paths under `/_app/immutable` get a year of immutable caching.
+The server supplies `/config.js` at runtime. Production Compose defaults to `latest` for the app and bot.
+The browser uses `/api/catalog`, `/api/catalog/owners` and `/api/Quotes/page`.
+Legacy lists at `GET /api/Games` and `GET /api/Quotes` are limited to 100 by default,
+200 maximum, with admin or trusted-bot access. Unrestricted username lookup is also
+privileged. Public catalog owner labels carry a Steam ID and display label. Existing
+single-title playtime remains visible. Legacy list calls and job starters are logged
+so usage can be checked before removal.
 
 Without OIDC, everyone who can reach the application has access to quotes and
 administration. Use this mode only on a trusted network. Browser writes to managed
@@ -181,16 +198,46 @@ The Discord process uses `Auth__DiscordApiToken` as its bearer credential.
 For HTTPS termination, set `Auth__TrustedProxy` to the immediate trusted proxy IP.
 Mount `Auth__DataProtectionPath` to preserve login sessions across container rebuilds.
 
-Background library, price, and metadata requests create jobs in `NH-Games.updateJobs`.
-A worker can reclaim unfinished work when its lease expires. Jobs retry from the
-beginning after an interruption, and completed results expire after six hours.
+### Member data and archive scope
+
+`GET` and `PUT /api/profile` use the signed-in member's issuer and subject to select one
+profile. Send its `revision` with changes. The display name and Steam, Discord, Xbox,
+GOG, PlayStation and Plex handles and URLs have no effect on integration IDs, library
+ownership or roles. Profiles display the linked accounts when a `steam_id` or
+`discord_id` claim (also accepted in camel case) identifies a unique account mapping.
+Names alone never establish a link. Open deployments have no individual session, so personal profiles
+and price subscriptions are unavailable there.
+
+The website includes all quotes stored in this installation. Filter by a Discord server
+with `guildId` or use `guildId=legacy` for quotes without a server ID. Discord commands
+use the invoking server ID. Capture retries reuse the same server and
+message ID. No automatic historical reassignment takes place. The optional [settings
+cleanup](https://github.com/TheNerdsHub/NerdHub-Docker#quote-archive-and-optional-settings-maintenance)
+archives redundant monitoring settings and creates a unique guild index.
 
 ## Manual Games and Covers
 
-Under Admin → Add Game, enter a title and platform. A description, cover, and owners are
+Under **Admin → Games → Add Game**, enter a title and platform. A description, cover, and owners are
 optional. An owner may be a linked account or a name recorded for that entry, with an
 optional playtime in minutes. Manual games use their MongoDB ObjectId in the detail URL
 and appear in the catalog when unpriced Steam games are hidden.
+
+Adding to a matching record preserves previously named owners and their playtime.
+Submit `expectedRevision` from the last `editRevision` when saving a title, detail or
+Party Play change. Stale edits return HTTP 409. Use `removeNamedOwners` for explicit
+name removals. A merged title keeps its imported and edition-specific ownership.
+
+On a game page, use **Edit Game → Additional Owners** to link an account to a
+store or console. Add one row per platform. Removing a row preserves copies from
+library imports and the original game record. **Playtime Statistics** shows the
+ownership platforms for each player. **Game Notes** appears when notes have text.
+
+`POST /api/Games/by-id/{id}/details` accepts an optional `ownerLinks` array of
+`{ "steamId": "76561198000000001", "platform": "Epic Games Store" }` objects.
+Omit the array to leave existing links alone, or send `[]` to clear all editor
+links. The game detail response includes `ownerPlatforms` by account across
+merged editions. `GET /api/Games/{appId}/playtime` returns the same mapping as
+`owner_platforms`. `ownedBy.steamId` continues to list each linked account once.
 
 The API accepts still JPEG, PNG, and WebP covers up to 8 MiB, then stores a resized WebP
 in the game document. The cover is part of the existing MongoDB volume and backup. The
@@ -203,8 +250,7 @@ loads from its original URLs.
 ## Playnite Imports
 
 In Playnite's Library Exporter Advanced add-on, export an English CSV with **Name**,
-**Sources** and **Game Id**. **Platforms** and **Time Played** are optional. In NerdHub, open **Admin →
-Import Playnite Library**, choose the linked account whose library you exported, and
+**Sources** and **Game Id**. **Platforms** and **Time Played** are optional. In NerdHub, open **Admin → Imports → Playnite Import**, choose the linked account whose library you exported, and
 upload the file. Upload a fresh export to add newly listed games. Imports add owners
 and update Playnite-sourced titles and platforms. The import report counts skipped
 rows separately by repeated store ID, missing source or game ID, and blocked Steam app.
@@ -216,33 +262,81 @@ zero. A manually entered total takes priority over both.
 
 Exact IDs match existing records. If a new ID has a matching or near-matching
 title in the catalog or the same export, NerdHub skips it and shows it under
-**Possible duplicates**. Check the games that really are separate and choose
-**Import checked games separately**. When two new rows match, the Steam row
+**Possible Duplicates**. Check the games that really are separate and choose
+**Import Checked Games Separately**. When two new rows match, the Steam row
 is considered first. The review displays up to 100 rows per import.
 
 For the same game, manually supplied fields take priority over Steam data, and
-direct Steam data takes priority over Playnite. **Match an imported game** in
+direct Steam data takes priority over Playnite. **Match an Imported Game** in
 **Add Game** accepts a NerdHub game ID or a source and game ID. Steam uses its app
 ID. Non-Steam games use the source and game ID from the CSV.
 
+Review changes in **Admin → Imports → Library Changes** or `/api/library-reviews`.
+Playnite can add copies. Only complete, nonempty Steam lists can flag missing ones.
+Failed, filtered, private, partial and empty results never remove ownership. Keep Copy
+acknowledges a flag and preserves the game. A returning copy clears that decision.
+
 ## Merging Games
 
-**Admin → Likely Duplicate Games** scans the current catalog, including entries from
+**Admin → Games → Merge Suggestions** scans the current catalog, including entries from
 earlier uploads. It suggests matches based on titles, known platform suffixes, and
 similar cross-store names. Pick the title to keep and merge a match or select multiple
-matches to review together. **Keep separate** remembers the decision on future scans.
+matches to review together. **Keep Separate** remembers the decision on future scans.
 The review list shows the full suggestion count. Change how many suggestions appear
 per page or jump directly to a page.
 
-In **Admin → Manage Games**, search for the title to keep and select **Keep for
-merge**. Find the other entry by name or app ID and select **Merge into selected
-game**. The catalog shows the selected title, and searches for the other edition
+In **Admin → Games → Manage Games**, search for the title to keep and select **Keep for
+Merge**. Find the other entry by name or app ID and select **Merge Into Selected
+Game**. The catalog shows the selected title, and searches for the other edition
 lead to it. Linked accounts are counted once as owners and their recorded playtime
 is added across the merged entries.
 
 NerdHub keeps each edition's original store ID and saved data. Steam and Playnite
 continue to update those editions. Later imports still appear under the merged
-title.
+title. Review the affected editions, owners, playtime and stores before committing.
+**Merge History** retains the last 100 new merges. Undo restores the prior grouping,
+including two previously merged groups. Undo newer merges involving the same editions
+first. Settings saved on a specific edition stay with it across undo.
+
+## Party Play and game nights
+
+Confirm each edition in **Admin → Games → Party Play** or **Manage Games → Party Settings**.
+Choose solo, native, mod-only or both. Set the player and copy requirements, connection,
+store compatibility and edition list for each mode. New mods have their own minimum
+and maximum, name, installer choice and optional version and HTTPS setup link.
+An older mod without a minimum starts one player above its native maximum. Mark
+Unreviewed retires that edition's confirmed mode. Saving a secondary edition uses
+its own `expectedRevision` and the current title’s `expectedRootId`.
+
+`POST /api/party/plan` and `POST /api/game-lookup/shared` share the same planner.
+They select a mode, check the party against actual copies, then rank and collapse
+titles before paging. The default is zero purchases and verified mods are included.
+Use `allowUnknown` for mixed-store matches without confirmed cross-play.
+Use `includeUnverified` with the default mod setting to see unreviewed titles
+when enough players own the same edition. These results carry no player limits
+and never override an explicit solo decision. In-person plans can include LAN and
+local modes. A Multiplayer tag helps prioritize review. It cannot qualify a game by
+itself. Members can propose changes at `POST /api/party/suggestions`. Admins publish
+the changes and resolve reports. `POST /api/party/shortlists` rechecks up to five picks
+and replaces the group shortlist. Members and Discord read it with
+`GET /api/party/shortlists`. It has no expiry and omits roster identities.
+
+## Brackets
+
+Use **Brackets** to delete a saved master bracket or custom template. Deleting
+a master also removes its personal picks. Built-in templates remain available.
+`DELETE /api/brackets/{id}` requires a browser session with a CSRF token and,
+when OIDC is enabled, administrator access. The Discord bot cannot delete brackets.
+
+Set `discordEnabled` on a master to make it available to the installation’s bot.
+Existing brackets linked by server ID retain their original scope.
+
+New events can specify a future `pickDeadline`. Picks close and winner entry opens
+at that instant. Earlier events without a deadline stay casual. The standings endpoint
+awards one point per correct decided match and gives equal scores equal rank.
+Corrections recompute results and record previous winners, including downstream
+matches that were cleared. The board uses a conditional GET with an ETag for its
+revision and lock state. Personal picks remain private.
 
 ## Steam and Update APIs
 
@@ -251,12 +345,19 @@ Both Steam Store requests use `Steam__StoreCountry` and `Steam__StoreCurrency`
 observation time. A failed lookup keeps the last known amount with stale status.
 Legacy prices without an observation stay unverified until a successful price refresh.
 
-`POST /api/update-jobs` accepts `kind` (`libraries`, `prices`, `metadata`, or `wishlists`).
+`POST /api/update-jobs` accepts a `kind` such as `libraries`, `prices`, `metadata` or `wishlists`.
 It returns `202 Accepted` and a status URL. Poll that URL for progress, terminal
 status and the result. Identical active requests share one job. Existing game
 and update routes remain available for older clients.
 
-Under **Admin Console → Scheduled Tasks**, admins can schedule Steam library imports,
+**Admin → Maintenance → Run History** uses `GET /api/update-jobs`. Completed jobs
+in `NH-Games.updateJobs` expire after 30 days. Use `POST /api/update-jobs/{operationId}/cancel`
+to request a stop, or `POST /api/update-jobs/{operationId}/retry` for a failed,
+partial or cancelled job. Recovery targets failed items where the result identifies
+them. Workers compare an attempt ID on each renewal and stop on lost ownership or
+repeated renewal failures. Interruption can replay work, so writes must be idempotent.
+
+Under **Admin → Schedules**, admins can schedule Steam library imports,
 price updates, game details refreshes, and wishlist syncs. Tasks can run once, at
 hourly intervals, daily, or weekly. Price schedules default to every six hours at
 3 AM, 9 AM, 3 PM, and 9 PM in the browser's time zone. Each schedule keeps its
@@ -272,9 +373,21 @@ Playnite imports require the library owner's CSV upload.
 On **Wishlists**, an administrator can sync all linked Steam accounts. NerdHub
 stores a snapshot whenever Steam returns a list. If Steam withholds the list,
 NerdHub marks it unavailable and hides the saved items until Steam returns a
-list again. Steam game pages load achievement definitions for the game and
-show each linked player’s unlocks and completion to members. Definitions are
-cached for one day, and visible player progress for ten minutes.
+list again. Steam game pages load achievement definitions for the game. Members
+see progress only for linked owners of that Steam app, including players with
+zero unlocks. Only those owners can appear under **Players with Unavailable
+Progress**. Definitions are cached for one day and visible progress for ten minutes.
+
+An edition needs a nonempty achievement list to show the panel. The browser defers
+player progress until the panel approaches the viewport or a member follows its link.
+
+`GET /api/wishlist-deals` compares synced wishlists and the exact editions' stored
+offers. Members can opt in to an in-app inbox at `/api/wishlist-deals/alerts`. Up to
+50 targets use Steam hundredths in the configured country and currency. The worker
+checks every ten minutes and observes local quiet hours. Delivery requires an offer
+observed within 48 hours from Steam or a store explicitly listed as compatible with
+Steam in the native mode. New observations alone do not generate repeat matches.
+The inbox holds the latest 100 alerts. Region changes pause delivery.
 
 Wishlist and achievement requests use the server’s `BACKEND_STEAM_API_KEY`.
 Steam still decides what the key can see. A Friends Only account appears with

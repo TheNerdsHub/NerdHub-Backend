@@ -26,6 +26,40 @@ public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
         return AcceptedAtAction(nameof(Status), new { operationId }, new { operationId });
     }
 
+    [HttpGet]
+    public async Task<IActionResult> History(CancellationToken token, [FromQuery] int limit = 30)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var jobsList = await jobs.RecentAsync(limit, token);
+        return Ok(jobsList.Select(job => new
+        {
+            operationId = job.Id, kind = job.Kind.ToString(), job.QueuedAt, job.StartedAt, job.CompletedAt,
+            job.Attempt, job.RetryOf, job.CancelRequestedAt, job.Progress
+        }));
+    }
+
+    [HttpPost("{operationId}/cancel")]
+    public async Task<IActionResult> Cancel(string operationId, CancellationToken token)
+    {
+        var job = await jobs.GetAsync(operationId, token);
+        if (job is null) return NotFound();
+        if (job.ExpiresAt != null || !await jobs.CancelAsync(job, token))
+            return Conflict("This run has already finished.");
+        return Accepted(new { operationId });
+    }
+
+    [HttpPost("{operationId}/retry")]
+    public async Task<IActionResult> Retry(string operationId, CancellationToken token)
+    {
+        var job = await jobs.GetAsync(operationId, token);
+        if (job is null) return NotFound();
+        var plan = UpdateRecovery.Plan(job);
+        if (plan.Count == 0) return Conflict("Only failed, partial or cancelled runs can be retried.");
+        var ids = new List<string>();
+        foreach (var item in plan) ids.Add(await jobs.EnqueueAsync(item, token));
+        return Accepted(new { operationIds = ids });
+    }
+
     [HttpPost("{operationId}/blacklist")]
     public async Task<IActionResult> Blacklist(string operationId, [FromBody] int[] appIds,
         [FromServices] SteamService steam, CancellationToken token)
@@ -61,7 +95,8 @@ public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
             job.Progress.Progress,
             job.Progress.Phase,
             job.Progress.Message,
-            job.Progress.RetryAfterSeconds,
+            job.Progress.RetryAfterSeconds, job.Progress.Processed, job.Progress.Total, job.Progress.Provider,
+            job.CancelRequestedAt, job.Attempt,
             result = job.ResultJson is { } json ? JsonSerializer.Deserialize<JsonElement?>(json) : null
         });
     }

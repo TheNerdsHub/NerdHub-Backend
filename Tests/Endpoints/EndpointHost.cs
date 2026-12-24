@@ -34,6 +34,8 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
     private readonly Mock<IMongoDatabase> _adminDb = new(MockBehavior.Strict);
 
     public Mock<IMongoCollection<GameDetails>> Games { get; }
+    public Mock<IMongoCollection<Bracket>> Brackets { get; }
+    public Mock<IMongoCollection<BracketPicks>> Picks { get; }
     public Mock<IMongoCollection<Quote>> Quotes { get; }
     public Mock<IMongoCollection<QuoteCategory>> Categories { get; }
     public Mock<IMongoCollection<UserMapping>> Mappings { get; }
@@ -60,12 +62,23 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         _mongo.Setup(client => client.GetDatabase("admin", null)).Returns(_adminDb.Object);
         SetPingResult(true);
         Games = Collection<GameDetails>(_gamesDb, "games");
-        Collection<Bracket>(_gamesDb, "brackets");
-        Collection<BracketPicks>(_gamesDb, "bracketPicks");
+        Brackets = Collection<Bracket>(_gamesDb, "brackets");
+        Picks = Collection<BracketPicks>(_gamesDb, "bracketPicks");
+        Delete(Brackets, 0);
+        Delete(Picks, 0);
         Collection<GameMergeState>(_gamesDb, "gameMerges");
         Collection<GameMergeDismissal>(_gamesDb, "gameMergeDismissals");
         Quotes = Collection<Quote>(_quotesDb, "quotes");
         Categories = Collection<QuoteCategory>(_quotesDb, "quote-categories");
+        var reviews = Collection<LibraryReview>(_gamesDb, "libraryReviews");
+        reviews.Setup(value => value.UpdateOneAsync(It.IsAny<FilterDefinition<LibraryReview>>(),
+            It.IsAny<UpdateDefinition<LibraryReview>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(0, 0, null));
+        Collection<GameNightList>(_gamesDb, "gameNightLists");
+        var suggestions = Collection<PartySuggestion>(_gamesDb, "partySuggestions");
+        Delete(suggestions, 0);
+        Collection<MemberProfile>(_gamesDb, "memberProfiles");
+        Collection<PriceWatch>(_gamesDb, "priceWatches");
         Mappings = Collection<UserMapping>(_gamesDb, "UserMappings");
         Jobs = Collection<UpdateJob>(_gamesDb, "updateJobs");
         Schedules = Collection<ScheduledTask>(_gamesDb, "scheduledTasks");
@@ -91,7 +104,9 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Aggregate<Quote, Quote>(Quotes);
         Delete(Games, 0);
         Delete(Blacklist, 0);
-        Delete(Quotes, 0);
+        Quotes.Setup(collection => collection.FindOneAndDeleteAsync(
+            It.IsAny<FilterDefinition<Quote>>(), It.IsAny<FindOneAndDeleteOptions<Quote, Quote>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync((Quote)null!);
         Delete(Categories, 0);
         Categories.Setup(collection => collection.FindOneAndUpdateAsync(
             It.IsAny<FilterDefinition<QuoteCategory>>(), It.IsAny<UpdateDefinition<QuoteCategory>>(),
@@ -213,6 +228,9 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             .ReturnsAsync(() => Cursor<string>([]));
         collection.Setup(value => value.InsertOneAsync(It.IsAny<T>(), It.IsAny<InsertOneOptions>(),
             It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        collection.Setup(value => value.DistinctAsync(It.IsAny<FieldDefinition<T, BsonValue>>(),
+            It.IsAny<FilterDefinition<T>>(), It.IsAny<DistinctOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Cursor<BsonValue>([]));
         Find<T, T>(collection);
         return collection;
     }

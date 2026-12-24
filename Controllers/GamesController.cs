@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.Extensions.Caching.Memory;
 using MongoDB.Driver;
 using NerdHub.Authentication;
 using Microsoft.AspNetCore.Mvc;
@@ -16,14 +15,16 @@ namespace NerdHub.Controllers
         private readonly UserMappingService _userMappingService;
         private readonly ILogger<GamesController> _logger;
         private readonly UpdateJobs _jobs;
+        private readonly CatalogChanges changes;
 
         public GamesController(SteamService steamService, UserMappingService userMappingService,
-            ILogger<GamesController> logger, UpdateJobs jobs)
+            ILogger<GamesController> logger, UpdateJobs jobs, CatalogChanges changes)
         {
             _steamService = steamService;
             _userMappingService = userMappingService;
             _logger = logger;
             _jobs = jobs;
+            this.changes = changes;
         }
 
         [Authorize(Policy = Access.Admin)]
@@ -54,15 +55,16 @@ namespace NerdHub.Controllers
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(400)] // Bad Request
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> UpdateOwnedGames([FromBody] string steamIds, bool overrideExisting = false, [FromQuery] List<int>? appIdsToUpdate = null)
+        public async Task<IActionResult> UpdateOwnedGames([FromServices] SteamLibrarySync libraries, [FromBody] string steamIds, bool overrideExisting = false, [FromQuery] List<int>? appIdsToUpdate = null, CancellationToken token = default)
         {
+            Legacy("/api/update-jobs");
             if (string.IsNullOrWhiteSpace(steamIds))
             {
                 _logger.LogWarning("Invalid input: steamIds is null or empty.");
                 return BadRequest("Steam IDs cannot be null or empty.");
             }
 
-            try { _ = SteamService.ParseSteamIds(steamIds); }
+            try { _ = SteamLibrarySync.ParseSteamIds(steamIds); }
             catch (ArgumentException ex) { return BadRequest(ex.Message); }
             if (appIdsToUpdate?.Any(id => id <= 0) == true) return BadRequest("App IDs must be positive.");
 
@@ -70,7 +72,8 @@ namespace NerdHub.Controllers
             {
                 // Call the service method and capture the result
                 var operationId = Guid.NewGuid().ToString();
-                var result = await _steamService.UpdateOwnedGamesAsync(steamIds, overrideExisting, appIdsToUpdate is { Count: > 0 } ? appIdsToUpdate : null, operationId);
+                var result = await libraries.UpdateOwnedGamesAsync(steamIds, overrideExisting, appIdsToUpdate is { Count: > 0 } ? appIdsToUpdate : null, operationId, token);
+                changes.Publish();
 
                 // Return a detailed response
                 return Ok(new
@@ -86,7 +89,7 @@ namespace NerdHub.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "An error occurred while updating owned games for Steam IDs: {SteamIds}", steamIds);
+                _logger.LogError(ex, "An error occurred while updating owned games.");
                 return StatusCode(500, "An error occurred while updating owned games.");
             }
         }
@@ -102,17 +105,10 @@ namespace NerdHub.Controllers
         {
             if (string.IsNullOrWhiteSpace(steamIds)) return BadRequest("Steam IDs cannot be null or empty.");
 
-            string[] accounts;
-            try { accounts = SteamService.ParseSteamIds(steamIds); }
-            catch (ArgumentException ex) { return BadRequest(ex.Message); }
-            if (appIdsToUpdate?.Any(id => id <= 0) == true) return BadRequest("App IDs must be positive.");
-
-            return await Enqueue(new UpdateJob
+            return await Enqueue(new UpdateRequest
             {
-                Kind = UpdateJobKind.Libraries,
-                SteamIds = string.Join(",", accounts.Order(StringComparer.Ordinal)),
-                OverrideExisting = overrideExisting,
-                AppIds = appIdsToUpdate is { Count: > 0 } ? appIdsToUpdate.Distinct().Order().ToList() : null
+                Kind = "libraries", SteamIds = steamIds.Split(','),
+                OverrideExisting = overrideExisting, AppIds = appIdsToUpdate?.ToArray() ?? []
             }, cancellationToken);
         }
 
@@ -121,11 +117,13 @@ namespace NerdHub.Controllers
         /// requirements, screenshots and movies are only served by the detail endpoint.
         /// The total match count is returned in the X-Total-Count header.
         /// </summary>
+        [Authorize(Policy = Access.AdminOrBot)]
         [HttpGet]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(500)] // Internal Server Error
         public async Task<IActionResult> GetAllGames([FromQuery] GameListQuery query, CancellationToken cancellationToken)
         {
+            Legacy("/api/catalog");
             try
             {
                 var (games, totalCount) = await _steamService.GetAllGamesAsync(query, cancellationToken);
@@ -141,7 +139,7 @@ namespace NerdHub.Controllers
 
         [Authorize(Policy = Access.Admin)]
         [HttpDelete("{appid}")]
-        public async Task<IActionResult> DeleteGame(int appid, [FromServices] IMemoryCache cache,
+        public async Task<IActionResult> DeleteGame(int appid,
             [FromServices] GameMerges merges, CancellationToken token)
         {
             if (appid <= 0) return BadRequest("App IDs must be positive.");
@@ -150,12 +148,12 @@ namespace NerdHub.Controllers
                 return NotFound($"App ID {appid} is no longer in the catalog.");
             if (result == GameMerges.MergeResult.Stale) return Conflict("This game is part of a merged title.");
 
-            cache.Remove(CatalogController.FiltersCacheKey);
+            changes.Publish();
             return NoContent();
         }
 
         [HttpGet("{appid}")]
-        [ProducesResponseType(200)] // OK
+        [ProducesResponseType<GameDetailResponse>(200)] // OK
         [ProducesResponseType(404)] // Not Found
         [ProducesResponseType(500)] // Internal Server Error
         public async Task<IActionResult> GetGameById(int appid, CancellationToken token)
@@ -168,7 +166,7 @@ namespace NerdHub.Controllers
                     return NotFound($"Game with AppID {appid} not found.");
                 }
 
-                return Ok(game);
+                return Ok(new GameDetailResponse(game));
             }
             catch (Exception ex)
             {
@@ -184,9 +182,11 @@ namespace NerdHub.Controllers
         [ProducesResponseType(500)] // Internal Server Error
         public async Task<IActionResult> UpdateGameInfo(int appid, CancellationToken token)
         {
+            Legacy("/api/update-jobs");
             try
             {
                 var updatedGame = await _steamService.UpdateGameInfoAsync(appid, token);
+                changes.Publish();
                 if (updatedGame == null)
                 {
                     return NotFound(new { message = $"Game with AppID {appid} not found or could not be updated." });
@@ -203,6 +203,7 @@ namespace NerdHub.Controllers
             }
         }
 
+        [Authorize(Policy = Access.AdminOrBot)]
         [HttpPost("get-usernames")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(400)] // Bad Request
@@ -256,6 +257,7 @@ namespace NerdHub.Controllers
                     userMapping.DiscordId
                 );
                 _logger.LogInformation("From Controller: Successfully added or updated user mapping for SteamId: {SteamId}", userMapping.SteamId);
+                changes.Publish();
                 return Ok(new { message = $"User mapping for SteamId {userMapping.SteamId} updated successfully." });
             }
             catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
@@ -313,24 +315,31 @@ namespace NerdHub.Controllers
 
         [Authorize(Policy = Access.Admin)]
         [HttpPost("start-price-update")]
-        public async Task<IActionResult> StartPriceUpdate([FromQuery] int batchSize = 400,
-            CancellationToken cancellationToken = default)
-        {
-            if (batchSize is < 1 or > 500) return BadRequest("Batch size must be between 1 and 500.");
-
-            return await Enqueue(new UpdateJob { Kind = UpdateJobKind.Prices, BatchSize = batchSize },
-                cancellationToken);
-        }
+        public Task<IActionResult> StartPriceUpdate([FromQuery] int batchSize = 400,
+            CancellationToken cancellationToken = default) =>
+            Enqueue(new UpdateRequest { Kind = "prices", BatchSize = batchSize }, cancellationToken);
 
         [Authorize(Policy = Access.Admin)]
         [HttpPost("start-game-info-update")]
         public Task<IActionResult> StartGameInfoUpdate(CancellationToken cancellationToken) =>
-            Enqueue(new UpdateJob { Kind = UpdateJobKind.Metadata }, cancellationToken);
+            Enqueue(new UpdateRequest { Kind = "metadata" }, cancellationToken);
 
-        private async Task<IActionResult> Enqueue(UpdateJob job, CancellationToken cancellationToken)
+        private async Task<IActionResult> Enqueue(UpdateRequest request, CancellationToken cancellationToken)
         {
+            Legacy("/api/update-jobs");
+            UpdateRequest normalized;
+            try { normalized = UpdateJobRequest.Normalize(request); }
+            catch (ArgumentException exception) { return BadRequest(exception.Message); }
+            var job = UpdateJobRequest.CreateJob(normalized, Guid.NewGuid().ToString());
             var operationId = await _jobs.EnqueueAsync(job, cancellationToken);
             return Ok(new { operationId });
+        }
+
+        private void Legacy(string successor)
+        {
+            Response.Headers.Link = $"<{successor}>; rel=\"successor-version\"";
+            _logger.LogInformation("Legacy action {Action} called. Replacement {Successor}",
+                ControllerContext.ActionDescriptor.ActionName, successor);
         }
 
         [HttpGet("{appId}/playtime")]
@@ -358,7 +367,8 @@ namespace NerdHub.Controllers
                     total_playtime_formatted = game.TotalPlaytimeFormatted,
                     last_played_date = game.LastPlayedDate,
                     last_played_date_formatted = game.LastPlayedDateFormatted,
-                    playtime_by_user = game.PlaytimeByUser
+                    playtime_by_user = game.PlaytimeByUser,
+                    owner_platforms = game.OwnerPlatforms
                 };
 
                 _logger.LogInformation("Successfully retrieved playtime data for AppID {AppId}.", appId);

@@ -16,6 +16,21 @@ public sealed class EndpointPersistenceTests : IDisposable
     private readonly EndpointHost _host = new();
 
     [Fact]
+    public async Task DeletingABracketOnlyRemovesItsOwnPickSheets()
+    {
+        const string id = "0123456789abcdef01234567";
+        EndpointHost.Delete(_host.Brackets, 1);
+        EndpointHost.Delete(_host.Picks, 2);
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        using var response = await admin.DeleteAsync("/api/brackets/" + id);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var filter = (FilterDefinition<BracketPicks>)_host.Picks.Invocations
+            .Single(call => call.Method.Name == "DeleteManyAsync").Arguments[0];
+        var prefix = filter.Render(EndpointHost.RenderArgs(_host.Picks))["_id"].AsBsonRegularExpression;
+        Assert.StartsWith("^" + id + ":", prefix.Pattern);
+    }
+
+    [Fact]
     public async Task ManualGamePersistsOwnersAndServesAResizedCoverByObjectId()
     {
         EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = SteamId, Username = "Linked player" });
@@ -89,7 +104,7 @@ public sealed class EndpointPersistenceTests : IDisposable
     public async Task QuotePagePreservesRepeatedFiltersAndConvertsDateOffsets(int page, int skip, Guid tag)
     {
         using var client = await _host.ClientAsync(Actor.Bot);
-        var path = $"/api/Quotes/page?page={page}&sort=submitter&descending=false&search={tag}" +
+        var path = $"/api/Quotes/page?guildId=71&page={page}&sort=submitter&descending=false&search={tag}" +
             "&persons=Alice&persons=Bob&submitters=Carol&channels=lounge" +
             "&from=2024-02-29T02%3A00%3A00%2B02%3A00&before=2024-02-29T15%3A00%3A00-05%3A00";
         var response = await client.GetFromJsonAsync<PageResult<Quote>>(path);
@@ -118,7 +133,7 @@ public sealed class EndpointPersistenceTests : IDisposable
             .Select(index => new Quote { QuoteText = $"{tag} no. {index}", QuotedPersons = ["Alice", "Bob"] }).ToArray();
         EndpointHost.Aggregate(_host.Quotes, quotes);
         using var client = await _host.ClientAsync(Actor.Bot);
-        var response = await client.GetFromJsonAsync<JsonElement>($"/api/Quotes/page?sort=quotedPersons&includeTotal={includeTotal}");
+        var response = await client.GetFromJsonAsync<JsonElement>($"/api/Quotes/page?guildId=71&sort=quotedPersons&includeTotal={includeTotal}");
         Assert.Equal(QuoteQuery.PageSize, response.GetProperty("items").GetArrayLength());
         Assert.True(response.GetProperty("hasMore").GetBoolean());
         Assert.Equal(includeTotal ? JsonValueKind.Number : JsonValueKind.Null, response.GetProperty("total").ValueKind);
@@ -141,7 +156,7 @@ public sealed class EndpointPersistenceTests : IDisposable
         var payload = new Quote
         {
             Id = "unused-client-id", QuoteText = $" \"{messageId}\" — 测试 📝 ", QuotedPersons = ["A", "B"],
-            MessageId = messageId.ToString(), Timestamp = requestedTime,
+            GuildId = bot ? "71" : null, MessageId = messageId.ToString(), Timestamp = requestedTime,
         };
         var before = DateTime.UtcNow;
         using var created = await client.PostAsJsonAsync("/api/Quotes", payload);
@@ -184,7 +199,9 @@ public sealed class EndpointPersistenceTests : IDisposable
         EndpointHost.Find(_host.Quotes, quote);
         EndpointHost.Find<Quote, string?>(_host.Quotes, quote.Id);
         EndpointHost.Aggregate(_host.Quotes, quote);
-        EndpointHost.Delete(_host.Quotes, 1);
+        _host.Quotes.Setup(collection => collection.FindOneAndDeleteAsync(
+            It.IsAny<FilterDefinition<Quote>>(), It.IsAny<FindOneAndDeleteOptions<Quote, Quote>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync((Quote)quote);
         using var client = await _host.ClientAsync(Actor.Admin);
         var all = await client.GetFromJsonAsync<Quote[]>("/api/Quotes");
         Assert.Equal(quote.Id, Assert.Single(all!).Id);
@@ -267,7 +284,7 @@ public sealed class EndpointPersistenceTests : IDisposable
         EndpointHost.Find(_host.Games, game);
         _host.Games.Setup(collection => collection.CountDocumentsAsync(It.IsAny<FilterDefinition<GameDetails>>(),
             It.IsAny<CountOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(19);
-        using var client = await _host.ClientAsync(Actor.Anonymous);
+        using var client = await _host.ClientAsync(Actor.Admin);
         var genre = $"{seed} (Action) .+";
         using var response = await client.GetAsync(
             $"/api/Games?genre={Uri.EscapeDataString(genre)}&platform={platform}&skip={skip}&take={take}");
@@ -278,7 +295,7 @@ public sealed class EndpointPersistenceTests : IDisposable
         var find = Assert.Single(_host.Games.Invocations, call => call.Method.Name == "FindAsync");
         var options = (FindOptions<GameDetails, GameDetails>)find.Arguments[1];
         Assert.Equal(skip > 0 ? skip : null, options.Skip);
-        Assert.Equal(take > 0 ? take : null, options.Limit);
+        Assert.Equal(take > 0 ? Math.Min(take, 200) : 100, options.Limit);
         var filter = ((FilterDefinition<GameDetails>)find.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Games));
         Assert.Equal("^" + System.Text.RegularExpressions.Regex.Escape(genre) + "$",
             filter["genres"]["$elemMatch"]["description"].AsBsonRegularExpression.Pattern);

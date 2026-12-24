@@ -34,14 +34,45 @@ internal sealed record LibraryGame(string Source, int? AppId, string? Key)
     public static BsonDocument IfMissing(string field, BsonValue value) =>
         new("$ifNull", new BsonArray { "$" + field, value });
 
-    public static BsonDocument WithOwners(IEnumerable<string> owners) =>
+    // Capture the pre-editor owners on first write. Later edits can remove a
+    // manual link without dropping the same person's imported copy or playtime.
+    private static BsonDocument LibraryOwners => IfMissing("ownedBy.libraryOwners",
+        new BsonDocument("$map", new BsonDocument
+        {
+            { "input", IfMissing("ownedBy.steamId", new BsonArray()) },
+            { "in", new BsonDocument
+                {
+                    { "steamId", "$$this" },
+                    { "platform", IfMissing("librarySource", new BsonDocument("$cond", new BsonArray
+                        { new BsonDocument("$gt", new BsonArray { "$appid", 0 }), "Steam", BsonNull.Value })) }
+                }
+            }
+        }));
+
+    public static BsonDocument WithOwners(IEnumerable<string> owners, string? platform)
+    {
+        var links = owners.Select(id => new OwnerLink(id, platform)).ToList();
+        return Ownership(IfMissing("ownedBy.steamId", new BsonArray()), links,
+            new BsonDocument("$setUnion", new BsonArray { LibraryOwners, LinkDocuments(links) }));
+    }
+
+    public static BsonDocument WithEditorLinks(List<OwnerLink> links) =>
+        Ownership(IfMissing("ownedBy.libraryOwners.steamId", IfMissing("ownedBy.steamId", new BsonArray())),
+            links, LibraryOwners);
+
+    public static BsonDocument LinkDocuments(IEnumerable<OwnerLink> links) =>
+        Literal(new BsonArray(links.Select(link => link.ToBsonDocument())));
+
+    private static BsonDocument Ownership(BsonDocument existing, List<OwnerLink> links, BsonDocument libraryOwners) =>
         new("$mergeObjects", new BsonArray
         {
             "$ownedBy",
-            new BsonDocument("steamId", new BsonDocument("$setUnion", new BsonArray
+            new BsonDocument
             {
-                IfMissing("ownedBy.steamId", new BsonArray()), new BsonArray(owners)
-            }))
+                { "steamId", new BsonDocument("$setUnion", new BsonArray
+                    { existing, new BsonArray(links.Select(link => link.SteamId)) }) },
+                { "libraryOwners", libraryOwners }
+            }
         });
 
     public static BsonDocument IsManual(string field) =>

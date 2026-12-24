@@ -9,6 +9,7 @@ namespace NerdHub.Models
 
         public List<string> EmptyLibraries { get; set; } = [];
         public List<string> InaccessibleLibraries { get; set; } = [];
+        public List<string> PartialLibraries { get; set; } = [];
         public List<string> FailedLibraries { get; set; } = [];
 
         public List<int> FailedToFetchGameDetails { get; set; } = new List<int>();

@@ -5,7 +5,7 @@ using MongoDB.Bson.Serialization.Attributes;
 namespace NerdHub.Models;
 
 /// <summary>
-/// The persisted game document and the shape served to clients.
+/// The persisted edition document. GameDetailResponse defines the client contract.
 /// <para>
 /// This is deliberately NOT the Steam wire format — see <c>Models/Steam</c> for that.
 /// Steam's payload is mapped into this type once, on ingest.
@@ -25,6 +25,26 @@ public class GameDetails
     [BsonIgnore]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GameEdition[]? Editions { get; set; }
+
+    // Only attached to resolved reads. Provider prices and links belong to the selected edition.
+    [BsonIgnore, JsonIgnore]
+    internal GameDetails? MatchedEdition { get; set; }
+
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MatchedAppId => MatchedEdition?.Appid;
+
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GameOffer? BestOffer { get; set; }
+
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GameOffer? SteamOffer { get; set; }
+
+    // Only user edits advance this counter. Provider and price refreshes never touch it.
+    [BsonIgnoreIfDefault]
+    public long EditRevision { get; set; }
+
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ManualGameOwner>? EditableManualOwners { get; set; }
 
     /// <summary>
     /// The game's own identity, independent of any storefront. Deliberately not the Steam
@@ -66,6 +86,7 @@ public class GameDetails
     public List<int>? Dlc { get; set; }
     public string? DetailedDescription { get; set; }
     public string? AboutTheGame { get; set; }
+    [JsonConverter(typeof(GameSummaryConverter))]
     public string? ShortDescription { get; set; }
 
     [BsonIgnoreIfNull]
@@ -99,6 +120,9 @@ public class GameDetails
     [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Storefront[]? Storefronts { get; set; }
 
+    [BsonIgnoreIfNull, JsonIgnore]
+    public DateTime? StorefrontsCheckedAt { get; set; }
+
     [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UsPrices? UsPrices { get; set; }
 
@@ -125,6 +149,13 @@ public class GameDetails
     [BsonIgnoreIfNull]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ManualGameOwner>? ManualOwners { get; set; }
+
+    // Only the editable links of this document. Merged editions keep their own links.
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<OwnerLink>? OwnerLinks { get; set; }
+
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string[]>? OwnerPlatforms { get; set; }
 
     [BsonIgnoreIfNull]
     [JsonIgnore]
@@ -228,8 +259,13 @@ public class GameDetails
 [BsonIgnoreExtraElements]
 public record ManualGameOwner(string Name, int? PlaytimeMinutes);
 
+public sealed record OwnerLink(string SteamId, string? Platform);
+
 public sealed record GameEdition(ObjectId Id, int? Appid, string? Name, string? PlatformName, string? LibrarySource)
 {
+    public long EditRevision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PartyPlay? PartyPlay { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? IgdbId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -239,8 +275,13 @@ public sealed record GameEdition(ObjectId Id, int? Appid, string? Name, string? 
 [BsonIgnoreExtraElements]
 public class OwnedBy
 {
+    // Indexed union of linked accounts from imports and editor links, across stores.
     public List<string>? SteamId { get; set; }
     public string? EpicId { get; set; }
+
+    // Absent on legacy documents where all linked accounts belong to this edition.
+    [BsonIgnoreIfNull, JsonIgnore]
+    public List<OwnerLink>? LibraryOwners { get; set; }
 }
 
 [BsonIgnoreExtraElements]

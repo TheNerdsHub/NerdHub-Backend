@@ -43,6 +43,14 @@ public sealed class GameMetadataTests
     }
 
     [Fact]
+    public void NamedOwnerWritesPreserveOmittedTimesAndReplaceExplicitTotals()
+    {
+        var result = NerdHub.Controllers.ManualGamesController.AddOwners(
+            [new("Åsa", 50), new("Alice", 20)], [new("åSA", null), new("alice", 0), new("$Bob", 12)]);
+        Assert.Equal(new ManualGameOwner[] { new("Åsa", 50), new("Alice", 0), new("$Bob", 12) }, result);
+    }
+
+    [Fact]
     public async Task EditingNotesStoresLiteralTextWithoutOverridingProviderFields()
     {
         using var host = new EndpointHost();
@@ -53,8 +61,8 @@ public sealed class GameMetadataTests
         var game = new GameDetails();
         const string instructions = "$HOME/mods\nUse the high resolution texture pack.";
         var path = $"/api/Games/by-id/{game.Id}/details";
-        using var saved = await admin.PostAsJsonAsync(path, new { notes = instructions });
-        using var cleared = await admin.PostAsJsonAsync(path, new { notes = "" });
+        using var saved = await admin.PostAsJsonAsync(path, new { expectedRevision = 0, notes = instructions });
+        using var cleared = await admin.PostAsJsonAsync(path, new { expectedRevision = 1, notes = "" });
         Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
 
@@ -64,7 +72,44 @@ public sealed class GameMetadataTests
             .ToArray();
         Assert.Equal(instructions, updates[0]["notes"]["$literal"].AsString);
         Assert.Equal("$$REMOVE", updates[1]["notes"].AsString);
-        Assert.All(updates, update => Assert.Equal(2, update.AsBsonDocument.ElementCount));
+        Assert.All(updates, update => Assert.Equal(3, update.AsBsonDocument.ElementCount));
+    }
+
+    [Fact]
+    public async Task EditorLinksRequireAnExistingAccountAndADistinctNonemptyPlatform()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var path = $"/api/Games/by-id/{new GameDetails().Id}/details";
+        const string id = "76561198000000001";
+        async Task<HttpStatusCode> Edit(params OwnerLink?[] links)
+        {
+            using var reply = await admin.PostAsJsonAsync(path, new { expectedRevision = 0, ownerLinks = links });
+            return reply.StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, await Edit(new OwnerLink(id, "Epic")));
+        EndpointHost.Find(host.Mappings, new UserMapping { SteamId = id, Username = "Alice" });
+        Assert.Equal(HttpStatusCode.BadRequest, await Edit(new OwnerLink("invalid", "GOG")));
+        Assert.Equal(HttpStatusCode.BadRequest, await Edit(new OwnerLink(id, null)));
+        Assert.Equal(HttpStatusCode.BadRequest, await Edit(new OwnerLink(id, "  ")));
+        Assert.Equal(HttpStatusCode.BadRequest, await Edit(new OwnerLink(id, new string('x', 81))));
+        Assert.Equal(HttpStatusCode.BadRequest, await Edit(new(id, "Epic"), new(id, " epic ")));
+        Assert.Equal(HttpStatusCode.BadRequest, await Edit([null]));
+        Assert.Equal(HttpStatusCode.BadRequest, await Edit(Enumerable.Range(0, 101)
+            .Select(i => new OwnerLink(id, $"Store {i}")).ToArray()));
+        Assert.DoesNotContain(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
+
+        host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+                It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        Assert.Equal(HttpStatusCode.NoContent, await Edit(new(id, " Epic "), new(id, "$custom")));
+        var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
+        var update = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(EndpointHost.RenderArgs(host.Games));
+        var fields = update.AsBsonArray[0]["$set"].AsBsonDocument;
+        Assert.Equal("Epic", fields["ownerLinks"]["$literal"][0]["platform"].AsString);
+        Assert.Equal("$custom", fields["ownerLinks"]["$literal"][1]["platform"].AsString);
+        Assert.False(fields.Contains("PlaytimeByUser"));
+        Assert.False(fields.Contains("manualOwners"));
     }
 
     [Fact]
@@ -191,7 +236,9 @@ public sealed class GameMetadataTests
 
         using var scope = host.Services.CreateScope();
         var review = scope.ServiceProvider.GetRequiredService<SteamMatchReview>();
-        Assert.Equal(new SteamMatchReviewResult(3, 1, 1, 1), await review.Scan("scan", CancellationToken.None));
+        var reviewResult = await review.Scan("scan", CancellationToken.None);
+        Assert.Equal(new SteamMatchReviewResult(3, 1, 1, 1), reviewResult with { FailedGameIds = null });
+        Assert.Single(reviewResult.FailedGameIds!);
         var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
         var filter = ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(EndpointHost.RenderArgs(host.Games));
         Assert.Equal(empty.Id, filter["_id"].AsObjectId);

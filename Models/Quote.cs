@@ -21,6 +21,10 @@ namespace NerdHub.Models
         [BsonElement("discordUserId")]
         public string DiscordUserId { get; set; } = string.Empty;
         
+        // Older quotes may lack a server ID. Never infer a guild from a channel name.
+        [BsonElement("guildId"), BsonIgnoreIfNull]
+        public string? GuildId { get; set; }
+
         [BsonElement("channelId")]
         public string ChannelId { get; set; } = string.Empty;
         

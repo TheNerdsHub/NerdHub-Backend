@@ -22,9 +22,17 @@ public class UpdateJob
     public UpdateJobKind Kind { get; init; }
     public string? SteamIds { get; init; }
     public bool OverrideExisting { get; init; }
+    [BsonIgnoreIfNull]
+    public string[]? GameIds { get; init; }
     public List<int>? AppIds { get; init; }
     public int BatchSize { get; init; }
     public DateTime QueuedAt { get; init; } = DateTime.UtcNow;
+    public string? AttemptId { get; set; }
+    public int Attempt { get; set; }
+    public DateTime? StartedAt { get; set; }
+    public DateTime? CompletedAt { get; set; }
+    public DateTime? CancelRequestedAt { get; set; }
+    public string? RetryOf { get; init; }
     public DateTime? LeaseUntil { get; set; }
     public DateTime? ExpiresAt { get; set; }
     public ProgressInfo Progress { get; set; } = new() { Phase = "Queued", Message = "Waiting to start." };

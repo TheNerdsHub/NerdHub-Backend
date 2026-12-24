@@ -1,0 +1,173 @@
+using MongoDB.Bson;
+using MongoDB.Driver;
+using NerdHub.Models;
+
+namespace NerdHub.Services;
+
+public sealed record PlayMode(int? MinPlayers, int? MaxPlayers, bool SingleCopy, string Connection,
+    string[] Stores, string[] EditionIds, PartyPlayMod? Mod)
+{
+    public bool Unverified { get; init; }
+    public string? Edition { get; init; }
+}
+
+public sealed record PartyCandidate(ObjectId Id, ObjectId EditionId, int? Appid, string? Name, Metacritic? Metacritic,
+    PartyPlay? PartyPlay, PlayMode Mode, bool CompatibilityUnknown, bool FreeToClaim, string? HostSteamId,
+    string[] OwnerSteamIds, int BuyersNeeded, string[] MissingSteamIds, GameOffer? BestOffer, GameOffer? SteamOffer)
+{
+    // Compatibility fields for clients on the previous release.
+    public PriceOverview? PriceOverview => BestOffer?.Price;
+    public PriceObservation? PriceObservation => BestOffer is { } offer
+        ? new(offer.Status, offer.Country, offer.ObservedAt ?? DateTime.UnixEpoch, offer.ObservedAt) : null;
+    public bool IsFree => FreeToClaim;
+}
+
+public sealed record PartyRequest(string[] Accounts, int PartySize, int TargetSize, int MaxBuyers,
+    string Mods = "include", bool AllowUnknown = false, string? Store = null, bool InPerson = false, string[]? Systems = null, bool IncludeUnverified = false);
+
+public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamStoreRegion region, TimeProvider clock)
+{
+    private static readonly FilterDefinitionBuilder<GameDetails> Filter = Builders<GameDetails>.Filter;
+    private readonly IMongoCollection<GameDetails> _games = client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
+    private static readonly ProjectionDefinition<GameDetails> Fields = Builders<GameDetails>.Projection
+        .Include(game => game.Name).Include(game => game.Appid).Include(game => game.Metacritic)
+        .Include(game => game.PriceOverview).Include(game => game.PriceObservation).Include(game => game.UsPrices)
+        .Include(game => game.IsFree).Include(game => game.PartyPlay).Include(game => game.OwnedBy)
+        .Include(game => game.OwnerLinks).Include(game => game.Platforms).Include(game => game.PlatformName).Include(game => game.LibrarySource);
+
+    public async Task<PartyCandidate[]> Find(PartyRequest request, CancellationToken token)
+    {
+        var state = await merges.Read(token);
+        var size = request.TargetSize;
+        var capacity = (Filter.Lte("partyPlay.minPlayers", size) & Filter.Gte("partyPlay.maxPlayers", size)) |
+            Filter.Gte("partyPlay.mod.maxPlayers", size);
+        var possible = Filter.Gt(game => game.Appid, 0) &
+            (Filter.Eq("priceObservation.status", PriceObservation.Free) |
+                (Filter.Eq(game => game.PriceObservation, null) & Filter.Eq(game => game.IsFree, true)));
+        if (request.Accounts.Length > 0) possible |= Filter.AnyIn("ownedBy.steamId", request.Accounts);
+        var eligible = capacity & possible;
+        if (request.IncludeUnverified && request.Mods == "include" && request.Accounts.Length >= size)
+        {
+            var owned = request.Accounts.Length == size
+                ? Filter.All("ownedBy.steamId", request.Accounts)
+                : Filter.AnyIn("ownedBy.steamId", request.Accounts);
+            eligible |= Filter.Eq(game => game.PartyPlay, null) & owned;
+        }
+        if (state.Parents.Count > 0)
+        {
+            // Only explicitly compatible editions may pool copies. Preserve the inputs until
+            // after the roster has been checked, including those with no profile of their own.
+            eligible |= Filter.In(game => game.Id, state.Parents.Keys.Select(ObjectId.Parse).Concat(state.Parents.Values));
+        }
+        var games = await _games.Find(eligible).Project<GameDetails>(Fields).ToListAsync(token);
+        return Rank(games, state, request, region, clock.GetUtcNow().UtcDateTime);
+    }
+
+    internal static PartyCandidate[] Rank(IEnumerable<GameDetails> editions, GameMergeState state,
+        PartyRequest request, SteamStoreRegion region, DateTime now)
+    {
+        var candidates = new List<PartyCandidate>();
+        foreach (var group in editions.GroupBy(game => state.Root(game.Id)))
+        {
+            var title = group.FirstOrDefault(game => game.Id == group.Key);
+            if (title is null) continue;
+            var merged = group.Skip(1).Any();
+            // An explicit solo decision or an incompatible reviewed mode must never
+            // be bypassed through another edition of the same title.
+            var discover = request.IncludeUnverified && request.Mods == "include" && group.All(item => item.PartyPlay == null);
+            foreach (var game in group)
+            {
+                if (discover)
+                {
+                    if (request.Systems?.All(system => Supports(game, system)) == false) continue;
+                    var unknown = new PlayMode(null, null, false, "unknown", [], [], null)
+                        { Unverified = true, Edition = merged ? EditionLabel(game) : null };
+                    candidates.AddRange(Evaluate(title, game, [game], null, unknown, request, region, now));
+                    continue;
+                }
+                if (game.PartyPlay is not { Solo: false } settings) continue;
+                foreach (var mode in Modes(settings, request))
+                {
+                    var compatible = group.Where(item => item.Id == game.Id ||
+                        mode.EditionIds.Contains(item.Id.ToString(), StringComparer.OrdinalIgnoreCase))
+                        .Where(item => request.Systems?.All(system => Supports(item, system)) != false).ToArray();
+                    var selected = merged ? mode with { Edition = EditionLabel(game) } : mode;
+                    candidates.AddRange(Evaluate(title, game, compatible, settings, selected, request, region, now));
+                }
+            }
+        }
+
+        return candidates.OrderBy(candidate => candidate.Mode.Unverified).ThenBy(candidate => candidate.CompatibilityUnknown)
+            .ThenBy(candidate => candidate.BuyersNeeded).ThenBy(candidate => candidate.Mode.Mod is not null)
+            .ThenByDescending(candidate => candidate.Metacritic?.Score).ThenBy(candidate => candidate.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(candidate => candidate.Id).ThenBy(candidate => candidate.EditionId != candidate.Id)
+            .ThenBy(candidate => candidate.EditionId).DistinctBy(candidate => candidate.Id).ToArray();
+    }
+
+    private static string EditionLabel(GameDetails game)
+    {
+        var source = game.Appid > 0 ? $"Steam {game.Appid}" : game.LibrarySource ?? game.PlatformName;
+        return string.IsNullOrWhiteSpace(source) ? game.Name ?? "Other edition" : $"{game.Name} ({source})";
+    }
+
+    private static bool Supports(GameDetails game, string system) => system switch
+    {
+        "Windows" when game.Platforms?.Windows == true => true,
+        "Linux" when game.Platforms?.Linux == true => true,
+        "Mac" when game.Platforms?.Mac == true => true,
+        _ => string.Equals(game.PlatformName, system, StringComparison.OrdinalIgnoreCase)
+    };
+
+    internal static IEnumerable<PlayMode> Modes(PartyPlay profile, PartyRequest request)
+    {
+        var size = request.TargetSize;
+        var connection = profile.Connection ?? "online";
+        bool Fits(string transport) => request.InPerson || transport is "online" or "remote";
+        if (request.Mods != "only" && profile.MinPlayers is int low && profile.MaxPlayers is int high &&
+            size >= low && size <= high && Fits(connection))
+            yield return new(low, high, profile.SingleCopy, connection, profile.Stores ?? [], profile.EditionIds ?? [], null);
+        if (request.Mods == "off" || profile.Mod is not { } mod) yield break;
+        var min = mod.MinPlayers ?? ((long?)profile.MaxPlayers + 1);
+        if (min.HasValue && size >= min.Value && size <= mod.MaxPlayers && Fits(mod.Connection ?? connection))
+            yield return new((int)min.Value, mod.MaxPlayers, mod.SingleCopy ?? profile.SingleCopy, mod.Connection ?? connection,
+                mod.Stores ?? profile.Stores ?? [], mod.EditionIds ?? profile.EditionIds ?? [], mod);
+    }
+
+    private static IEnumerable<PartyCandidate> Evaluate(GameDetails title, GameDetails game, GameDetails[] editions,
+        PartyPlay? settings, PlayMode mode, PartyRequest request, SteamStoreRegion region, DateTime now)
+    {
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var copies = editions.SelectMany(item => GameOwnershipMerge.LibraryLinks(item).Concat(item.OwnerLinks ?? []))
+            .Where(copy => request.Accounts.Contains(copy.SteamId)).ToArray();
+        var offers = mode.Unverified ? Array.Empty<GameOffer>() : editions.SelectMany(item => GameOffers.Current(item, region, now)).OrderBy(item => item.Price?.Final ?? 0).ToArray();
+        // With no cross-play declaration, test each storefront independently. A manually
+        // confirmed list allows pooling. Unverified combinations require explicit opt-in.
+        var platforms = copies.Select(copy => copy.Platform ?? "").Concat(offers.Select(item => item.Store)).Distinct(comparer);
+        var pools = mode.Stores.Length > 0 ? new[] { mode.Stores } : platforms.Select(store => new[] { store }).ToArray();
+        if (request.AllowUnknown && mode.Stores.Length == 0 && pools.Length > 1)
+            pools = [.. pools, platforms.ToArray()];
+        foreach (var available in pools)
+        {
+            if (request.Store is { Length: > 0 } && !available.Contains(request.Store, comparer)) continue;
+            var pool = request.Store is { Length: > 0 } ? [request.Store] : available;
+            var owners = copies.Where(copy => pool.Contains(copy.Platform ?? "", comparer))
+                .Select(copy => copy.SteamId).Distinct().Order().ToArray();
+            var prices = offers.Where(offer => pool.Contains(offer.Store, comparer)).ToArray();
+            if (mode.Unverified && owners.Length < request.TargetSize) continue;
+            var free = !mode.Unverified && prices.Any(item => item.Status == PriceObservation.Free);
+            if (!free && owners.Length == 0) continue;
+            var unknown = !free && !mode.SingleCopy && mode.Stores.Length == 0 &&
+                (pool.Length > 1 || pool.Contains(""));
+            if (unknown && !request.AllowUnknown) continue;
+            var buyers = mode.SingleCopy || free ? 0 : Math.Max(0, request.TargetSize - owners.Length);
+            if (buyers > request.MaxBuyers || buyers > 0 && request.Accounts.Length < request.TargetSize) continue;
+            var price = buyers > 0 ? prices.FirstOrDefault(item => item.Price?.DiscountPercent > 0) : prices.FirstOrDefault();
+            if (buyers > 0 && price is null) continue;
+            yield return new(title.Id, game.Id, game.Appid, title.Name, title.Metacritic ?? game.Metacritic,
+                settings, mode with { Stores = pool.Where(store => store.Length > 0).ToArray() }, unknown, free,
+                mode.SingleCopy && !free ? owners[0] : null, owners, buyers,
+                buyers > 0 && request.TargetSize == request.PartySize ? request.Accounts.Except(owners).ToArray() : [],
+                price, mode.Unverified ? null : GameOffers.Steam(game, region));
+        }
+    }
+}

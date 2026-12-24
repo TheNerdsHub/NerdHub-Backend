@@ -37,12 +37,14 @@ public sealed class SteamSocialController(SteamSocialService steam) : Controller
     public async Task<IActionResult> AchievementProgress(int appId, CancellationToken token)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!await steam.IsCatalogGameAsync(appId, token)) return NotFound();
+        var owners = await steam.GetSteamOwnersAsync(appId, token);
+        if (owners is null) return NotFound();
         if (!steam.IsConfigured) return Problem("Steam achievement sync requires a configured Steam Web API key.", statusCode: 503);
+        if (owners.Length == 0) return Ok(Array.Empty<object>());
         try
         {
             var achievements = await steam.GetAchievementsAsync(appId, token);
-            return achievements.Length == 0 ? Ok(Array.Empty<object>()) : Ok(await steam.GetProgressAsync(appId, token));
+            return achievements.Length == 0 ? Ok(Array.Empty<object>()) : Ok(await steam.GetProgressAsync(appId, owners, token));
         }
         catch (Exception exception) when (SteamSocialService.IsSteamFailure(exception, token))
         {

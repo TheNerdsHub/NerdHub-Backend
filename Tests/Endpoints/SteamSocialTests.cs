@@ -21,6 +21,12 @@ public sealed class SteamSocialTests : IDisposable
     public async Task AchievementSchemaAndPlayerProgressUseTheServerKeyAndShareTheSchemaCache()
     {
         EndpointHost.Find<GameDetails, int?>(_host.Games, 620);
+        EndpointHost.Find(_host.Games, new GameDetails
+        {
+            Appid = 620,
+            OwnedBy = new OwnedBy { SteamId = [First, Second, "76561198000000003"], LibraryOwners = [new(First, "Steam")] },
+            OwnerLinks = [new(First, "GOG"), new(Second, "steam"), new("76561198000000003", "Epic")]
+        });
         EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = First, Username = "Zoe" },
             new UserMapping { SteamId = Second, Username = "Alex" });
         _host.SteamResponse = uri => uri.AbsolutePath.Contains("GetSchemaForGame") ? Json("""
@@ -56,8 +62,25 @@ public sealed class SteamSocialTests : IDisposable
         });
 
         Assert.Equal(3, _host.SteamRequests.Count);
+        var filter = (FilterDefinition<UserMapping>)_host.Mappings.Invocations.Single(i => i.Method.Name == "FindAsync").Arguments[0];
+        var accounts = filter.Render(EndpointHost.RenderArgs(_host.Mappings))["_id"]["$in"].AsBsonArray;
+        Assert.Equal(new BsonArray { First, Second }, accounts);
         Assert.All(_host.SteamRequests, url => Assert.Equal("fixture-key",
             QueryHelpers.ParseQuery(new Uri(url).Query)["key"].ToString()));
+    }
+
+    [Fact]
+    public async Task GameWithNoSteamOwnersDoesNotFetchProgressForOtherLinkedAccounts()
+    {
+        EndpointHost.Find(_host.Games, new GameDetails
+        {
+            Appid = 620, LibrarySource = "GOG", OwnedBy = new OwnedBy { SteamId = [First] }
+        });
+        EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = Second, Username = "Alex" });
+        using var member = await _host.ClientAsync(Actor.Member);
+        var players = await member.GetFromJsonAsync<SteamAchievementProgress[]>("/api/steam/games/620/achievement-progress");
+        Assert.Empty(players!);
+        Assert.Empty(_host.SteamRequests);
     }
 
     [Theory]

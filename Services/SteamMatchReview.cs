@@ -31,10 +31,12 @@ public sealed class SteamMatchReview(IMongoClient client, GameMerges merges, Ste
         Builders<GameDetails>.Update.Set(game => game.IgnoreSteamMatch, true)
             .Set(game => game.SteamMatchIgnoredAt, now);
 
-    internal async Task<SteamMatchReviewResult> Scan(string operationId, CancellationToken token)
+    internal async Task<SteamMatchReviewResult> Scan(string operationId, CancellationToken token, string[]? selected = null)
     {
         // A restored title has an explicit false value and stays available for human review.
         var candidates = await Candidates(await merges.Read(token), token) & Games.Eq(game => game.IgnoreSteamMatch, null);
+        if (selected != null) candidates &= Games.In(game => game.Id, selected.Select(ObjectId.Parse));
+        var failedIds = new List<string>();
         var games = await _games.Find(candidates & Games.Nin(game => game.Name, [null, ""]))
             .SortBy(game => game.Name).ThenBy(game => game.Id)
             .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Name)).ToListAsync(token);
@@ -52,6 +54,7 @@ public sealed class SteamMatchReview(IMongoClient client, GameMerges merges, Ste
             try { hasResults = await steam.HasTitleResults(game.Name.Trim(), operationId, token); }
             catch (Exception error) when (LookupFailed(error, token))
             {
+                failedIds.Add(game.Id.ToString());
                 failed++;
                 continue;
             }
@@ -66,11 +69,11 @@ public sealed class SteamMatchReview(IMongoClient client, GameMerges merges, Ste
             if (result.ModifiedCount > 0) ignored++;
         }
 
-        return new SteamMatchReviewResult(checkedCount, ignored, matches, failed);
+        return new SteamMatchReviewResult(checkedCount, ignored, matches, failed, failed > 0 ? [.. failedIds] : null);
     }
 
     internal static bool LookupFailed(Exception error, CancellationToken token) =>
         !token.IsCancellationRequested && error is HttpRequestException or JsonException or OperationCanceledException;
 }
 
-internal sealed record SteamMatchReviewResult(int Checked, int Ignored, int Matches, int Failed);
+internal sealed record SteamMatchReviewResult(int Checked, int Ignored, int Matches, int Failed, string[]? FailedGameIds = null);

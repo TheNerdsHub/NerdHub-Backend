@@ -10,20 +10,21 @@ public sealed class UpdateJobs(
     IMongoClient client,
     IServiceScopeFactory scopes,
     IProgressTracker progress,
+    CatalogChanges changes,
+    TimeProvider clock,
     ILogger<UpdateJobs> logger) : BackgroundService
 {
-    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan Retention = TimeSpan.FromHours(6);
+    private static readonly TimeSpan Retention = TimeSpan.FromDays(30);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
     private readonly IMongoCollection<UpdateJob> _jobs =
         client.GetDatabase("NH-Games").GetCollection<UpdateJob>("updateJobs");
 
     public async Task<string> EnqueueAsync(UpdateJob job, CancellationToken cancellationToken)
     {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            job.Kind, job.SteamIds, job.OverrideExisting, job.AppIds, job.BatchSize
-        });
+        // Keep the pre-upgrade key for jobs without narrowed recovery targets.
+        var payload = job.GameIds is null
+            ? JsonSerializer.SerializeToUtf8Bytes(new { job.Kind, job.SteamIds, job.OverrideExisting, job.AppIds, job.BatchSize })
+            : JsonSerializer.SerializeToUtf8Bytes(new { job.Kind, job.SteamIds, job.OverrideExisting, job.AppIds, job.BatchSize, job.GameIds });
         job.ActiveKey = Convert.ToHexString(SHA256.HashData(payload));
         try
         {
@@ -61,17 +62,22 @@ public sealed class UpdateJobs(
         {
             try
             {
-                var now = DateTime.UtcNow;
+                var now = clock.GetUtcNow().UtcDateTime;
                 var job = await _jobs.FindOneAndUpdateAsync(
                     candidate => candidate.ExpiresAt == null &&
                         (candidate.LeaseUntil == null || candidate.LeaseUntil < now),
-                    fields.Set(candidate => candidate.LeaseUntil, now + LeaseDuration)
+                    fields.Set(candidate => candidate.LeaseUntil, now + UpdateLease.Duration)
+                        .Set(candidate => candidate.AttemptId, Guid.NewGuid().ToString("N"))
+                        .Inc(candidate => candidate.Attempt, 1)
+                        .Set(candidate => candidate.StartedAt, now)
                         .Set(candidate => candidate.Progress,
                             new ProgressInfo { Phase = "Starting", Message = "Starting update." }),
                     options, stoppingToken);
 
                 if (job is null)
                     await Task.Delay(PollInterval, stoppingToken);
+                else if (job.CancelRequestedAt != null)
+                    await FinishCancellationAsync(job, stoppingToken);
                 else
                     await ProcessAsync(job, stoppingToken);
             }
@@ -83,48 +89,64 @@ public sealed class UpdateJobs(
         }
     }
 
+    internal Task<List<UpdateJob>> RecentAsync(int limit, CancellationToken token) =>
+        _jobs.Find(Builders<UpdateJob>.Filter.Empty).SortByDescending(job => job.QueuedAt).ThenByDescending(job => job.Id)
+            .Project<UpdateJob>(Builders<UpdateJob>.Projection.Exclude(job => job.ResultJson)
+                .Exclude(job => job.SteamIds).Exclude(job => job.AppIds).Exclude(job => job.GameIds)).Limit(Math.Clamp(limit, 1, 100)).ToListAsync(token);
+
+    internal async Task<bool> CancelAsync(UpdateJob job, CancellationToken token)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        var update = await _jobs.UpdateOneAsync(item => item.Id == job.Id && item.ExpiresAt == null,
+            Builders<UpdateJob>.Update.Set(item => item.CancelRequestedAt, now), cancellationToken: token);
+        if (update.MatchedCount == 0) return false;
+        if (job.LeaseUntil is null || job.LeaseUntil <= now) await FinishCancellationAsync(job, token, true);
+        return true;
+    }
+
+    // An expired or unclaimed cancellation can be completed without running any
+    // provider work. A live worker must drain its request before releasing ActiveKey.
+    private Task FinishCancellationAsync(UpdateJob job, CancellationToken token, bool onlyExpired = false)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        return _jobs.UpdateOneAsync(item => item.Id == job.Id && item.AttemptId == job.AttemptId &&
+            item.ExpiresAt == null && item.CancelRequestedAt != null &&
+            (!onlyExpired || item.LeaseUntil == null || item.LeaseUntil <= now),
+            Terminal(new ProgressInfo { Progress = 100, Phase = "Cancelled", Message = "Stopped. Completed changes were kept." },
+                """{"cancelled":true}""", now), cancellationToken: token);
+    }
+
+    private static UpdateDefinition<UpdateJob> Terminal(ProgressInfo final, string json, DateTime now) =>
+        Builders<UpdateJob>.Update.Set(job => job.Progress, final)
+            .Set(job => job.ResultJson, json).Set(job => job.CompletedAt, now)
+            .Set(job => job.ExpiresAt, now + Retention).Set(job => job.LeaseUntil, null)
+            .Unset(job => job.ActiveKey);
+
     private async Task ProcessAsync(UpdateJob job, CancellationToken stoppingToken)
     {
-        var fields = Builders<UpdateJob>.Update;
+        using var lease = new UpdateLease(job, _jobs, clock, logger, stoppingToken);
+        if (lease.Token.IsCancellationRequested) return;
         progress.SetProgress(job.Id, 0, "Starting", "Starting update.");
         await using var scope = scopes.CreateAsyncScope();
-        var work = RunAsync(scope.ServiceProvider, job, stoppingToken);
-        var lease = job.LeaseUntil;
-
-        async Task SaveAsync(UpdateDefinition<UpdateJob> update)
+        async Task<object> Execute()
         {
-            await _jobs.UpdateOneAsync(candidate => candidate.Id == job.Id && candidate.LeaseUntil == lease,
-                update, cancellationToken: stoppingToken);
+            try { return await RunAsync(scope.ServiceProvider, job, lease.Token); }
+            finally { changes.Publish(); } // A cancelled or failed batch can still have committed rows.
+        }
+        var work = Execute();
+        while (!work.IsCompleted && !lease.Token.IsCancellationRequested)
+        {
+            if (await Task.WhenAny(work, Task.Delay(PollInterval, lease.Token)) == work) break;
+            progress.TryGetProgress(job.Id, out var current);
+            if (!await lease.CheckpointAsync(current)) break;
         }
 
-        // Keep a restart-safe progress snapshot and extend the worker's lease while the
-        // existing Steam services work. Only the final write exposes terminal status.
-        while (!work.IsCompleted && !stoppingToken.IsCancellationRequested)
+        if (lease.Token.IsCancellationRequested)
         {
-            if (await Task.WhenAny(work, Task.Delay(PollInterval, stoppingToken)) == work)
-                break;
-            if (stoppingToken.IsCancellationRequested) break;
-
-            var nextLease = DateTime.UtcNow + LeaseDuration;
-            var update = fields.Set(candidate => candidate.LeaseUntil, nextLease);
-            if (progress.TryGetProgress(job.Id, out var current) && current!.Progress < 100)
-                update = update.Set(candidate => candidate.Progress, current);
-            try
-            {
-                await SaveAsync(update);
-                lease = nextLease;
-            }
-            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogWarning(exception, "Could not checkpoint update {JobId}.", job.Id);
-            }
-        }
-
-        if (stoppingToken.IsCancellationRequested)
-        {
-            // Retain the DI scope until in-flight work completes or the host exits.
             try { await work; }
+            catch (OperationCanceledException) { }
             catch (Exception exception) { logger.LogWarning(exception, "Update {JobId} stopped.", job.Id); }
+            if (!stoppingToken.IsCancellationRequested) await FinishCancellationAsync(job, stoppingToken);
             return;
         }
 
@@ -149,22 +171,21 @@ public sealed class UpdateJobs(
             resultJson = """{"error":"The update failed. Check the app logs."}""";
         }
 
-        await SaveAsync(fields.Set(candidate => candidate.Progress, completion)
-            .Set(candidate => candidate.ResultJson, resultJson)
-            .Set(candidate => candidate.ExpiresAt, DateTime.UtcNow + Retention)
-            .Set(candidate => candidate.LeaseUntil, null)
-            .Unset(candidate => candidate.ActiveKey));
+        if (!await lease.WriteAsync(Terminal(completion, resultJson, clock.GetUtcNow().UtcDateTime)) &&
+            !stoppingToken.IsCancellationRequested)
+            await FinishCancellationAsync(job, stoppingToken);
     }
 
     private static string CompletionPhase(object result)
     {
         return result switch
         {
-            UpdateOwnedGamesResult owned when owned.FailedGamesCount + owned.FailedLibraries.Count + owned.InaccessibleLibraries.Count > 0 =>
+            UpdateOwnedGamesResult owned when owned.FailedGamesCount + owned.FailedLibraries.Count + owned.PartialLibraries.Count + owned.InaccessibleLibraries.Count > 0 =>
                 owned.UpdatedGamesCount + owned.SkippedGamesCount + owned.EmptyLibraries.Count > 0 ? "Partial" : "Failed",
             UpdateGamePricesResult prices when prices.FailedGamesCount > 0 =>
                 prices.FailedGamesCount < prices.TotalGamesCount ? "Partial" : "Failed",
-            UpdateGamePricesResult { StoreBatchFailures: > 0 } => "Partial",
+            UpdateGamePricesResult { StoreBatchFailures: > 0 } or UpdateGamePricesResult { ConflictedAppIds.Count: > 0 }
+                or UpdateGamePricesResult { StoreConflicts: > 0 } or UpdateGamePricesResult { FailedWriteBatches: > 0 } => "Partial",
             WishlistSyncResult wishlists when wishlists.Unavailable + wishlists.Failed > 0 =>
                 wishlists.Synced > 0 ? "Partial" : "Failed",
             ItadBackfillResult { Failed: > 0 } backfill => backfill.Failed == backfill.Checked ? "Failed" : "Partial",
@@ -177,25 +198,24 @@ public sealed class UpdateJobs(
     private static async Task<object> RunAsync(IServiceProvider services, UpdateJob job, CancellationToken token)
     {
         if (job.Kind == UpdateJobKind.Wishlists)
-            return await services.GetRequiredService<SteamSocialService>().SyncWishlistsAsync(job.Id, token);
+            return await services.GetRequiredService<SteamSocialService>().SyncWishlistsAsync(job.Id, token, job.SteamIds?.Split(','));
         if (job.Kind == UpdateJobKind.SteamMatchReview)
-            return await services.GetRequiredService<SteamMatchReview>().Scan(job.Id, token);
+            return await services.GetRequiredService<SteamMatchReview>().Scan(job.Id, token, job.GameIds);
 
         var steam = services.GetRequiredService<SteamService>();
         if (job.Kind == UpdateJobKind.ItadBackfill)
             return await services.GetRequiredService<StorePrices>().Backfill(job.Id, await steam.GetBlacklistAsync(token),
-                services.GetRequiredService<IProgressTracker>(), token);
+                services.GetRequiredService<IProgressTracker>(), token, job.GameIds);
         if (job.Kind == UpdateJobKind.Prices)
         {
-            var result = await steam.UpdateAllGamePricesAsync(job.Id, job.BatchSize, token);
-            await services.GetRequiredService<StorePrices>().Refresh(result, token);
-            return result;
+            return await services.GetRequiredService<SteamPriceRefresh>().Run(job, token);
         }
         return job.Kind switch
         {
-            UpdateJobKind.Libraries => await steam.UpdateOwnedGamesAsync(
+            UpdateJobKind.Libraries => await services.GetRequiredService<SteamLibrarySync>().UpdateOwnedGamesAsync(
                 job.SteamIds!, job.OverrideExisting, job.AppIds, job.Id, token),
-            UpdateJobKind.Metadata => await steam.UpdateAllGameInfoAsync(job.Id, job.AppIds?.SingleOrDefault(), token),
+            UpdateJobKind.Metadata when job.AppIds is { Count: > 0 } => await steam.UpdateGameInfoBatchAsync(job.Id, job.AppIds, false, token),
+            UpdateJobKind.Metadata => await steam.UpdateAllGameInfoAsync(job.Id, null, token),
             UpdateJobKind.PendingMetadata => await steam.UpdatePendingGameInfoAsync(job.Id, job.AppIds ?? [], token),
             _ => throw new InvalidOperationException("Unknown update job type.")
         };

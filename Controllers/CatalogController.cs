@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Caching.Memory;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using NerdHub.Models;
@@ -9,9 +8,12 @@ namespace NerdHub.Controllers;
 
 [ApiController]
 [Route("api/catalog")]
-public class CatalogController(IMongoClient client, IMemoryCache cache, SteamStoreRegion region, GameMerges merges) : ControllerBase
+public class CatalogController(IMongoClient client, CatalogChanges changes, SteamStoreRegion region, GameMerges merges) : ControllerBase
 {
-    internal const string FiltersCacheKey = "catalog-filters";
+    [HttpGet("revision")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public object Revision() => new { revision = changes.Revision };
+
     private readonly IMongoCollection<GameDetails> _games =
         client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
 
@@ -21,24 +23,48 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
         var filters = Builders<GameDetails>.Filter;
         var state = await merges.Read(cancellationToken);
         var filter = filters.Empty;
+        HashSet<ObjectId>? matchedGroups = null;
+        int? selectedAppId = null;
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
             var search = query.Search.Trim();
-            var exactId = int.TryParse(search, out var id) && id > 0 ? filters.Eq(game => game.Appid, id) : null;
-            if (exactId is not null && await _games.Find(exactId).AnyAsync(cancellationToken))
-                filter &= state.Parents.Count == 0 ? exactId : exactId | filters.Eq("variants.appid", id);
+            var exact = int.TryParse(search, out var id) && id > 0
+                ? await _games.Find(game => game.Appid == id)
+                    .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Id))
+                    .FirstOrDefaultAsync(cancellationToken)
+                : null;
+            if (exact is not null)
+            {
+                if (state.Root(exact.Id) != exact.Id) selectedAppId = id;
+                matchedGroups = [state.Root(exact.Id)];
+                filter &= filters.Eq(game => game.Id, state.Root(exact.Id));
+            }
             else
             {
                 var pattern = System.Text.RegularExpressions.Regex.Escape(search);
-                filter &= filters.Or(
-                filters.Regex(game => game.Name, new BsonRegularExpression(pattern, "i")),
-                new BsonDocument("$expr", new BsonDocument("$regexMatch", new BsonDocument
+                var byName = new BsonRegularExpression(pattern, "i");
+                var searchFilter = filters.Regex(game => game.Name, byName);
+                if (search.All(char.IsAsciiDigit))
                 {
-                    { "input", new BsonDocument("$ifNull", new BsonArray { new BsonDocument("$toString", "$appid"), "" }) },
-                    { "regex", pattern }
-                })));
+                    searchFilter |= new BsonDocument("$expr", new BsonDocument("$regexMatch", new BsonDocument
+                    {
+                        { "input", new BsonDocument("$ifNull", new BsonArray { new BsonDocument("$toString", "$appid"), "" }) },
+                        { "regex", pattern }
+                    }));
+                }
+
                 if (state.Parents.Count > 0)
-                    filter |= filters.Regex("variants.name", new BsonRegularExpression(pattern, "i"));
+                {
+                    // Resolve only matches in the small set of grouped editions. This avoids
+                    // joining every alias on each keystroke and still includes alias-only hits.
+                    var members = state.Parents.Keys.Select(ObjectId.Parse).Concat(state.Parents.Values);
+                    var matches = await _games.Find(filters.In(game => game.Id, members) & searchFilter)
+                        .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Id))
+                        .ToListAsync(cancellationToken);
+                    matchedGroups = matches.Select(game => state.Root(game.Id)).ToHashSet();
+                    if (matchedGroups.Count > 0) searchFilter |= filters.In(game => game.Id, matchedGroups);
+                }
+                filter &= searchFilter;
             }
         }
 
@@ -79,21 +105,47 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
         sort.Add("_id", 1);
 
         var skip = (int)Math.Min((long)(Math.Max(1, query.Page) - 1) * CatalogQuery.PageSize, int.MaxValue);
-        var matching = Catalog(state).Match(filter);
-        var results = await matching
-            .Project<BsonDocument>(CardFields())
-            .Sort(sort)
-            .Skip(skip)
-            .Limit(CatalogQuery.PageSize + 1)
-            .As<CatalogCard>()
-            .ToListAsync(cancellationToken);
+        // For ordinary browsing only the visible page needs storefront comparison.
+        // Sort all titles first, keeping the ID tie-breaker common to both paths.
+        var priceFilter = query.HideNoPrice || query.OnlyOnSale;
+        var priceOrder = query.Sort is "price" or "discount" or "lastModified";
+        var rows = merges.Catalog(state, matchedGroups, selectedAppId);
+        var matching = (priceFilter ? PriceRows(rows) : rows).Match(filter);
+        IAggregateFluent<BsonDocument> page;
+        if (priceOrder)
+        {
+            page = (priceFilter ? matching : PriceRows(matching))
+                .Project<BsonDocument>(CardFields()).Sort(sort)
+                .Skip(skip).Limit(CatalogQuery.PageSize + 1);
+        }
+        else
+        {
+            var ordered = sort.Contains("ownerCount")
+                ? matching.AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument("ownerCount", OwnerCount)))
+                : matching;
+            var window = ordered.Sort(sort).Skip(skip).Limit(CatalogQuery.PageSize + 1);
+            page = (priceFilter ? window : PriceRows(window)).Project<BsonDocument>(CardFields());
+        }
+        var results = await page.As<CatalogCard>().ToListAsync(cancellationToken);
+        EnforceRegion(results);
         var hasMore = results.Count > CatalogQuery.PageSize;
         if (hasMore) results.RemoveAt(CatalogQuery.PageSize);
         long? count = null;
-        if (query.IncludeTotal)
-            count = state.Parents.Count == 0 && !query.HideNoPrice && !query.OnlyOnSale
-                ? await _games.CountDocumentsAsync(filter, cancellationToken: cancellationToken)
-                : (await matching.Count().FirstOrDefaultAsync(cancellationToken))?.Count ?? 0;
+        if (query.IncludeTotal || (skip > 0 && results.Count == 0))
+        {
+            // Name and ID searches already include matching roots. Only ownership
+            // and facet filters need the joined edition data when counting.
+            var combinedFilter = query.MultiOwner || query.Owners.Length != 0 ||
+                query.Genres.Length != 0 || query.Categories.Length != 0;
+            if (priceFilter || combinedFilter && state.Parents.Count > 0)
+                count = (await matching.Count().FirstOrDefaultAsync(cancellationToken))?.Count ?? 0;
+            else
+            {
+                var countFilter = state.Parents.Count == 0 ? filter
+                    : filter & filters.Nin(game => game.Id, state.Parents.Keys.Select(ObjectId.Parse));
+                count = await _games.CountDocumentsAsync(countFilter, cancellationToken: cancellationToken);
+            }
+        }
         return new PageResult<CatalogCard>(results, count, hasMore);
     }
 
@@ -102,46 +154,34 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
     {
         var filter = Builders<GameDetails>.Filter;
         var state = await merges.Read(cancellationToken);
-        return await Catalog(state)
+        var results = await PriceRows(merges.Catalog(state))
             .Match(filter.Exists(game => game.HeaderImage) & filter.Nin(game => game.HeaderImage, [null, ""]))
             .Project<BsonDocument>(CardFields())
             .Sort(new BsonDocument { { "featuredScore", -1 }, { "_id", 1 } })
             .Limit(4)
             .As<CatalogCard>()
             .ToListAsync(cancellationToken);
+        EnforceRegion(results);
+        return results;
     }
 
-    private IAggregateFluent<GameDetails> Catalog(GameMergeState state)
+    private void EnforceRegion(List<CatalogCard> cards)
     {
-        var catalog = _games.Aggregate();
-        if (region.Country == "us" && region.Currency == "USD")
-            catalog = WithBestPrice(catalog);
-        if (state.Parents.Count == 0) return catalog;
-
-        var groups = state.Parents.GroupBy(entry => entry.Value);
-        var aliasIds = new BsonDocument("$switch", new BsonDocument
+        foreach (var card in cards)
         {
-            { "branches", new BsonArray(groups.Select(group => new BsonDocument
-                {
-                    { "case", new BsonDocument("$eq", new BsonArray { "$_id", group.Key }) },
-                    { "then", new BsonArray(group.Select(entry => (BsonValue)ObjectId.Parse(entry.Key))) }
-                })) },
-            { "default", new BsonArray() }
-        });
-        return catalog.Match(state.Roots)
-            .AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument("variantIds", aliasIds)))
-            .AppendStage<GameDetails>(new BsonDocument("$lookup", new BsonDocument
-            {
-                { "from", "games" }, { "localField", "variantIds" }, { "foreignField", "_id" }, { "as", "variants" },
-                { "pipeline", new BsonArray { new BsonDocument("$project", new BsonDocument
-                    { { "appid", 1 }, { "name", 1 }, { "ownedBy.steamId", 1 }, { "manualOwners.name", 1 } }) } }
-            }))
-            .AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument
-            {
-                { "ownedBy.steamId", UnionVariants("ownedBy.steamId") },
-                { "manualOwnerNames", UnionVariants("manualOwners.name") }
-            }));
+            var observation = card.PriceObservation;
+            if (observation?.Status == PriceObservation.Free || observation == null && card.IsFree == true) continue;
+            if (card.PriceOverview is not { } price || price.Currency == region.Currency &&
+                (observation?.Country == region.Country || observation?.Country == null && observation?.Status != PriceObservation.Priced))
+                continue;
+            card.PriceOverview = null;
+            if (observation != null)
+                card.PriceObservation = observation with { Status = PriceObservation.Unavailable };
+        }
     }
+
+    private IAggregateFluent<GameDetails> PriceRows(IAggregateFluent<GameDetails> rows) =>
+        region.Country == "us" && region.Currency == "USD" ? WithBestPrice(rows) : rows;
 
     // US offers are stored cheapest first. Keep native Steam when free or tied.
     private static IAggregateFluent<GameDetails> WithBestPrice(IAggregateFluent<GameDetails> games) =>
@@ -151,10 +191,14 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
                 { "$eq": ["$usPrices.stale", false] },
                 { "$eq": ["$$item.price.currency", "USD"] },
                 { "$or": [
-                    { "$eq": ["$$item.expiry", null] },
+                    { "$eq": [{ "$ifNull": ["$$item.expiry", null] }, null] },
                     { "$gt": ["$$item.expiry", "$$NOW"] }
                 ] },
                 { "$ne": ["$priceObservation.status", "free"] },
+                { "$or": [
+                    { "$ne": ["$isFree", true] },
+                    { "$ne": [{ "$ifNull": ["$priceObservation", null] }, null] }
+                ] },
                 { "$or": [
                     { "$ne": ["$priceObservation.status", "priced"] },
                     { "$ne": ["$priceObservation.country", "us"] },
@@ -165,7 +209,7 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
         ] } } }
         """)).AppendStage<GameDetails>(BsonDocument.Parse("""
         { "$set": {
-            "priceStore": "$offer.store.name",
+            "priceStore": "$offer.store.name", "priceExpiry": "$offer.expiry",
             "priceOverview": { "$ifNull": ["$offer.price", "$priceOverview"] },
             "priceObservation": { "$cond": ["$offer",
                 { "status": "priced", "country": "us", "checkedAt": "$usPrices.checkedAt", "observedAt": "$usPrices.checkedAt" },
@@ -174,42 +218,33 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
         } }
         """));
 
-    private static BsonDocument UnionVariants(string field) =>
-        new("$reduce", new BsonDocument
-        {
-            { "input", "$variants" },
-            { "initialValue", LibraryGame.IfMissing(field, new BsonArray()) },
-            { "in", new BsonDocument("$setUnion", new BsonArray
-                {
-                    "$$value", new BsonDocument("$ifNull", new BsonArray { "$$this." + field, new BsonArray() })
-                }) }
-        });
-
     [HttpGet("owners")]
     public async Task<object> Owners([FromServices] UserMappingService mappings)
     {
         return (await mappings.GetAllUserMappingsAsync()).Select(mapping =>
-            new { mapping.SteamId, mapping.Username, mapping.Nickname });
+            new { mapping.SteamId, username = string.IsNullOrWhiteSpace(mapping.Nickname) ? mapping.Username : mapping.Nickname });
     }
 
     [HttpGet("filters")]
     public async Task<object> Filters(CancellationToken cancellationToken)
     {
-        return (await cache.GetOrCreateAsync(FiltersCacheKey, async entry =>
+        return await changes.Read("catalog-facets", async () =>
         {
-            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5);
             var genres = await DistinctValues("genres.description", cancellationToken);
             var categories = await DistinctValues("categories.description", cancellationToken);
             var owners = await DistinctValues("ownedBy.steamId", cancellationToken);
             return new { genres, categories, owners };
-        }))!;
+        });
     }
 
     private async Task<string[]> DistinctValues(string field, CancellationToken cancellationToken)
     {
-        using var cursor = await _games.DistinctAsync<string>(field, Builders<GameDetails>.Filter.Empty,
+        // A multikey index may yield BSON undefined for an empty owner array.
+        // Accept valid labels even if an older document contains a mixed array.
+        using var cursor = await _games.DistinctAsync<BsonValue>(field, Builders<GameDetails>.Filter.Type(field, BsonType.String),
             cancellationToken: cancellationToken);
-        return (await cursor.ToListAsync(cancellationToken)).Where(value => !string.IsNullOrEmpty(value))
+        return (await cursor.ToListAsync(cancellationToken)).Where(value => value.IsString)
+            .Select(value => value.AsString).Where(value => !string.IsNullOrWhiteSpace(value))
             .Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
@@ -240,9 +275,10 @@ public class CatalogController(IMongoClient client, IMemoryCache cache, SteamSto
             { "appid", 1 }, { "name", 1 }, { "shortDescription", 1 }, { "headerImage", 1 },
             { "platformName", 1 }, { "librarySource", 1 },
             { "manualOwnerNames", LibraryGame.IfMissing("manualOwnerNames", "$manualOwners.name") },
-            { "mergedAppIds", "$variants.appid" }, { "editionCount", ArraySize("$variantIds") },
-            { "priceStore", 1 }, { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 }, { "ownedBy", 1 },
-            { "partyPlay", 1 },
+            { "mergedAppIds", "$variants.appid" }, { "editionCount", ArraySize("$variants") },
+            { "matchedAppId", 1 }, { "priceExpiry", 1 }, { "priceStore", 1 }, { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 },
+            { "ownedBy.steamId", 1 }, { "ownedBy.epicId", 1 },
+            { "partyPlay", 1 }, { "editRevision", 1 },
             { "ownerCount", OwnerCount },
             { "priceMissing", new BsonDocument("$cond", new BsonArray
                 { new BsonDocument("$or", new BsonArray { priced, free }), 0, 1 }) },

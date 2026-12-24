@@ -1,8 +1,7 @@
 namespace NerdHub.Models;
 
 /// <summary>
-/// Optional filtering and paging for the game list. Every field is optional, so the
-/// default request still returns the whole list and existing clients are unaffected.
+/// Optional filtering and bounded paging for the legacy game list.
 /// </summary>
 public class GameListQuery
 {
@@ -15,6 +14,7 @@ public class GameListQuery
     /// <summary>Number of games to skip. Ignored when zero or negative.</summary>
     public int Skip { get; set; }
 
-    /// <summary>Maximum games to return. Ignored when zero or negative, meaning "all".</summary>
+    /// <summary>Maximum games to return. Defaults to 100 and caps at 200.</summary>
     public int Take { get; set; }
+    internal int PageSize => Take > 0 ? Math.Min(Take, 200) : 100;
 }

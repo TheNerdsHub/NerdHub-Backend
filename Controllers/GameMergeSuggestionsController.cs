@@ -11,7 +11,7 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Route("api/Games/merge-suggestions")]
 [Authorize(Policy = Access.Admin)]
-public sealed class GameMergeSuggestionsController(IMongoClient client, GameMerges merges) : ControllerBase
+public sealed class GameMergeSuggestionsController(IMongoClient client, GameMerges merges, CatalogReview review, CatalogChanges changes) : ControllerBase
 {
     private const int DefaultPageSize = 20;
     private const int MaxPageSize = 100;
@@ -22,15 +22,7 @@ public sealed class GameMergeSuggestionsController(IMongoClient client, GameMerg
     [HttpGet]
     public async Task<object> Get([FromQuery] int page, [FromQuery] int? pageSize, CancellationToken token)
     {
-        var state = await merges.Read(token);
-        var games = await _games.Find(Builders<GameDetails>.Filter.Empty)
-            .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Name)
-                .Include(game => game.Appid).Include(game => game.PlatformName).Include(game => game.LibrarySource)
-                .Include(game => game.LibraryGameKey).Include(game => game.ManualFields)
-                .Include(game => game.IsPlayniteImport).Include(game => game.NeedsSteamMetadata))
-            .ToListAsync(token);
-        var dismissed = await _dismissals.Find(Builders<GameMergeDismissal>.Filter.Empty).ToListAsync(token);
-        var matches = GameMergeSuggestions.Find(games, state, dismissed);
+        var matches = await review.Matches(token);
         var size = Math.Clamp(pageSize ?? DefaultPageSize, 1, MaxPageSize);
         var lastPage = Math.Max(1, (matches.Count - 1) / size + 1);
         page = Math.Clamp(page, 1, lastPage);
@@ -60,6 +52,7 @@ public sealed class GameMergeSuggestionsController(IMongoClient client, GameMerg
         {
             // Another administrator already dismissed this pair.
         }
+        changes.Publish();
         return NoContent();
     }
 }

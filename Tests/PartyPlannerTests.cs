@@ -1,0 +1,147 @@
+using Microsoft.Extensions.Configuration;
+using NerdHub.Models;
+using NerdHub.Services;
+
+namespace NerdHub.Tests;
+
+public class PartyPlannerTests
+{
+    private static readonly SteamStoreRegion Region = new(new ConfigurationBuilder().Build());
+    private static readonly DateTime Now = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly PartyRequest Pair = new(["1", "2"], 2, 2, 0);
+    private static GameDetails Game(string name, params string[] owners) => new()
+    {
+        Name = name, Appid = 100, PartyPlay = new(2, 4, false),
+        OwnedBy = new OwnedBy { SteamId = [.. owners] }
+    };
+
+    [Fact]
+    public void UnverifiedRequiresSharedOwnershipAndNeverOverridesKnownLimits()
+    {
+        var game = Game("Unknown", "1", "2");
+        game.PartyPlay = null;
+        var discover = Pair with { IncludeUnverified = true };
+        Assert.Empty(PartyPlanner.Rank([game], new(), Pair, Region, Now));
+        var match = Assert.Single(PartyPlanner.Rank([game], new(), discover, Region, Now));
+        Assert.True(match.Mode.Unverified);
+        Assert.Null(match.Mode.MaxPlayers);
+        Assert.Empty(PartyPlanner.Rank([game], new(), discover with { Mods = "only" }, Region, Now));
+        Assert.Empty(PartyPlanner.Rank([game], new(), discover with { Store = "GOG" }, Region, Now));
+        Assert.Empty(PartyPlanner.Rank([game], new(), discover with { TargetSize = 3 }, Region, Now));
+        game.PartyPlay = new(null, null, false) { Solo = true };
+        Assert.Empty(PartyPlanner.Rank([game], new(), discover, Region, Now));
+    }
+
+    [Fact]
+    public void LimitedDiscordResultsRetainRequestedFallbacks()
+    {
+        var verified = Game("A", "1", "2");
+        var other = Game("B", "1", "2");
+        var mixed = Game("C", "1", "2");
+        mixed.OwnedBy!.LibraryOwners = [new("1", "Steam"), new("2", "GOG")];
+        var unknown = Game("D", "1", "2");
+        unknown.PartyPlay = null;
+        var ranked = PartyPlanner.Rank([verified, other, mixed, unknown], new(),
+            Pair with { IncludeUnverified = true, AllowUnknown = true }, Region, Now);
+        var shown = Controllers.GameLookupController.Examples(ranked, 3);
+        Assert.Equal(new[] { "A", "C", "D" }, shown.Select(game => game.Name));
+        Assert.True(shown[1].CompatibilityUnknown);
+        Assert.True(shown[2].Mode.Unverified);
+    }
+
+    [Fact]
+    public void SoloGameCanBeModOnlyWithoutAnyStoreCategory()
+    {
+        var game = Game("Modded", "1", "2");
+        game.PartyPlay = new(null, null, false, new(2, true) { Name = "Co-op", MinPlayers = 2 });
+        var result = Assert.Single(PartyPlanner.Rank([game], new(), Pair, Region, Now));
+        Assert.True(result.Mode.Mod!.AllPlayers);
+        Assert.Equal("Co-op", result.Mode.Mod.Name);
+        Assert.Empty(PartyPlanner.Rank([game], new(), Pair with { Mods = "off" }, Region, Now));
+        Assert.Empty(PartyPlanner.Rank([game], new(), Pair with { TargetSize = 3 }, Region, Now));
+        game.PartyPlay = new(null, null, false) { Solo = true };
+        Assert.Empty(PartyPlanner.Rank([game], new(), Pair, Region, Now));
+    }
+
+    [Fact]
+    public void LegacyModAppliesOnlyAboveNativeMaximumAndHonorsHost()
+    {
+        var game = Game("Legacy", "1");
+        game.PartyPlay = new(2, 4, true, new(8, false));
+        Assert.Null(Assert.Single(PartyPlanner.Rank([game], new(), Pair, Region, Now)).Mode.Mod);
+        var six = Pair with { PartySize = 6, TargetSize = 6 };
+        var match = Assert.Single(PartyPlanner.Rank([game], new(), six, Region, Now));
+        Assert.Equal("1", match.HostSteamId);
+        Assert.Equal(5, match.Mode.MinPlayers);
+        Assert.False(match.Mode.Mod!.AllPlayers);
+        Assert.Empty(PartyPlanner.Rank([game], new(), six with { TargetSize = 9 }, Region, Now));
+        game.PartyPlay = game.PartyPlay with { Connection = "local" };
+        Assert.Empty(PartyPlanner.Rank([game], new(), six, Region, Now));
+        Assert.Single(PartyPlanner.Rank([game], new(), six with { InPerson = true }, Region, Now));
+    }
+
+    [Fact]
+    public void StoresAndEditionsOnlyPoolWhenDeclaredCompatible()
+    {
+        var steam = Game("First", "1");
+        var gog = Game("Second", "2");
+        gog.Appid = null;
+        gog.LibrarySource = "GOG";
+        var state = new GameMergeState();
+        state.Join(gog.Id, steam.Id, "Admin", Now);
+        Assert.Empty(PartyPlanner.Rank([steam, gog], state, Pair, Region, Now));
+        steam.PartyPlay = steam.PartyPlay! with { EditionIds = [gog.Id.ToString()] };
+        Assert.Empty(PartyPlanner.Rank([steam, gog], state, Pair, Region, Now));
+        Assert.True(Assert.Single(PartyPlanner.Rank([steam, gog], state,
+            Pair with { AllowUnknown = true }, Region, Now)).CompatibilityUnknown);
+        steam.PartyPlay = steam.PartyPlay with { Stores = ["Steam", "GOG"] };
+        var match = Assert.Single(PartyPlanner.Rank([steam, gog], state, Pair, Region, Now));
+        Assert.Equal(steam.Id, match.Id);
+        Assert.Equal(2, match.OwnerSteamIds.Length);
+        steam.PartyPlay = steam.PartyPlay with { Stores = ["Steam"] };
+        Assert.Empty(PartyPlanner.Rank([steam, gog], state, Pair with { AllowUnknown = true }, Region, Now));
+    }
+
+    [Fact]
+    public void ACompatibleCurrentSaleCanFillAGapButRanksBelowOwnedGames()
+    {
+        var sale = Game("Deal", "1");
+        sale.Metacritic = new() { Score = 98 };
+        sale.PriceObservation = new(PriceObservation.Priced, "us", Now);
+        sale.PriceOverview = new() { Currency = "USD", Final = 2500 };
+        var offer = new StoreOffer(new("GOG", "id", null, 2),
+            new() { Currency = "USD", Final = 999, DiscountPercent = 60 }, Now.AddDays(1));
+        sale.UsPrices = new(Now, false, [offer]);
+        GameOffers.Describe(sale, Region, Now);
+        Assert.Equal("GOG", sale.BestOffer!.Store);
+        Assert.Equal(2500, sale.SteamOffer!.Price!.Final);
+        var buyers = Pair with { MaxBuyers = 1 };
+        Assert.Empty(PartyPlanner.Rank([sale], new(), buyers, Region, Now));
+        sale.PartyPlay = sale.PartyPlay! with { Stores = ["Steam", "GOG"] };
+        Assert.Empty(PartyPlanner.Rank([sale], new(), Pair, Region, Now));
+        var owned = Game("Owned", "1", "2");
+        var result = PartyPlanner.Rank([sale, owned], new(), buyers, Region, Now);
+        Assert.Equal(owned.Id, result.First().Id);
+        Assert.Equal("GOG", result.Last().BestOffer!.Store);
+        Assert.Equal(["2"], result.Last().MissingSteamIds);
+        Assert.Empty(PartyPlanner.Rank([sale], new(), buyers, Region, Now.AddDays(1)));
+        sale.UsPrices = sale.UsPrices with { Stale = true };
+        Assert.Empty(PartyPlanner.Rank([sale], new(), buyers, Region, Now));
+        offer.Price.Currency = "CAD";
+        sale.UsPrices = sale.UsPrices with { Stale = false };
+        Assert.Empty(PartyPlanner.Rank([sale], new(), buyers, Region, Now));
+    }
+
+    [Fact]
+    public void SelectedSystemsAndStoreRestrictActualCopies()
+    {
+        var game = Game("Crossplay", "1", "2");
+        game.Platforms = new() { Windows = true, Linux = true };
+        game.OwnedBy!.LibraryOwners = [new("1", "Steam"), new("2", "GOG")];
+        game.PartyPlay = game.PartyPlay! with { Stores = ["Steam", "GOG"] };
+        var plan = Pair with { Systems = ["Windows", "Linux"] };
+        Assert.Single(PartyPlanner.Rank([game], new(), plan, Region, Now));
+        Assert.Empty(PartyPlanner.Rank([game], new(), plan with { Systems = ["Mac"] }, Region, Now));
+        Assert.Empty(PartyPlanner.Rank([game], new(), plan with { Store = "Steam" }, Region, Now));
+    }
+}

@@ -1,0 +1,29 @@
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
+using MongoDB.Bson.Serialization.Attributes;
+
+namespace NerdHub.Models;
+
+// Only display values belong here. Provider identity and sync permissions stay in UserMappings.
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record PlatformHandle(
+    [param: MaxLength(80)] string? Username,
+    [param: MaxLength(2048)] string? Url);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ProfileEdit(
+    [property: JsonRequired] long Revision,
+    string DisplayName,
+    Dictionary<string, PlatformHandle> Platforms);
+
+public sealed record MemberProfile(
+    [property: BsonId] string Id,
+    long Revision,
+    string DisplayName,
+    Dictionary<string, PlatformHandle> Platforms)
+{
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LinkedAccounts? Accounts { get; init; }
+}
+
+public sealed record LinkedAccounts(string SteamId, string Username, string? DiscordId);

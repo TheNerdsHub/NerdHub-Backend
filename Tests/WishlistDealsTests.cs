@@ -1,0 +1,81 @@
+using Microsoft.Extensions.Configuration;
+using NerdHub.Models;
+using NerdHub.Services;
+
+namespace NerdHub.Tests;
+
+public class WishlistDealsTests
+{
+    private static readonly DateTime Now = new(2026, 1, 2, 1, 0, 0, DateTimeKind.Utc);
+    private static readonly SteamStoreRegion Region = new(new ConfigurationBuilder().Build());
+    private static readonly PriceWatch Watch = new("member", new(1, true, "USD", "us", "UTC", null, null, [new(42, 500)]), []);
+    private static GameDetails Game() => new()
+    {
+        Appid = 42, PartyPlay = new(2, 4, false),
+        PriceObservation = new(PriceObservation.Priced, "us", Now, Now),
+        PriceOverview = new() { Currency = "USD", Final = 500 },
+        UsPrices = new(Now, false, [new(new("GOG", "sku", null, 1), new() { Currency = "USD", Final = 250 }, Now.AddHours(2))])
+    };
+
+    private static PriceWatch Check(PriceWatch watch, GameDetails game, DateTime? time = null)
+    {
+        var now = time ?? Now;
+        return PriceAlerts.Evaluate(watch,
+            new() { [42] = new(42, "Test", true, ["Player"], Now, WishlistDeals.Offers(game, Region, now)) }, now, Region);
+    }
+
+    [Fact]
+    public void CheaperOffersMustBeCompatibleAndExpireEvenIfTheCatalogIsUnchanged()
+    {
+        var game = Game();
+        Assert.Equal("Steam", Assert.Single(Check(Watch, game).Inbox).Store);
+        game.PartyPlay = game.PartyPlay! with { Stores = ["GOG", "Steam"] };
+        Assert.Equal("GOG", Assert.Single(Check(Watch, game).Inbox).Store);
+        Assert.Equal("Steam", Assert.Single(Check(Watch, game, Now.AddHours(2)).Inbox).Store);
+        Assert.Empty(Check(Watch, game, Now.AddHours(49)).Inbox);
+        Assert.Empty(Check(Watch with { Settings = Watch.Settings with { Enabled = false } }, game).Inbox);
+        Assert.Empty(Check(Watch with { Settings = Watch.Settings with { Currency = "GBP" } }, game).Inbox);
+        Assert.Empty(Check(Watch with { Settings = Watch.Settings with { Targets = [new(42, 249)] } }, game).Inbox);
+    }
+
+    [Fact]
+    public void AnObservationTimeChangeDoesNotNotifyTwice()
+    {
+        var game = Game();
+        var saved = Check(Watch, game);
+        game.PriceObservation = new(PriceObservation.Priced, "us", Now.AddMinutes(10), Now.AddMinutes(10));
+        Assert.Same(saved, Check(saved, game, Now.AddHours(1)));
+        game.PriceOverview!.Final = 400;
+        Assert.Equal([400m, 500m], Check(saved, game, Now.AddHours(1)).Inbox.Select(alert => alert.Amount));
+    }
+
+    [Fact]
+    public void RepeatedSteamSaleCanNotifyAfterAConfirmedHigherPrice()
+    {
+        var game = Game();
+        var first = Check(Watch, game);
+        Assert.Single(first.Inbox);
+        game.PriceOverview!.Final = 1200;
+        var high = Check(first, game, Now.AddMinutes(10));
+        Assert.Single(high.Inbox);
+        game.PriceOverview.Final = 500;
+        Assert.Equal(2, Check(high, game, Now.AddMinutes(20)).Inbox.Length);
+    }
+
+    [Fact]
+    public void WatchPausesAcrossCountriesEvenWithSameCurrency()
+    {
+        var foreign = Watch with { Settings = Watch.Settings with { Country = "ec" } };
+        Assert.Same(foreign, Check(foreign, Game()));
+    }
+
+    [Theory]
+    [InlineData("UTC", 1380, 420, 6)]
+    [InlineData("America/New_York", 1200, 1320, 2)]
+    public void QuietHoursUseLocalTimeAndRecheckAtTheEnd(string zone, int start, int end, int hours)
+    {
+        var watch = Watch with { Settings = Watch.Settings with { TimeZoneId = zone, QuietFrom = start, QuietUntil = end } };
+        Assert.Same(watch, Check(watch, Game()));
+        Assert.Single(Check(watch, Game(), Now.AddHours(hours)).Inbox);
+    }
+}

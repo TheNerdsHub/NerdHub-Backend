@@ -4,7 +4,7 @@ namespace NerdHub.Services.Interfaces
 {
     public interface IProgressTracker
     {
-        void SetProgress(string operationId, int progress, string phase, string message);
+        void SetProgress(string operationId, int progress, string phase, string message, int? processed = null, int? total = null, string? provider = null);
 
         /// <summary>
         /// Flags an operation as waiting on a rate limit without disturbing how far it has

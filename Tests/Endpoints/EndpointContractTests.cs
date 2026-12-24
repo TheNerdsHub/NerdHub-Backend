@@ -23,22 +23,39 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Version/health", "public", 200, null },
         { "GET", "/api/Version/ready", "public", 200, null },
         { "GET", "/api/Version/releases", "public", 200, null },
+        { "GET", "/api/profile", "session", 200, null },
+        { "PUT", "/api/profile", "session", 200, """{"displayName":"New name","revision":0,"platforms":{}}""" },
         { "GET", "/api/session", "public", 200, null },
         { "GET", "/api/session/login", "public", 302, null },
         { "POST", "/api/session/logout", "session", 200, null },
+        { "POST", "/api/party/plan", "session", 400, "{}" },
+        { "POST", "/api/party/shortlists", "session", 400, "{}" },
+        { "GET", "/api/party/shortlists", "member-bot", 200, null },
+        { "GET", "/api/party/review", "admin", 200, null },
+        { "POST", "/api/party/suggestions", "session", 400, "{}" },
+        { "DELETE", "/api/party/suggestions/{id}", "admin", 409, null },
+        { "GET", "/api/library-reviews", "admin", 200, null },
+        { "GET", "/api/library-reviews/{id}", "admin", 404, null },
+        { "POST", "/api/library-reviews/{id}/keep", "admin", 409, """{"gameId":"0123456789abcdef01234567","revision":1}""" },
         { "GET", "/api/catalog", "public", 200, null },
         { "GET", "/api/brackets", "member-bot", 200, null },
         { "GET", "/api/brackets/{id}", "member-bot", 404, null },
+        { "DELETE", "/api/brackets/{id}", "admin", 404, null },
         { "POST", "/api/brackets", "admin", 201, """{"name":"Duel","size":2,"rounds":["Final"],"teams":["A","B"]}""" },
         { "PUT", "/api/brackets/{id}/winner", "admin-bot", 404, """{"match":1,"winner":"A","revision":0}""" },
+        { "GET", "/api/brackets/{id}/standings", "session", 404, null },
         { "GET", "/api/brackets/{id}/picks", "session", 404, null },
         { "PUT", "/api/brackets/{id}/picks", "session", 404, """{"match":1,"winner":"A","revision":0}""" },
         { "GET", "/api/catalog/featured", "public", 200, null },
         { "GET", "/api/catalog/owners", "public", 200, null },
+        { "GET", "/api/catalog/revision", "public", 200, null },
         { "GET", "/api/catalog/filters", "public", 200, null },
-        { "GET", "/api/Games", "public", 200, null },
+        { "GET", "/api/Games", "admin-bot", 200, null },
         { "POST", "/api/Games/manual", "admin", 201, null },
         { "POST", "/api/Games/merge", "admin", 400, "{}" },
+        { "POST", "/api/Games/merge-preview", "admin", 400, "[]" },
+        { "GET", "/api/Games/merge-history", "admin", 200, null },
+        { "POST", "/api/Games/undo-merge", "admin", 400, "{}" },
         { "GET", "/api/Games/merge-suggestions", "admin", 200, null },
         { "POST", "/api/Games/merge-suggestions/dismiss", "admin", 400, "{}" },
         { "GET", "/api/Games/metadata/unlinked", "admin", 200, null },
@@ -57,9 +74,9 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/Games/playnite", "admin", 400, null },
         { "GET", "/api/Games/by-id/{id}", "public", 404, null },
         { "GET", "/api/Games/by-id/{id}/cover", "public", 404, null },
-        { "POST", "/api/Games/by-id/{id}/title", "admin", 404, """{"name":"Cleaned title"}""" },
-        { "POST", "/api/Games/by-id/{id}/details", "admin", 404, """{"notes":"Emulator setup"}""" },
-        { "POST", "/api/Games/by-id/{id}/party-play", "admin", 400, """{"partyPlay":{"minPlayers":9,"maxPlayers":4,"singleCopy":false}}""" },
+        { "POST", "/api/Games/by-id/{id}/title", "admin", 404, """{"expectedRevision":0,"name":"Cleaned title"}""" },
+        { "POST", "/api/Games/by-id/{id}/details", "admin", 404, """{"expectedRevision":0,"notes":"Emulator setup"}""" },
+        { "POST", "/api/Games/by-id/{id}/party-play", "admin", 400, """{"expectedRevision":0,"partyPlay":{"minPlayers":9,"maxPlayers":4,"singleCopy":false}}""" },
         { "DELETE", "/api/Games/by-id/{id}", "admin", 404, null },
         { "POST", "/api/Games/blacklist", "admin", 400, "0" },
         { "GET", "/api/Games/blacklist", "admin", 200, null },
@@ -70,7 +87,10 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/steam/games/{appId}/achievements", "public", 404, null },
         { "GET", "/api/steam/games/{appId}/achievement-progress", "member-bot", 404, null },
         { "GET", "/api/steam/wishlists", "member-bot", 200, null },
-        { "POST", "/api/Games/get-usernames", "public", 200, "[]" },
+        { "GET", "/api/wishlist-deals", "session", 200, null },
+        { "GET", "/api/wishlist-deals/alerts", "session", 200, null },
+        { "PUT", "/api/wishlist-deals/alerts", "session", 400, "{}" },
+        { "POST", "/api/Games/get-usernames", "admin-bot", 200, "[]" },
         { "GET", "/api/Games/get-all-usernames", "admin-bot", 200, null },
         { "POST", "/api/Games/add-or-update-user-mapping", "admin", 200,
             """{"steamId":"76561198000000001","username":"Unit fixture","discordId":"123"}""" },
@@ -84,6 +104,9 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/game-lookup", "admin-bot", 400, null },
         { "GET", "/api/game-lookup/random", "admin-bot", 404, null },
         { "POST", "/api/game-lookup/shared", "admin-bot", 200, "{}" },
+        { "GET", "/api/update-jobs", "admin", 200, null },
+        { "POST", "/api/update-jobs/{operationId}/cancel", "admin", 404, null },
+        { "POST", "/api/update-jobs/{operationId}/retry", "admin", 404, null },
         { "POST", "/api/update-jobs", "admin", 202, """{"kind":"prices"}""" },
         { "POST", "/api/update-jobs/{operationId}/blacklist", "admin", 404, "[123]" },
         { "GET", "/api/update-jobs/{operationId}", "admin", 404, null },
@@ -92,7 +115,8 @@ public sealed class EndpointContractTests : IDisposable
         { "PUT", "/api/scheduled-tasks/{id}", "admin", 404, ScheduleBody },
         { "POST", "/api/scheduled-tasks/{id}/enabled", "admin", 404, """{"enabled":false}""" },
         { "DELETE", "/api/scheduled-tasks/{id}", "admin", 404, null },
-        { "GET", "/api/Quotes", "member-bot", 200, null },
+        { "GET", "/api/Games/providers", "admin", 200, null },
+        { "GET", "/api/Quotes", "admin-bot", 200, null },
         { "GET", "/api/Quotes/page", "member-bot", 200, null },
         { "GET", "/api/Quotes/filters", "member-bot", 200, null },
         { "GET", "/api/Quotes/random", "member-bot", 404, null },
@@ -113,7 +137,10 @@ public sealed class EndpointContractTests : IDisposable
         foreach (var actor in Enum.GetValues<Actor>())
         {
             using var client = await _host.ClientAsync(actor);
-            using var response = await Send(client, method, path, body);
+            var botQuote = actor == Actor.Bot && path.StartsWith("/api/Quotes", StringComparison.Ordinal);
+            using var response = await Send(client, method,
+                botQuote && method == "GET" ? path + "?guildId=71" : path,
+                botQuote && method == "POST" ? """{"quoteText":"Unit fixture","guildId":"71"}""" : body);
             var status = ExpectedStatus(access, actor, allowedStatus);
             Assert.True((int)response.StatusCode == status,
                 $"{method} {path} as {actor}: expected {status}, got {(int)response.StatusCode}. " +
@@ -139,13 +166,18 @@ public sealed class EndpointContractTests : IDisposable
         foreach (var row in Routes)
         {
             var path = ExamplePath((string)row[1]!);
-            var expected = path is "/api/session/login" or "/api/session/logout" ? 404 : (int)row[3]!;
+            var expected = path switch
+            {
+                "/api/session/login" or "/api/session/logout" => 404,
+                "/api/profile" or "/api/wishlist-deals/alerts" => 401,
+                _ => (int)row[3]!
+            };
             using var response = await Send(client, (string)row[0]!, path, (string?)row[4]);
             Assert.True((int)response.StatusCode == expected, $"{path}: expected {expected}, got {response.StatusCode}");
         }
 
         using var bot = await host.ClientAsync(Actor.Bot);
-        using var capture = await Send(bot, "POST", "/api/Quotes", """{"quoteText":"Fixture"}""");
+        using var capture = await Send(bot, "POST", "/api/Quotes", """{"quoteText":"Fixture","guildId":"71"}""");
         Assert.Equal(201, (int)capture.StatusCode);
         using var denied = await Send(bot, "POST", "/api/Games/add-or-update-user-mapping", "{}");
         Assert.Equal(401, (int)denied.StatusCode);
@@ -185,11 +217,13 @@ public sealed class EndpointContractTests : IDisposable
     }
 
     [Theory]
+    [InlineData("PUT", "/api/profile", """{"displayName":"New name","revision":0,"platforms":{}}""")]
     [InlineData("POST", "/api/session/logout", null)]
     [InlineData("POST", "/api/update-jobs", """{"kind":"prices"}""")]
     [InlineData("POST", "/api/scheduled-tasks", ScheduleBody)]
     [InlineData("POST", "/api/Quotes", """{"quoteText":"Blocked"}""")]
     [InlineData("DELETE", "/api/Quotes/0123456789abcdef01234567", null)]
+    [InlineData("DELETE", "/api/brackets/0123456789abcdef01234567", null)]
     [InlineData("POST", "/api/Games/get-usernames", "[]")]
     [InlineData("POST", "/api/Games/manual", null)]
     public async Task CookieAuthenticatedWritesRequireCsrf(string method, string path, string? body)

@@ -2,6 +2,16 @@ namespace NerdHub.Models
 {
     public class UpdateGamePricesResult
     {
+        public int SteamBatches { get; set; }
+        public int AttemptedWrites { get; set; }
+        public int ConfirmedWrites { get; set; }
+        public int FailedWriteBatches { get; set; }
+        public List<int> ConflictedAppIds { get; set; } = [];
+        public int StoreGamesChecked { get; set; }
+        public int StoreAttemptedWrites { get; set; }
+        public int StoreConfirmedWrites { get; set; }
+        public int StoreConflicts { get; set; }
+        public List<string> FailedGameIds { get; set; } = [];
         public int StoreBatchFailures { get; set; }
         public int TotalGamesCount { get; set; }
         public int UpdatedGamesCount { get; set; }

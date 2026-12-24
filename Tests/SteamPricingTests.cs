@@ -67,7 +67,7 @@ public class SteamPricingTests
     public void ImportNormalizesSteamIdsWithoutConvertingThemToFloatingPoint()
     {
         Assert.Equal(["76561198000000001", "76561198000000002"],
-            SteamService.ParseSteamIds(" 76561198000000001, 76561198000000002 ,76561198000000001"));
-        Assert.Throws<ArgumentException>(() => SteamService.ParseSteamIds("76561198000000001&other=true"));
+            SteamLibrarySync.ParseSteamIds(" 76561198000000001, 76561198000000002 ,76561198000000001"));
+        Assert.Throws<ArgumentException>(() => SteamLibrarySync.ParseSteamIds("76561198000000001&other=true"));
     }
 }

@@ -1,0 +1,51 @@
+using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using NerdHub.Authentication;
+using NerdHub.Models;
+using NerdHub.Services;
+
+namespace NerdHub.Controllers;
+
+[ApiController, Route("api/wishlist-deals")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts alerts, SteamStoreRegion region,
+    IConfiguration settings) : ControllerBase
+{
+    [HttpGet, Authorize(Policy = Access.Member)]
+    public async Task<WishlistDealsPage> Read(CancellationToken token, [StringLength(120)] string? search = null,
+        bool shared = false, bool sales = false, [StringLength(80)] string? store = null, [Range(1, 100000)] int page = 1)
+    {
+        const int pageSize = 24;
+        var rows = (await deals.Load(null, token)).Values;
+        var stores = rows.SelectMany(game => game.Offers.Select(item => item.Offer.Store))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
+        var matches = rows.Where(game => (!shared || game.Interested.Length > 1) &&
+                (string.IsNullOrWhiteSpace(search) || game.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                (!sales && string.IsNullOrEmpty(store) || game.Offers.Any(item =>
+                    (string.IsNullOrEmpty(store) || item.Offer.Store.Equals(store, StringComparison.OrdinalIgnoreCase)) &&
+                    (!sales || item.Fresh && (item.Offer.Price?.DiscountPercent > 0 || item.Offer.Status == PriceObservation.Free)))))
+            .OrderByDescending(game => game.Interested.Length).ThenBy(game => game.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(game => game.AppId).ToArray();
+        return new(matches.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), matches.Length,
+            pageSize, stores, region.Currency, region.Country);
+    }
+
+    public sealed record WatchResponse(PriceWatchEdit Settings, PriceAlert[] Inbox, string CurrentCountry, string CurrentCurrency);
+    private WatchResponse ResponseFor(PriceWatch watch) =>
+        new(watch.Settings, watch.Inbox, region.Country, region.Currency);
+
+    [HttpGet("alerts"), Authorize]
+    public async Task<WatchResponse> ReadAlerts(CancellationToken token) =>
+        ResponseFor(await alerts.Get(MemberKey.For(User, settings), token));
+
+    [HttpPut("alerts"), Authorize, RequestSizeLimit(16 * 1024)]
+    public async Task<ActionResult<WatchResponse>> Save(PriceWatchEdit edit, CancellationToken token)
+    {
+        if (edit.Currency != region.Currency || edit.Country != region.Country)
+            return BadRequest("The store region changed. Reload your price alerts to review your targets.");
+        var result = await alerts.Save(MemberKey.For(User, settings), edit, token);
+        if (result == null) return Conflict("Your price alerts changed. Reload before saving.");
+        return ResponseFor(result);
+    }
+}

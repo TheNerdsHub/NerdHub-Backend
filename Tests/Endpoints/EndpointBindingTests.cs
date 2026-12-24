@@ -141,6 +141,7 @@ public sealed class EndpointBindingTests : IDisposable
         using var client = await _host.ClientAsync(Actor.Bot);
         using var response = await client.PostAsJsonAsync("/api/Quotes", new Dictionary<string, object>
         {
+            ["GUILDID"] = "71",
             ["QUOTETEXT"] = $"{value} Café 🌙",
             ["MESSAGEID"] = value.ToString(),
             [suffix] = new { nested = new[] { 1, 2 } },

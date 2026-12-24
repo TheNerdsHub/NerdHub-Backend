@@ -9,26 +9,24 @@ namespace NerdHub.Services
 {
     public class SteamService
     {
-        private readonly IConfiguration _configuration;
         private readonly IMongoCollection<GameDetails> _games;
         private readonly IMongoCollection<BlacklistedAppId> _blacklistedAppIdsCollection;
         private readonly ILogger<SteamService> _logger;
-        private readonly ISteamRateLimiter _rateLimiter;
+        private readonly SteamHttp _http;
         private readonly IProgressTracker _progressTracker;
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly SteamStoreRegion _region;
         private readonly GameMerges _merges;
         private static readonly JsonSerializerOptions SteamJsonOptions = SteamJson.Options;
 
-        public SteamService(IConfiguration configuration, IMongoClient client, ILogger<SteamService> logger,
-            IProgressTracker progressTracker, IHttpClientFactory httpClientFactory, ISteamRateLimiter rateLimiter,
+        public SteamService(IMongoClient client, ILogger<SteamService> logger,
+            IProgressTracker progressTracker, IHttpClientFactory httpClientFactory, SteamHttp http,
             SteamStoreRegion region, GameMerges merges)
         {
-            _configuration = configuration;
             _logger = logger;
             _progressTracker = progressTracker;
             _httpClientFactory = httpClientFactory;
-            _rateLimiter = rateLimiter;
+            _http = http;
             _region = region;
             _merges = merges;
             var database = client.GetDatabase("NH-Games");
@@ -54,49 +52,11 @@ namespace NerdHub.Services
         public async Task<HashSet<int>> GetBlacklistAsync(CancellationToken token) =>
             (await _blacklistedAppIdsCollection.Find(_ => true).Project(entry => entry.AppId).ToListAsync(token)).ToHashSet();
 
-        internal async Task<string> FetchWithRetryAndRateLimitAsync(HttpClient client, string url,
-            string? operationId, CancellationToken token)
-        {
-            const int maxAttempts = 4;
-            for (var attempt = 1; ; attempt++)
-            {
-                TimeSpan backoff;
-                try
-                {
-                    using var lease = await _rateLimiter.AcquireAsync(token);
-                    using var response = await client.GetAsync(url, token);
-                    if (response.IsSuccessStatusCode)
-                        return await response.Content.ReadAsStringAsync(token);
-
-                    var status = (int)response.StatusCode;
-                    var transient = status is 429 or 500 or 502 or 503 or 504;
-                    if (!transient || attempt == maxAttempts)
-                        throw new HttpRequestException($"Steam returned HTTP {status}.", null, response.StatusCode);
-
-                    var hint = response.Headers.RetryAfter?.Delta ??
-                        (response.Headers.RetryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
-                    backoff = status == 429 ? RetryBackoff.Calculate(attempt, hint) : TimeSpan.FromSeconds(attempt * 2);
-                    if (status == 429 && operationId is not null)
-                        _progressTracker.ReportRateLimited(operationId, "Steam rate limit. Waiting to retry.", backoff.TotalSeconds);
-                }
-                catch (HttpRequestException ex) when (ex.StatusCode is null && attempt < maxAttempts)
-                {
-                    backoff = TimeSpan.FromSeconds(attempt);
-                }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested && attempt < maxAttempts)
-                {
-                    backoff = TimeSpan.FromSeconds(attempt);
-                }
-
-                await Task.Delay(backoff, token);
-            }
-        }
-
-        private async Task<(GameDetails? Game, bool StoreLookupFailed)> FetchGameDetailsAsync(HttpClient client, int appId, string operationId,
+        internal async Task<(GameDetails? Game, bool StoreLookupFailed)> FetchGameDetailsAsync(HttpClient client, int appId, string operationId,
             CancellationToken token)
         {
             var url = $"https://store.steampowered.com/api/appdetails?appids={appId}&l=english&cc={_region.Country}";
-            var response = await FetchWithRetryAndRateLimitAsync(client, url, operationId, token);
+            var response = await _http.GetAsync(client, url, operationId, token);
             using var json = JsonDocument.Parse(response);
             if (json.RootElement.ValueKind != JsonValueKind.Object ||
                 !json.RootElement.TryGetProperty(appId.ToString(System.Globalization.CultureInfo.InvariantCulture), out var raw))
@@ -115,143 +75,6 @@ namespace NerdHub.Services
             return (game, false);
         }
 
-        public async Task<UpdateOwnedGamesResult> UpdateOwnedGamesAsync(string steamIds, bool overrideExisting,
-            List<int>? appIdsToUpdate, string operationId, CancellationToken token = default)
-        {
-            var accounts = ParseSteamIds(steamIds);
-            var selected = appIdsToUpdate?.ToHashSet();
-            var result = new UpdateOwnedGamesResult();
-            var client = _httpClientFactory.CreateClient("steam");
-            var apiKey = _configuration["Steam:ApiKey"];
-            if (string.IsNullOrWhiteSpace(apiKey))
-                throw new InvalidOperationException("A Steam Web API key is required to import libraries.");
-
-            var owners = new Dictionary<int, Dictionary<string, UserPlaytimeData?>>();
-            for (var index = 0; index < accounts.Length; index++)
-            {
-                var account = accounts[index];
-                try
-                {
-                    var input = new Dictionary<string, object>
-                    {
-                        ["steamid"] = ulong.Parse(account, System.Globalization.CultureInfo.InvariantCulture),
-                        ["include_played_free_games"] = true
-                    };
-                    if (selected is { Count: > 0 }) input["appids_filter"] = selected.Order().ToArray();
-                    var query = Uri.EscapeDataString(JsonSerializer.Serialize(input));
-                    var url = $"https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key={Uri.EscapeDataString(apiKey)}&input_json={query}";
-                    var body = await FetchWithRetryAndRateLimitAsync(client, url, operationId, token);
-                    var library = JsonSerializer.Deserialize<SteamOwnedGamesResponse>(body, SteamJsonOptions)?.Response;
-                    if (library?.GameCount is null && (library?.Games?.Count ?? 0) == 0)
-                        result.InaccessibleLibraries.Add(account);
-                    else if (library?.Games is null || library.Games.Count == 0)
-                        result.EmptyLibraries.Add(account);
-                    else
-                    {
-                        foreach (var entry in library.Games)
-                        {
-                            if (entry.AppId is not (> 0) || selected is not null && !selected.Contains(entry.AppId.Value))
-                                continue;
-                            if (!owners.TryGetValue(entry.AppId.Value, out var accountsForGame))
-                                owners[entry.AppId.Value] = accountsForGame = [];
-                            accountsForGame[account] = entry.PlaytimeForever is not null ? entry.ToPlaytimeData() : null;
-                        }
-                    }
-                }
-                catch (Exception ex) when (!token.IsCancellationRequested)
-                {
-                    _logger.LogWarning(ex, "Could not import the Steam library for {SteamId}.", account);
-                    result.FailedLibraries.Add(account);
-                }
-
-                _progressTracker.SetProgress(operationId, 10 * (index + 1) / accounts.Length, "Fetching Owned Games",
-                    $"Checked {index + 1} of {accounts.Length} Steam libraries.");
-            }
-
-            var blacklist = await GetBlacklistAsync(token);
-            result.TotalGamesCount = owners.Count;
-            var processed = 0;
-            var filter = Builders<GameDetails>.Filter;
-            foreach (var batch in owners.Chunk(100))
-            {
-                var ids = batch.Select(entry => (int?)entry.Key);
-                var existing = (await _games.Find(filter.In(game => game.Appid, ids))
-                    .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Appid)
-                        .Include(game => game.OwnedBy).Include(game => game.PlaytimeByUser)
-                        .Include(game => game.NeedsSteamMetadata).Include(game => game.ManualPlaytimeMinutes))
-                    .ToListAsync(token)).ToDictionary(game => game.Appid!.Value);
-                var writes = new List<WriteModel<GameDetails>>();
-                foreach (var (appId, playtime) in batch)
-                {
-                    if (blacklist.Contains(appId))
-                    {
-                        result.SkippedDueToBlacklist.Add(appId);
-                        result.SkippedGamesCount++;
-                        continue;
-                    }
-
-                    var hasGame = existing.TryGetValue(appId, out var current);
-                    GameDetails? metadata = null;
-                    if (!hasGame || overrideExisting || current?.NeedsSteamMetadata == true)
-                    {
-                        try { (metadata, _) = await FetchGameDetailsAsync(client, appId, operationId, token); }
-                        catch (Exception ex) when (!token.IsCancellationRequested)
-                        { _logger.LogWarning(ex, "Could not retrieve Store metadata for {AppId}.", appId); }
-                        if (metadata is null)
-                        {
-                            result.FailedToFetchGameDetails.Add(appId);
-                            result.FailedGamesCount++;
-                            if (!hasGame) continue;
-                        }
-                    }
-
-                    if (metadata is null && current is not null && playtime.All(entry =>
-                            current.OwnedBy?.SteamId?.Contains(entry.Key) == true &&
-                            (entry.Value is null || current.PlaytimeByUser?.TryGetValue(entry.Key, out var prior) == true &&
-                            prior.IsPlaynite != true && prior.Equals(entry.Value with
-                            {
-                                PlaytimeForever = current.ManualPlaytimeMinutes?.GetValueOrDefault(
-                                    entry.Key, entry.Value.PlaytimeForever) ?? entry.Value.PlaytimeForever
-                            }))))
-                    {
-                        result.SkippedGamesCount++;
-                        continue;
-                    }
-
-                    var fields = metadata is null ? new BsonDocument() : MetadataFields(metadata);
-                    fields["LastModifiedTime"] = new BsonDocument("$literal", DateTime.UtcNow.ToString("o"));
-                    fields["ownedBy"] = LibraryGame.WithOwners(playtime.Keys);
-                    var reportedPlaytime = playtime.Where(entry => entry.Value is not null)
-                        .Select(entry => new KeyValuePair<string, UserPlaytimeData>(entry.Key, entry.Value!)).ToList();
-                    if (reportedPlaytime.Count > 0)
-                        fields["PlaytimeByUser"] = MergeSteamPlaytime(reportedPlaytime);
-                    writes.Add(new UpdateOneModel<GameDetails>(filter.Eq(game => game.Appid, appId),
-                        new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) }))
-                    { IsUpsert = metadata is not null });
-                }
-
-                if (writes.Count > 0)
-                {
-                    var saved = await _games.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, token);
-                    result.UpdatedGamesCount += checked((int)saved.ModifiedCount + saved.Upserts.Count);
-                }
-                processed += batch.Length;
-                _progressTracker.SetProgress(operationId, 10 + 89 * processed / owners.Count, "Processing Games",
-                    $"Processed {processed} of {owners.Count} distinct games.");
-            }
-
-            return result;
-        }
-
-        internal static string[] ParseSteamIds(string value)
-        {
-            var accounts = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Distinct(StringComparer.Ordinal).ToArray();
-            if (accounts.Length == 0 || accounts.Any(id => id.Length != 17 || !id.All(char.IsAsciiDigit)))
-                throw new ArgumentException("Enter one or more valid 17-digit Steam IDs.");
-            return accounts;
-        }
-
         public async Task<UpdateGamePricesResult> UpdateAllGameInfoAsync(string operationId, int? appId = null,
             CancellationToken token = default)
         {
@@ -263,12 +86,12 @@ namespace NerdHub.Services
         internal Task<UpdateGamePricesResult> UpdatePendingGameInfoAsync(string operationId, List<int> ids, CancellationToken token) =>
             UpdateGameInfoBatchAsync(operationId, ids, true, token);
 
-        private async Task<UpdateGamePricesResult> UpdateGameInfoBatchAsync(string operationId, IReadOnlyList<int> ids,
+        internal async Task<UpdateGamePricesResult> UpdateGameInfoBatchAsync(string operationId, IReadOnlyList<int> ids,
             bool pendingOnly, CancellationToken token)
         {
             var blacklist = await GetBlacklistAsync(token);
             var result = new UpdateGamePricesResult { TotalGamesCount = ids.Count };
-            var client = _httpClientFactory.CreateClient("steam");
+            using var client = _httpClientFactory.CreateClient("steam");
             foreach (var id in ids)
             {
                 try
@@ -346,7 +169,7 @@ namespace NerdHub.Services
         {
             var url = $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(title)}&l=english&cc={_region.Country}";
             using var client = _httpClientFactory.CreateClient("steam");
-            var body = await FetchWithRetryAndRateLimitAsync(client, url, operationId, token);
+            var body = await _http.GetAsync(client, url, operationId, token);
             return JsonSerializer.Deserialize<SteamTitleSearch>(body, JsonDefaults.CreateResponseOptions());
         }
 
@@ -362,6 +185,7 @@ namespace NerdHub.Services
             document.Remove("_id");
             document.Remove("appid");
             document.Remove("ownedBy");
+            document.Remove("ownerLinks");
             document.Remove("PlaytimeByUser");
             document.Remove("partyPlay");
             if (game.PriceObservation?.Status == PriceObservation.Failed)
@@ -381,19 +205,6 @@ namespace NerdHub.Services
             fields["needsSteamMetadata"] = "$$REMOVE";
             return fields;
         }
-
-        private static BsonDocument MergeSteamPlaytime(IEnumerable<KeyValuePair<string, UserPlaytimeData>> playtime) =>
-            new("$mergeObjects", new BsonArray
-            {
-                "$PlaytimeByUser",
-                new BsonDocument(playtime.Select(entry => new BsonElement(entry.Key,
-                    new BsonDocument("$mergeObjects", new BsonArray
-                    {
-                        LibraryGame.Literal(entry.Value.ToBsonDocument()),
-                        new BsonDocument("playtime_forever", LibraryGame.IfMissing(
-                            "manualPlaytimeMinutes." + entry.Key, entry.Value.PlaytimeForever))
-                    }))))
-            });
 
         internal static readonly ProjectionDefinition<GameDetails> ListProjection =
             Builders<GameDetails>.Projection
@@ -415,6 +226,7 @@ namespace NerdHub.Services
                 .Include(g => g.Metacritic)
                 .Include(g => g.ReleaseDate)
                 .Include(g => g.OwnedBy)
+                .Include(g => g.OwnerLinks)
                 .Include(g => g.ManualOwners)
                 .Include(g => g.PlaytimeByUser)
                 .Include(g => g.LastModifiedTime)
@@ -446,17 +258,13 @@ namespace NerdHub.Services
 
                 var paging = query.Skip is > 0 || query.Take is > 0;
                 if (query.Skip is > 0) find = find.Skip(query.Skip);
-                if (query.Take is > 0) find = find.Limit(query.Take);
+                find = find.Limit(query.PageSize);
 
                 var games = await find.ToListAsync(cancellationToken);
-                if (state.Parents.Count > 0)
-                    foreach (var game in games.Where(game => state.Contains(game.Id)))
-                        await _merges.Combine(game, state, cancellationToken);
+                if (state.Parents.Count > 0) await _merges.CombinePage(games, state, cancellationToken);
 
-                // Only worth a separate count when the caller is paging; otherwise the
-                // result *is* the whole set, and counting would add a second scan to the
-                // most frequently requested endpoint.
-                var totalCount = paging
+                // The first partial page already contains every match.
+                var totalCount = paging || games.Count == query.PageSize
                     ? await _games.CountDocumentsAsync(filter, cancellationToken: cancellationToken)
                     : games.Count;
 
@@ -505,96 +313,5 @@ namespace NerdHub.Services
         }
 
         public Task<GameDetails?> GetPlaytimeAsync(int appId, CancellationToken token) => GetGameByIdAsync(appId, token);
-
-        public async Task<UpdateGamePricesResult> UpdateAllGamePricesAsync(string operationId, int batchSize = 400,
-            CancellationToken token = default)
-        {
-            var query = Builders<GameDetails>.Filter;
-            var client = _httpClientFactory.CreateClient("steam");
-            var games = await _games.Find(game => game.Appid > 0).SortBy(game => game.Appid)
-                .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Appid)
-                    .Include(game => game.IsFree).Include(game => game.PriceOverview).Include(game => game.PriceObservation))
-                .ToListAsync(token);
-            var result = new UpdateGamePricesResult { TotalGamesCount = games.Count };
-            var blacklist = await GetBlacklistAsync(token);
-            result.SkippedDueToBlacklist = games.Select(game => game.Appid!.Value).Where(blacklist.Contains).ToList();
-            result.SkippedAppIds.AddRange(result.SkippedDueToBlacklist);
-            var processed = result.SkippedAppIds.Count;
-
-            foreach (var batch in games.Where(game => !blacklist.Contains(game.Appid!.Value)).Chunk(batchSize))
-            {
-                var ids = string.Join(",", batch.Select(game => game.Appid));
-                JsonDocument? document = null;
-                try
-                {
-                    var url = $"https://store.steampowered.com/api/appdetails?appids={ids}&filters=price_overview&cc={_region.Country}";
-                    document = JsonDocument.Parse(await FetchWithRetryAndRateLimitAsync(client, url, operationId, token));
-                }
-                catch (Exception ex) when (!token.IsCancellationRequested)
-                {
-                    _logger.LogWarning(ex, "Could not retrieve a Steam price batch of {Count} games.", batch.Length);
-                }
-
-                using (document)
-                {
-                    if (document?.RootElement.ValueKind != JsonValueKind.Object) result.FailedBatchCount++;
-                    var writes = new List<WriteModel<GameDetails>>();
-                    foreach (var existing in batch)
-                    {
-                        var id = existing.Appid!.Value;
-                        var (price, status) = document is null ? (null, PriceObservation.Failed) :
-                            SteamPrices.Read(document.RootElement, id, existing.IsFree == true, _region.Currency);
-                        var failed = status == PriceObservation.Failed;
-                        if (failed)
-                        {
-                            result.FailedGamesCount++;
-                            result.FailedAppIds.Add(id);
-                            if (document is not null && SteamPrices.StoreLookupFailed(document.RootElement, id))
-                                result.StoreLookupFailures.Add(id);
-                            if (existing.PriceOverview is not null) status = PriceObservation.Stale;
-                        }
-                        else if (status == PriceObservation.Free) result.FreeGamesCount++;
-                        else if (status == PriceObservation.Unavailable) result.UnavailableGamesCount++;
-
-                        var checkedAt = DateTime.UtcNow;
-                        var observation = new PriceObservation(status,
-                            failed ? existing.PriceObservation?.Country : _region.Country, checkedAt,
-                            failed ? existing.PriceObservation?.ObservedAt : checkedAt);
-                        var wasChanged = existing.PriceObservation?.Status != status ||
-                            existing.PriceObservation?.Country != observation.Country || (!failed && !SamePrice(existing.PriceOverview, price));
-                        var update = Builders<GameDetails>.Update.Set(game => game.PriceObservation, observation);
-                        if (!failed) update = update.Set(game => game.PriceOverview, price);
-                        if (wasChanged) update = update.Set(game => game.LastModifiedTime, DateTime.UtcNow.ToString("o"));
-                        // Compare the observation version to avoid overwriting a newer metadata refresh.
-                        var filter = query.Eq(game => game.Appid, id) &
-                            (existing.PriceObservation is null
-                                ? query.Eq(game => game.PriceObservation, null)
-                                : query.Eq("priceObservation.checkedAt", existing.PriceObservation.CheckedAt));
-                        writes.Add(new UpdateOneModel<GameDetails>(filter, update));
-                        if (!failed)
-                        {
-                            if (wasChanged) result.UpdatedAppIds.Add(id);
-                            else result.SkippedAppIds.Add(id);
-                        }
-                    }
-
-                    await _games.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, token);
-                }
-
-                processed += batch.Length;
-                _progressTracker.SetProgress(operationId, 99 * processed / games.Count, "Updating Prices",
-                    $"Processed {processed} of {games.Count} Steam games.");
-            }
-
-            result.UpdatedGamesCount = result.UpdatedAppIds.Count;
-            result.SkippedGamesCount = result.SkippedAppIds.Count;
-            return result;
-        }
-
-        private static bool SamePrice(PriceOverview? first, PriceOverview? second) =>
-            first is null ? second is null : second is not null && first.Currency == second.Currency &&
-            first.Initial == second.Initial && first.Final == second.Final &&
-            first.DiscountPercent == second.DiscountPercent &&
-            first.InitialFormatted == second.InitialFormatted && first.FinalFormatted == second.FinalFormatted;
     }
 }

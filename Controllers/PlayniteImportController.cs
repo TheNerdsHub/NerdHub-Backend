@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.VisualBasic.FileIO;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -16,8 +15,8 @@ namespace NerdHub.Controllers;
 [Route("api/Games/playnite")]
 [Authorize(Policy = Access.Admin)]
 public sealed class PlayniteImportController(
-    IMongoClient mongo, UserMappingService users, SteamService steam, IMemoryCache cache,
-    ManualGameBlacklist manualBlacklist) : ControllerBase
+    IMongoClient mongo, UserMappingService users, SteamService steam, CatalogChanges changes,
+    ManualGameBlacklist manualBlacklist, CatalogReview review, LibraryReconciliation reconciliation, TimeProvider clock) : ControllerBase
 {
     private const int MaxFileBytes = 4 * 1024 * 1024;
     private const int MaxRequestBytes = MaxFileBytes + 64 * 1024;
@@ -58,6 +57,9 @@ public sealed class PlayniteImportController(
             approvedRows.Add(row);
         }
 
+        // Build without blocking administrative writes. Recheck the revision in
+        // the gate and use exact identity upserts for concurrent imports.
+        if (parsed.Games.Count > 0) await review.ImportIndex(token);
         await manualBlacklist.Mutations.WaitAsync(token);
         try { return Ok(await SaveImport(parsed, steamId, approvedRows, token)); }
         finally { manualBlacklist.Mutations.Release(); }
@@ -71,20 +73,11 @@ public sealed class PlayniteImportController(
             ? await steam.GetBlacklistAsync(token) : [];
         var blockedLibraryKeys = await manualBlacklist.LibraryKeys(entries.Select(game => game.Identity.Key).OfType<string>(), token);
         var games = mongo.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
-        var index = new PlayniteDuplicateIndex();
-        if (entries.Count > 0)
-        {
-            var catalog = await games.Find(Builders<GameDetails>.Filter.Empty).SortBy(game => game.Id)
-                .Project<GameDetails>(Builders<GameDetails>.Projection
-                    .Include(game => game.Id).Include(game => game.Name).Include(game => game.Appid)
-                    .Include(game => game.LibraryGameKey).Include(game => game.LibrarySource)
-                    .Include(game => game.PlatformName))
-                .ToListAsync(token);
-            foreach (var game in catalog)
-                index.Add(game.Name ?? "", game.LibrarySource, game.PlatformName, game.Appid, game.LibraryGameKey, game.Id);
-        }
-
-        var now = DateTime.UtcNow.ToString("o");
+        var catalog = entries.Count > 0 ? await review.ImportIndex(token) : new PlayniteDuplicateIndex();
+        var additions = new PlayniteDuplicateIndex();
+        var started = clock.GetUtcNow().UtcDateTime;
+        var now = started.ToString("o");
+        var imported = new List<LibraryGame>();
         var writes = new List<WriteModel<GameDetails>>();
         var duplicates = new List<DuplicateReview>();
         var reviewCount = 0;
@@ -100,9 +93,10 @@ public sealed class PlayniteImportController(
                 blockedManualRows++;
                 continue;
             }
-            if (!index.ContainsIdentity(game.Identity))
+            if (!catalog.ContainsIdentity(game.Identity) && !additions.ContainsIdentity(game.Identity))
             {
-                var candidates = approvedRows.Contains(game.Row) ? [] : index.Find(game.Name);
+                var candidates = approvedRows.Contains(game.Row) ? [] : catalog.Find(game.Name)
+                    .Concat(additions.Find(game.Name)).Distinct().Take(3).ToArray();
                 if (candidates.Length > 0)
                 {
                     reviewCount++;
@@ -111,13 +105,15 @@ public sealed class PlayniteImportController(
                             game.Platform, candidates));
                     continue;
                 }
-                index.Add(game.Name, game.Identity.Source, game.Platform, game.Identity.AppId, game.Identity.Key);
+                additions.Add(game.Name, game.Identity.Source, game.Platform, game.Identity.AppId, game.Identity.Key);
             }
+            imported.Add(game.Identity);
             writes.Add(CreateWrite(game, steamId, now));
         }
 
         if (writes.Count > 0)
         {
+            var before = await reconciliation.Owned([steamId], token, imported: imported);
             try { await games.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, token); }
             catch (MongoBulkWriteException<GameDetails> ex) when (
                 ex.WriteConcernError is null && ex.WriteErrors.Count > 0 &&
@@ -127,7 +123,8 @@ public sealed class PlayniteImportController(
                 // account to the existing documents and keeps their higher-priority fields.
                 await games.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, token);
             }
-            finally { cache.Remove(CatalogController.FiltersCacheKey); }
+            finally { changes.Publish(); }
+            await reconciliation.Playnite(steamId, started, before, imported, token);
         }
 
         var skipped = parsed.DuplicateRows + parsed.MissingIdentityRows + blockedSteamRows + blockedManualRows + reviewCount;
@@ -215,7 +212,7 @@ public sealed class PlayniteImportController(
             { "name", Refresh("name", game.Name) },
             { "type", LibraryGame.IfMissing("type", "game") },
             { "isPlayniteImport", LibraryGame.IfMissing("isPlayniteImport", newGame) },
-            { "ownedBy", LibraryGame.WithOwners([owner]) },
+            { "ownedBy", LibraryGame.WithOwners([owner], game.Identity.Source) },
             { "LastModifiedTime", LibraryGame.Literal(now) }
         };
         if (game.Identity.AppId is not null)

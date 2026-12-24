@@ -17,6 +17,8 @@
   <ItemGroup>
     <Compile Remove="Tests/**" />
     <Content Remove="Tests/**" />
+    <!-- The API supplies config.js at runtime. Never publish the development placeholder. -->
+    <Content Remove="wwwroot/config.js" />
     <None Remove="Tests/**" />
     <EmbeddedResource Remove="Tests/**" />
   </ItemGroup>
@@ -27,6 +29,8 @@
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.10" />
     <!-- Pinned above the transitive 2.0.0, which carries GHSA-v5pm-xwqc-g5wc (patched in 2.7.5). -->
     <PackageReference Include="Microsoft.OpenApi" Version="2.11.0" />
+    <!-- Minimum patched version for the transitive dependency in GHSA-jhxf-6qff-p2jg. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="MongoDB.Driver" Version="3.10.0" />
     <PackageReference Include="Scalar.AspNetCore" Version="2.16.16" />
     <PackageReference Include="SkiaSharp" Version="4.156.3" />

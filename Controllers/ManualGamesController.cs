@@ -2,7 +2,6 @@ using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Caching.Memory;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using NerdHub.Authentication;
@@ -13,9 +12,16 @@ namespace NerdHub.Controllers;
 
 [ApiController]
 [Route("api/Games")]
-public sealed class ManualGamesController(IMongoClient client, UserMappingService users, IMemoryCache cache, GameMerges merges,
+public sealed class ManualGamesController(IMongoClient client, UserMappingService users, CatalogChanges changes, GameMerges merges,
     ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock) : ControllerBase
 {
+    [Authorize(Policy = Access.Admin)]
+    [HttpGet("providers")]
+    public ProviderAvailability Providers([FromServices] SteamSocialService social, [FromServices] IConfiguration config) =>
+        new(igdb.Enabled, social.IsConfigured, !string.IsNullOrWhiteSpace(config["Itad:ApiKey"]));
+
+    public sealed record ProviderAvailability(bool Igdb, bool SteamLibraries, bool ItadPrices);
+
     private const int MaxOwners = 100;
     private const int MaxPlaytimeMinutes = 10_000_000;
     private const int MaxRequestBytes = GameCover.MaxUploadBytes + 128 * 1024;
@@ -157,8 +163,8 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             {
                 var saved = await SaveLinked(game, library, existingId, steamFields, igdbMatch, token);
                 if (saved is null)
-                    return Conflict("The NerdHub game is missing or already has a different ID for this library.");
-                cache.Remove(CatalogController.FiltersCacheKey);
+                    return Conflict("The game changed, is missing or has a different library ID. Refresh and try again.");
+                changes.Publish();
                 return Ok(saved);
             }
             catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
@@ -172,18 +178,20 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         }
 
         await _games.InsertOneAsync(game, cancellationToken: token);
-        cache.Remove(CatalogController.FiltersCacheKey);
+        changes.Publish();
         return CreatedAtAction(nameof(Get), new { id = game.Id.ToString() }, game);
     }
 
-    private Task<GameDetails> SaveLinked(GameDetails game, LibraryGame? library, ObjectId? existingId,
+    private async Task<GameDetails?> SaveLinked(GameDetails game, LibraryGame? library, ObjectId? existingId,
         BsonDocument? steamFields, IgdbGame? igdbMatch, CancellationToken token)
     {
         var filters = Builders<GameDetails>.Filter;
         var filter = existingId is ObjectId id ? filters.Eq(item => item.Id, id)
             : igdbMatch is not null ? filters.Eq(item => item.IgdbId, igdbMatch.Id) : library!.Filter;
+        var allowInsert = existingId is null;
         var fields = new BsonDocument
         {
+            { "editRevision", NextRevision() },
             { "type", LibraryGame.IfMissing("type", "game") },
             { "LastModifiedTime", LibraryGame.Literal(game.LastModifiedTime) }
         };
@@ -239,10 +247,27 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         if (manualFields.Count > 0) fields["manualFields"] = MarkManual(manualFields);
 
         if (game.OwnedBy?.SteamId is { Count: > 0 } steamIds)
-            fields["ownedBy"] = LibraryGame.WithOwners(steamIds);
+            fields["ownedBy"] = LibraryGame.WithOwners(steamIds, library?.Source);
 
         if (game.ManualOwners is { Count: > 0 } namedOwners)
-            fields["manualOwners"] = LibraryGame.Literal(new BsonArray(namedOwners.Select(owner => owner.ToBsonDocument())));
+        {
+            // Compare using the same Unicode rules as the form and combined detail.
+            // A concurrent edit must never be silently overwritten by this addition.
+            var stored = await _games.Find(filter).Project<GameDetails>(Builders<GameDetails>.Projection
+                .Include(item => item.ManualOwners).Include(item => item.EditRevision)).FirstOrDefaultAsync(token);
+            if (stored is null)
+            {
+                if (!allowInsert) return null;
+                filter &= filters.Exists(item => item.ManualOwners, false) & Revision(0);
+            }
+            else
+            {
+                allowInsert = false;
+                filter &= filters.Eq(item => item.Id, stored.Id) & Revision(stored.EditRevision);
+            }
+            var owners = AddOwners(stored?.ManualOwners ?? [], namedOwners);
+            fields["manualOwners"] = LibraryGame.Literal(new BsonArray(owners.Select(owner => owner.ToBsonDocument())));
+        }
 
         if (game.PlaytimeByUser is { Count: > 0 } playtime)
         {
@@ -271,25 +296,62 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         stages.Add(new("$set", fields));
         if (igdbMatch is not null) stages.Add(new("$set", GameMetadataController.MetadataFields(igdbMatch, clock.GetUtcNow())));
         var update = new PipelineUpdateDefinition<GameDetails>(stages.ToArray());
-        return _games.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<GameDetails>
+        return await _games.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<GameDetails>
         {
-            IsUpsert = existingId is null,
+            IsUpsert = allowInsert,
             ReturnDocument = ReturnDocument.After,
             Projection = Builders<GameDetails>.Projection.Exclude(item => item.ManualCover)
         }, token);
+    }
+
+    internal static List<ManualGameOwner> AddOwners(IEnumerable<ManualGameOwner> existing,
+        IEnumerable<ManualGameOwner> additions)
+    {
+        var owners = new Dictionary<string, ManualGameOwner>(StringComparer.OrdinalIgnoreCase);
+        foreach (var owner in existing.Concat(additions))
+        {
+            if (!owners.TryGetValue(owner.Name, out var saved)) owners.Add(owner.Name, owner);
+            else if (owner.PlaytimeMinutes.HasValue)
+                owners[owner.Name] = saved with { PlaytimeMinutes = owner.PlaytimeMinutes };
+        }
+        return owners.Values.ToList();
+    }
+
+    private static FilterDefinition<GameDetails> Revision(long value)
+    {
+        var filters = Builders<GameDetails>.Filter;
+        var exact = filters.Eq(item => item.EditRevision, value);
+        return value == 0 ? exact | filters.Exists(item => item.EditRevision, false) : exact;
+    }
+
+    private static BsonDocument NextRevision() =>
+        new("$add", new BsonArray { LibraryGame.IfMissing("editRevision", 0L), 1L });
+
+    private async Task<IActionResult> Commit(ObjectId id, long revision, UpdateDefinition<GameDetails> update,
+        CancellationToken token, ObjectId? expectedRoot = null, IEnumerable<string>? compatibleEditions = null)
+    {
+        switch (await merges.Edit(id, Revision(revision), update, token, expectedRoot, compatibleEditions))
+        {
+            case GameMerges.MergeResult.Missing: return NotFound("This game is no longer in the catalog.");
+            case GameMerges.MergeResult.Stale: return Conflict("This game changed or was merged. Reload before saving again.");
+            default:
+                changes.Publish();
+                return NoContent();
+        }
     }
 
     private static BsonDocument MarkManual(BsonArray fields) => new("$setUnion", new BsonArray
         { LibraryGame.IfMissing("manualFields", new BsonArray()), fields });
 
     [HttpGet("by-id/{id}")]
+    [ProducesResponseType<GameDetailResponse>(200)]
     public async Task<IActionResult> Get(string id, CancellationToken token)
     {
         if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
         var game = await _games.Find(item => item.Id == gameId)
             .Project<GameDetails>(Builders<GameDetails>.Projection.Exclude(item => item.ManualCover))
             .FirstOrDefaultAsync(token);
-        return game is null ? NotFound() : Ok(await merges.Combine(game, await merges.Read(token), token));
+        return game is null ? NotFound() : Ok(new GameDetailResponse(await merges.Combine(game, await merges.Read(token), token)));
     }
 
     [HttpPost("merge")]
@@ -300,12 +362,12 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             source == target)
             return BadRequest("Choose two different games.");
 
-        switch (await merges.Merge(source, target, token))
+        switch (await merges.Merge(source, target, token, User.Identity?.Name ?? "Admin", request.ExpectedRevision))
         {
             case GameMerges.MergeResult.Missing: return NotFound("One of the games is no longer in the catalog.");
             case GameMerges.MergeResult.Stale: return Conflict("The games changed. Search the catalog again before merging.");
             default:
-                cache.Remove(CatalogController.FiltersCacheKey);
+                changes.Publish();
                 return NoContent();
         }
     }
@@ -333,15 +395,13 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
 
         var fields = new BsonDocument
         {
+            { "editRevision", NextRevision() },
             { "name", LibraryGame.Literal(title) },
             { "manualFields", MarkManual(new BsonArray { "name" }) },
             { "LastModifiedTime", DateTime.UtcNow.ToString("o") }
         };
         var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
-        var result = await _games.UpdateOneAsync(game => game.Id == gameId, update, cancellationToken: token);
-        if (result.MatchedCount == 0) return NotFound("This game is no longer in the catalog.");
-        cache.Remove(CatalogController.FiltersCacheKey);
-        return NoContent();
+        return await Commit(gameId, edit.ExpectedRevision, update, token);
     }
 
     [HttpPost("by-id/{id}/details")]
@@ -364,16 +424,47 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         SetText("platformName", edit.PlatformName);
         SetText("shortDescription", edit.ShortDescription);
         SetText("notes", edit.Notes, isManual: false);
+        if (edit.OwnerLinks is { } links)
+        {
+            if (links.Count > MaxOwners) return BadRequest($"Add up to {MaxOwners} owner links.");
+            var normalized = new List<OwnerLink>();
+            var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var link in links)
+            {
+                var steamId = link?.SteamId?.Trim();
+                var platform = link?.Platform?.Trim();
+                if (steamId is not { Length: 17 } || !steamId.All(char.IsAsciiDigit))
+                    return BadRequest("Choose a linked account for each owner.");
+                if (platform is not { Length: > 0 and <= 80 } || platform.Any(char.IsControl))
+                    return BadRequest("Enter an ownership platform of up to 80 characters.");
+                if (!unique.Add(steamId + ":" + platform))
+                    return BadRequest("Each owner and platform combination can only be added once.");
+                normalized.Add(new OwnerLink(steamId, platform));
+            }
+            var ids = normalized.Select(link => link.SteamId).Distinct().ToArray();
+            if (ids.Length > 0 && (await users.GetUserMappingsAsync(ids, token)).Count != ids.Length)
+                return BadRequest("One or more linked owners no longer exist. Refresh the page and try again.");
+
+            fields["ownerLinks"] = LibraryGame.LinkDocuments(normalized);
+            fields["ownedBy"] = LibraryGame.WithEditorLinks(normalized);
+        }
+        if (edit.RemoveNamedOwners is { Count: > 0 } remove)
+        {
+            if (remove.Count > MaxOwners || remove.Any(name => string.IsNullOrWhiteSpace(name) || name.Length > 80))
+                return BadRequest("Choose valid named owners to remove.");
+            fields["manualOwners"] = new BsonDocument("$filter", new BsonDocument
+            {
+                { "input", LibraryGame.IfMissing("manualOwners", new BsonArray()) },
+                { "cond", new BsonDocument("$not", new BsonArray
+                    { new BsonDocument("$in", new BsonArray { "$$this.name", LibraryGame.Literal(new BsonArray(remove)) }) }) }
+            });
+        }
         if (fields.ElementCount == 0) return BadRequest("Enter a change to save.");
         if (manualFields.Count > 0) fields["manualFields"] = MarkManual(manualFields);
         fields["LastModifiedTime"] = clock.GetUtcNow().UtcDateTime.ToString("o");
-        var state = await merges.Read(token);
-        if (state.Root(gameId) != gameId) return Conflict("This game was merged. Reload its details before editing.");
+        fields["editRevision"] = NextRevision();
         var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
-        var result = await _games.UpdateOneAsync(game => game.Id == gameId, update, cancellationToken: token);
-        if (result.MatchedCount == 0) return NotFound("This game is no longer in the catalog.");
-        cache.Remove(CatalogController.FiltersCacheKey);
-        return NoContent();
+        return await Commit(gameId, edit.ExpectedRevision, update, token);
     }
 
     [HttpPost("by-id/{id}/party-play")]
@@ -383,11 +474,14 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
         var updates = Builders<GameDetails>.Update;
         var profile = edit.PartyPlay;
+        var root = gameId;
+        if (edit.ExpectedRootId != null && !ObjectId.TryParse(edit.ExpectedRootId, out root))
+            return BadRequest("Invalid title ID.");
+        var editions = (profile?.EditionIds ?? []).Concat(profile?.Mod?.EditionIds ?? []);
         var update = profile is null
             ? updates.Unset(game => game.PartyPlay)
             : updates.Set(game => game.PartyPlay, profile);
-        var result = await _games.UpdateOneAsync(game => game.Id == gameId, update, cancellationToken: token);
-        return result.MatchedCount == 0 ? NotFound() : NoContent();
+        return await Commit(gameId, edit.ExpectedRevision, update.Inc(game => game.EditRevision, 1L), token, root, editions);
     }
 
     [HttpDelete("by-id/{id}")]
@@ -399,28 +493,36 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         if (result == GameMerges.MergeResult.Missing) return NotFound();
         if (result == GameMerges.MergeResult.Stale) return Conflict("This game is part of a merged title.");
 
-        cache.Remove(CatalogController.FiltersCacheKey);
+        changes.Publish();
         return NoContent();
     }
 }
 
-public sealed record GameMergeRequest(string? SourceId, string? TargetId);
+public sealed record GameMergeRequest(string? SourceId, string? TargetId, long? ExpectedRevision = null);
 
-public sealed class GameTitleEdit
+public abstract class VersionedEdit
+{
+    [JsonRequired, Range(0, long.MaxValue)] public long ExpectedRevision { get; set; }
+}
+
+public sealed class GameTitleEdit : VersionedEdit
 {
     [StringLength(200)] public string? Name { get; set; }
 }
 
-public sealed class GameDetailsEdit
+public sealed class GameDetailsEdit : VersionedEdit
 {
+    public List<string>? RemoveNamedOwners { get; set; }
     [StringLength(200)] public string? Name { get; set; }
     [StringLength(80)] public string? PlatformName { get; set; }
     [StringLength(4000)] public string? ShortDescription { get; set; }
     [StringLength(12000)] public string? Notes { get; set; }
+    public List<OwnerLink>? OwnerLinks { get; set; }
 }
 
-public sealed class PartyPlayEdit
+public sealed class PartyPlayEdit : VersionedEdit
 {
+    public string? ExpectedRootId { get; set; }
     [JsonRequired] public PartyPlay? PartyPlay { get; set; }
 }
 
