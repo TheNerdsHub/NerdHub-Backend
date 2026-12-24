@@ -94,6 +94,7 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Games/get-all-usernames", "admin-bot", 200, null },
         { "POST", "/api/Games/add-or-update-user-mapping", "admin", 200,
             """{"steamId":"76561198000000001","username":"Unit fixture","discordId":"123"}""" },
+        { "PUT", "/api/Games/accounts/{steamId}/primary", "admin", 404, """{"primarySteamId":null}""" },
         { "POST", "/api/Games/update-game-info/{appid}", "admin", 404, null },
         { "POST", "/api/Games/update-owned-games", "admin", 200, "\"" + SteamId + "\"" },
         { "POST", "/api/Games/start-update", "admin", 200, "\"" + SteamId + "\"" },
@@ -156,6 +157,7 @@ public sealed class EndpointContractTests : IDisposable
 
     private static string ExamplePath(string route) => route.Replace("{appid}", "200").Replace("{appId}", "200")
             .Replace("{operationId}", "missing-job").Replace("{guildId}", "71")
+            .Replace("{steamId}", SteamId)
             .Replace("{id}", "0123456789abcdef01234567");
 
     [Fact]

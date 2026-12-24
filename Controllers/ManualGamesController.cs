@@ -351,7 +351,10 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         var game = await _games.Find(item => item.Id == gameId)
             .Project<GameDetails>(Builders<GameDetails>.Projection.Exclude(item => item.ManualCover))
             .FirstOrDefaultAsync(token);
-        return game is null ? NotFound() : Ok(new GameDetailResponse(await merges.Combine(game, await merges.Read(token), token)));
+        if (game is null) return NotFound();
+        var combined = await merges.Combine(game, await merges.Read(token), token);
+        (await users.ReadIdentitiesAsync(token)).Collapse(combined);
+        return Ok(new GameDetailResponse(combined));
     }
 
     [HttpPost("merge")]
@@ -477,7 +480,8 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         var root = gameId;
         if (edit.ExpectedRootId != null && !ObjectId.TryParse(edit.ExpectedRootId, out root))
             return BadRequest("Invalid title ID.");
-        var editions = (profile?.EditionIds ?? []).Concat(profile?.Mod?.EditionIds ?? []);
+        var editions = (profile?.EditionIds ?? []).Concat(profile?.Mod?.EditionIds ?? [])
+            .Concat((profile?.AdditionalModes ?? []).SelectMany(mode => mode.EditionIds ?? []));
         var update = profile is null
             ? updates.Unset(game => game.PartyPlay)
             : updates.Set(game => game.PartyPlay, profile);

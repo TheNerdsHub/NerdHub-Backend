@@ -26,4 +26,10 @@ public sealed record MemberProfile(
     public LinkedAccounts? Accounts { get; init; }
 }
 
-public sealed record LinkedAccounts(string SteamId, string Username, string? DiscordId);
+public sealed record LinkedAccounts(string SteamId, string Username, string? DiscordId)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LinkedSteamAccount[]? SteamAccounts { get; init; }
+}
+
+public sealed record LinkedSteamAccount(string SteamId, string Username);

@@ -148,6 +148,7 @@ public sealed class EndpointBehaviorTests : IDisposable
     [Theory]
     [InlineAutoData("name", "name", true)]
     [InlineAutoData("appid", "appid", false)]
+    [InlineAutoData("playtime", "totalPlaytimeMinutes", true)]
     [InlineAutoData("price", "priceMissing", true)]
     [InlineAutoData("discount", "comparableDiscount", false)]
     [InlineAutoData("lastModified", "LastModifiedTime", true)]

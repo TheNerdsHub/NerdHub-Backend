@@ -36,12 +36,15 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
         if (ids.Length < plan.Size || ids.Length != plan.Players.Length ||
             ids.Any(id => id is not { Length: 17 } || !id.All(char.IsAsciiDigit)) ||
             plan.Systems.Any(system => string.IsNullOrWhiteSpace(system) || system.Length > 80)) return null;
-        var players = await users.GetUserMappingsAsync(ids, token);
-        if (players.Count != ids.Length) return null;
+        var identities = await users.ReadIdentitiesAsync(token);
+        var players = ids.Select(identities.MemberFor).OfType<UserMapping>().DistinctBy(item => item.SteamId).ToArray();
+        if (players.Length != ids.Length) return null;
 
-        var labels = players.ToDictionary(item => item.SteamId, item => item.Nickname ?? item.Username);
-        var matches = await planner.Find(new PartyRequest(ids, ids.Length, plan.Size, plan.MaxBuyers,
-            plan.Mods, plan.AllowUnknown, plan.Store?.Trim(), plan.InPerson, plan.Systems, plan.IncludeUnverified), token);
+        var labels = players.ToDictionary(item => item.SteamId,
+            item => string.IsNullOrWhiteSpace(item.Nickname) ? item.Username : item.Nickname);
+        var matches = await planner.Find(new PartyRequest(players.Select(item => item.SteamId).ToArray(), players.Length,
+            plan.Size, plan.MaxBuyers, plan.Mods, plan.AllowUnknown, plan.Store?.Trim(), plan.InPerson, plan.Systems,
+            plan.IncludeUnverified), identities, token);
         string Label(string id) => labels.GetValueOrDefault(id) ?? "Player";
         return matches.Select(match => new Pick(match.Id.ToString(), match.Name ?? "Untitled game",
             Reason(match, plan.Size), match.OwnerSteamIds.Select(Label).ToArray(),

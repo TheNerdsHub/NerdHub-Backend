@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace NerdHub.Models;
 
 public class CatalogQuery
@@ -13,6 +15,14 @@ public class CatalogQuery
     public bool HideNoPrice { get; set; }
     public bool OnlyOnSale { get; set; }
     public bool MultiOwner { get; set; }
+    [Range(2, int.MaxValue)] public int? PartyPlayers { get; set; }
+    [RegularExpression("online|remote|local|wireless|lan")] public string? PartyConnection { get; set; }
+    [RegularExpression("native|modded|unverified")] public string? PartyMode { get; set; }
+    public bool PartySingleCopy { get; set; }
+    public bool PartyCrossplay { get; set; }
+
+    internal bool HasPartyFilters => PartyPlayers.HasValue || PartyConnection != null || PartyMode != null ||
+        PartySingleCopy || PartyCrossplay;
     public bool IncludeTotal { get; set; } = true;
     public int Page { get; set; } = 1;
 }

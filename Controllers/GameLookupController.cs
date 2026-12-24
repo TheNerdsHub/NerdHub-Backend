@@ -75,20 +75,23 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
         if (participants.Length > 100 || participants.Any(name => name.Length > 80))
             return BadRequest("Too many participants or a participant name is too long.");
 
-        var mappings = await users.ResolveParticipantsAsync(participants, query.DiscordIds, token);
+        var identities = await users.ReadIdentitiesAsync(token);
+        var mappings = query.DiscordIds ? identities.Members : identities.Mappings;
         var linked = new List<UserMapping>();
         var unresolved = new List<string>();
         foreach (var item in participants)
         {
             var matching = mappings.Where(mapping => query.DiscordIds ? mapping.DiscordId == item :
                 mapping.SteamId == item || string.Equals(mapping.Username, item, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(mapping.Nickname, item, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                string.Equals(mapping.Nickname, item, StringComparison.OrdinalIgnoreCase))
+                .Select(mapping => identities.MemberFor(mapping.SteamId) ?? mapping)
+                .DistinctBy(mapping => mapping.SteamId).Take(2).ToArray();
             if (matching.Length == 1) linked.Add(matching[0]);
             else unresolved.Add(item);
         }
 
         var unique = linked.DistinctBy(mapping => mapping.SteamId).ToArray();
-        // In a manual lookup, two aliases for the same linked account represent one player.
+        // In a manual lookup, several accounts or names for the same person count once.
         var partySize = query.DiscordIds ? participants.Length : unique.Length + unresolved.Count;
         var targetSize = query.PartySize ?? partySize;
         if (query.PartySize > partySize)
@@ -100,7 +103,7 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
 
         var request = new PartyRequest(unique.Select(mapping => mapping.SteamId).ToArray(), partySize, targetSize,
             query.MaxBuyers, query.Mods, query.AllowUnknown, query.Store, query.InPerson, IncludeUnverified: query.IncludeUnverified);
-        var matches = await planner.Find(request, token);
+        var matches = await planner.Find(request, identities, token);
         return Ok(new SharedGameResponse(unique, unresolved, partySize, targetSize,
             Examples(matches, Math.Clamp(query.Limit, 1, 25)), matches.Length));
     }
@@ -136,9 +139,12 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
     private async Task<GameLookupResponse> Describe(GameDetails game, GameMergeState state, CancellationToken token)
     {
         game = await merges.Combine(game, state, token);
-        var accounts = await users.GetUserMappingsAsync(game.OwnedBy?.SteamId ?? [], token);
-        return new(new GameDetailResponse(game),
-            accounts.ToDictionary(account => account.SteamId, account => account.Nickname ?? account.Username));
+        var identities = await users.ReadIdentitiesAsync(token);
+        identities.Collapse(game);
+        var accounts = (game.OwnedBy?.SteamId ?? []).Distinct(StringComparer.Ordinal)
+            .Select(identities.MemberFor).OfType<UserMapping>();
+        return new(new GameDetailResponse(game), accounts.ToDictionary(account => account.SteamId,
+            account => string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname));
     }
 }
 

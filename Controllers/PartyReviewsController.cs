@@ -11,7 +11,7 @@ namespace NerdHub.Controllers;
 
 [ApiController, Route("api/party")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class PartyReviewsController(IMongoClient mongo, GameMerges merges, CatalogChanges changes,
+public sealed class PartyReviewsController(IMongoClient mongo, GameMerges merges, CatalogChanges changes, UserMappingService users,
     IConfiguration settings, TimeProvider clock) : ControllerBase
 {
     private readonly IMongoCollection<GameDetails> _games = mongo.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
@@ -52,6 +52,7 @@ public sealed class PartyReviewsController(IMongoClient mongo, GameMerges merges
     private async Task<Entry[]> Queue(CancellationToken token)
     {
         var state = await merges.Read(token);
+        var identities = await users.ReadIdentitiesAsync(token);
         var reports = (await _suggestions.Find(Builders<PartySuggestion>.Filter.Empty)
             .SortByDescending(item => item.CreatedAt).ToListAsync(token)).ToLookup(item => state.Root(item.GameId));
         var editions = await _games.Find(Builders<GameDetails>.Filter.Empty)
@@ -61,7 +62,7 @@ public sealed class PartyReviewsController(IMongoClient mongo, GameMerges merges
         return editions.GroupBy(game => state.Root(game.Id)).Select(group =>
         {
             var root = group.FirstOrDefault(game => game.Id == group.Key);
-            var owners = group.SelectMany(game => game.OwnedBy?.SteamId ?? []).Distinct().Count() +
+            var owners = group.SelectMany(game => game.OwnedBy?.SteamId ?? []).Select(identities.PrimaryId).Distinct().Count() +
                 group.SelectMany(game => game.ManualOwners ?? []).Select(owner => owner.Name)
                     .Distinct(StringComparer.OrdinalIgnoreCase).Count();
             var hint = group.SelectMany(game => game.Categories ?? []).Any(tag => tag.Description is { } label &&

@@ -4,6 +4,7 @@ using NerdHub.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using NerdHub.Models;
 using NerdHub.Services;
+using System.Text.Json.Serialization;
 
 namespace NerdHub.Controllers
 {
@@ -127,6 +128,11 @@ namespace NerdHub.Controllers
             try
             {
                 var (games, totalCount) = await _steamService.GetAllGamesAsync(query, cancellationToken);
+                if (games.Count > 0)
+                {
+                    var identities = await _userMappingService.ReadIdentitiesAsync(cancellationToken);
+                    foreach (var game in games) identities.Collapse(game);
+                }
                 Response.Headers["X-Total-Count"] = totalCount.ToString();
                 return Ok(games);
             }
@@ -166,6 +172,7 @@ namespace NerdHub.Controllers
                     return NotFound($"Game with AppID {appid} not found.");
                 }
 
+                (await _userMappingService.ReadIdentitiesAsync(token)).Collapse(game);
                 return Ok(new GameDetailResponse(game));
             }
             catch (Exception ex)
@@ -243,7 +250,7 @@ namespace NerdHub.Controllers
         [ProducesResponseType(500)] // Internal Server Error
         public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping)
         {
-            if (userMapping.SteamId.Length != 17 || !userMapping.SteamId.All(char.IsAsciiDigit) ||
+            if (!IsSteamId(userMapping.SteamId) ||
                 string.IsNullOrWhiteSpace(userMapping.Username) || userMapping.Username.Length > 80)
                 return BadRequest("A valid Steam ID and username are required.");
 
@@ -254,7 +261,7 @@ namespace NerdHub.Controllers
                     userMapping.SteamId, 
                     userMapping.Username, 
                     userMapping.Nickname, 
-                    userMapping.DiscordId
+                    userMapping.DiscordId?.Trim()
                 );
                 _logger.LogInformation("From Controller: Successfully added or updated user mapping for SteamId: {SteamId}", userMapping.SteamId);
                 changes.Publish();
@@ -262,7 +269,7 @@ namespace NerdHub.Controllers
             }
             catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
-                return Conflict("This Discord account is already linked to another Steam account.");
+                return Conflict("Each Discord ID belongs to one primary Steam account. To add another Steam account for that person, link it as an alternate.");
             }
             catch (Exception ex)
             {
@@ -270,6 +277,26 @@ namespace NerdHub.Controllers
                 return StatusCode(500, "An error occurred while adding or updating the user mapping.");
             }
         }
+
+        public sealed record AccountPrimaryEdit([property: JsonRequired] string? PrimarySteamId);
+
+        [Authorize(Policy = Access.Admin)]
+        [HttpPut("accounts/{steamId}/primary")]
+        public async Task<IActionResult> SetAccountPrimary(string steamId, AccountPrimaryEdit edit, CancellationToken token)
+        {
+            var primary = edit.PrimarySteamId;
+            if (!IsSteamId(steamId) || primary != null && (!IsSteamId(primary) || primary == steamId))
+                return BadRequest("Choose two different Steam accounts with valid Steam IDs.");
+
+            var result = await _userMappingService.SetPrimaryAsync(steamId, primary, token);
+            if (result == UserMappingService.LinkResult.Missing) return NotFound("A Steam account was not found.");
+            if (result == UserMappingService.LinkResult.Conflict)
+                return Conflict("Choose an unlinked alternate and a primary account with a Discord ID. Refresh the account list if it changed.");
+            changes.Publish();
+            return NoContent();
+        }
+
+        private static bool IsSteamId(string? id) => id is { Length: 17 } && id.All(char.IsAsciiDigit);
 
         [Authorize(Policy = Access.AdminOrBot)]
         [HttpGet("get-all-usernames")]
@@ -286,7 +313,9 @@ namespace NerdHub.Controllers
                     SteamId = mapping.SteamId,
                     Username = mapping.Username,
                     Nickname = mapping.Nickname,
-                    DiscordId = mapping.DiscordId
+                    DiscordId = mapping.DiscordId,
+                    PrimarySteamId = mapping.AlternateOf,
+                    CanLinkAsAlt = mapping.PrimarySteamId is null && string.IsNullOrWhiteSpace(mapping.DiscordId)
                 }).ToList();
                 return Ok(response);
             }
@@ -359,6 +388,7 @@ namespace NerdHub.Controllers
                     return NotFound("Game not found");
                 }
 
+                (await _userMappingService.ReadIdentitiesAsync(token)).Collapse(game);
                 var playtimeResponse = new
                 {
                     appId,

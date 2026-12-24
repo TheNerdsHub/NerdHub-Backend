@@ -208,7 +208,20 @@ Mount `Auth__DataProtectionPath` to preserve login sessions across container reb
 profile. Send its `revision` with changes. The display name and Steam, Discord, Xbox,
 GOG, PlayStation and Plex handles and URLs have no effect on integration IDs, library
 ownership or roles. Profiles display the linked accounts when a `steam_id` or
-`discord_id` claim (also accepted in camel case) identifies a unique account mapping.
+`discord_id` claim (also accepted in camel case) identifies a linked person.
+
+### Alternate Steam accounts
+
+In **Admin → Accounts**, add both Steam IDs and put the Discord ID on the primary
+account. On the other account, choose **Link as Alt** and select the primary. The
+catalog and Game Night count the person once, and playtime shows the sum from
+their Steam accounts under the primary name. A game owned only by an alternate
+also appears when filtering by the primary owner.
+
+Sync each Steam ID to keep both libraries current. **Unlink Alt** restores separate
+ownership and playtime views using the original library data. The admin API uses
+`PUT /api/Games/accounts/{steamId}/primary` with `{"primarySteamId":"76561198000000001"}`
+to link an alternate, or `{"primarySteamId":null}` to unlink it.
 Names alone never establish a link. Open deployments have no individual session, so personal profiles
 and price subscriptions are unavailable there.
 
@@ -269,7 +282,7 @@ ownership platforms for each player. **Game Notes** appears when notes have text
 Omit the array to leave existing links alone, or send `[]` to clear all editor
 links. The game detail response includes `ownerPlatforms` by account across
 merged editions. `GET /api/Games/{appId}/playtime` returns the same mapping as
-`owner_platforms`. `ownedBy.steamId` continues to list each linked account once.
+`owner_platforms`. `ownedBy.steamId` lists each linked person by their primary Steam ID.
 
 The API accepts still JPEG, PNG, and WebP covers up to 8 MiB, then stores a resized WebP
 in the game document. The cover is part of the existing MongoDB volume and backup. The
@@ -340,6 +353,11 @@ and maximum, name, installer choice and optional version and HTTPS setup link.
 An older mod without a minimum starts one player above its native maximum. Mark
 Unreviewed retires that edition's confirmed mode. Saving a secondary edition uses
 its own `expectedRevision` and the current title’s `expectedRootId`.
+
+Use **Add Native Mode** for additional player ranges or connections on the same
+edition. Same-system play, LAN, Remote Play, and online can each have their own
+copy and compatibility rules. LAN also includes local wireless. The catalog shows
+one card per title.
 
 **Compatible Stores** applies separately to native and modded play. Leave it blank to
 match copies from a single store at a time. One store limits that mode to the listed store.

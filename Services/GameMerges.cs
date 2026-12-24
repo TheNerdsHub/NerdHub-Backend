@@ -105,7 +105,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
     // Sort and page ordinary games together with one row per merged title.
     // Only games in a merge participate in the grouping step.
     internal IAggregateFluent<GameDetails> Catalog(GameMergeState state, HashSet<ObjectId>? matchedGroups = null,
-        int? selectedAppId = null)
+        int? selectedAppId = null, bool includePlaytime = false)
     {
         var rows = _games.Aggregate();
         if (state.Parents.Count == 0) return rows;
@@ -118,11 +118,21 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
 
         return rows.AppendStage<GameDetails>(new BsonDocument("$unionWith", new BsonDocument
         {
-            { "coll", "games" }, { "pipeline", MergedTitles(aliases, selectedAppId) }
+            { "coll", "games" }, { "pipeline", MergedTitles(aliases, selectedAppId, includePlaytime) }
         }));
     }
 
-    private static BsonArray MergedTitles((ObjectId Id, ObjectId Root)[] aliases, int? selectedAppId)
+    internal static BsonDocument EditionPlaytime() => BsonDocument.Parse("""
+        { "$add": [
+            { "$sum": { "$map": {
+                "input": { "$objectToArray": { "$ifNull": ["$PlaytimeByUser", {}] } },
+                "in": "$$this.v.playtime_forever"
+            } } },
+            { "$sum": "$manualOwners.playtimeMinutes" }
+        ] }
+        """);
+
+    private static BsonArray MergedTitles((ObjectId Id, ObjectId Root)[] aliases, int? selectedAppId, bool includePlaytime)
     {
         // The first array indexes each edition, the second gives its canonical title.
         // Group projected copies in one indexed read, including matches on alias names.
@@ -148,23 +158,30 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
             secondary.AddRange(Fields("priceOverview", "priceObservation", "isFree", "usPrices", "partyPlay"));
 
         var isPrimary = new BsonDocument("$eq", new BsonArray { "$_id", "$titleId" });
+        var accumulator = new BsonDocument
+        {
+            { "_id", "$titleId" },
+            { "kept", new BsonDocument("$mergeObjects", new BsonDocument("$cond",
+                new BsonArray { isPrimary, primary, BsonNull.Value })) },
+            { "variants", new BsonDocument("$push", new BsonDocument("$cond",
+                new BsonArray { isPrimary, "$$REMOVE", secondary })) }
+        };
+        var combinedFields = new BsonDocument("variants", "$variants");
+        if (includePlaytime)
+        {
+            accumulator.Add("mergedPlaytime", new BsonDocument("$sum", EditionPlaytime()));
+            combinedFields.Add("mergedPlaytime", "$mergedPlaytime");
+        }
         var merged = new BsonArray
         {
             new BsonDocument("$match", new BsonDocument("_id", new BsonDocument("$in", ids))),
             new BsonDocument("$sort", new BsonDocument("_id", 1)),
             new BsonDocument("$set", new BsonDocument("titleId", rootId)),
-            new BsonDocument("$group", new BsonDocument
-            {
-                { "_id", "$titleId" },
-                { "kept", new BsonDocument("$mergeObjects", new BsonDocument("$cond",
-                    new BsonArray { isPrimary, primary, BsonNull.Value })) },
-                { "variants", new BsonDocument("$push", new BsonDocument("$cond",
-                    new BsonArray { isPrimary, "$$REMOVE", secondary })) }
-            }),
+            new BsonDocument("$group", accumulator),
             new BsonDocument("$match", new BsonDocument("kept._id", new BsonDocument("$exists", true))),
             new BsonDocument("$replaceWith", new BsonDocument("$mergeObjects", new BsonArray
             {
-                "$kept", new BsonDocument("variants", "$variants")
+                "$kept", combinedFields
             })),
             new BsonDocument("$set", new BsonDocument
             {
@@ -297,7 +314,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
                 ? null : SumMinutes(group.Select(owner => owner.PlaytimeMinutes ?? 0)))).ToList();
     }
 
-    private static UserPlaytimeData SumPlaytime(IEnumerable<UserPlaytimeData> entries)
+    internal static UserPlaytimeData SumPlaytime(IEnumerable<UserPlaytimeData> entries)
     {
         var times = entries.ToArray();
         return new UserPlaytimeData

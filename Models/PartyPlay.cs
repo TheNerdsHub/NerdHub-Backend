@@ -20,17 +20,29 @@ public sealed record PartyPlay(
     [BsonIgnoreIfNull] public string[]? EditionIds { get; init; }
     [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PartyFreeVersion[]? FreeVersions { get; init; }
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PartyNativeMode[]? AdditionalModes { get; init; }
 
     internal PartyPlay Normalized() => this with
     {
+        Connection = NormalizeConnection(Connection),
         Stores = StoreNames.Distinct(Stores),
         FreeVersions = NormalizeVersions(FreeVersions),
+        AdditionalModes = AdditionalModes is { Length: > 0 } ? AdditionalModes.Select(mode => mode with
+        {
+            Connection = NormalizeConnection(mode.Connection)!,
+            Stores = StoreNames.Distinct(mode.Stores),
+            FreeVersions = NormalizeVersions(mode.FreeVersions)
+        }).ToArray() : null,
         Mod = Mod is null ? null : Mod with
         {
+            Connection = NormalizeConnection(Mod.Connection),
             Stores = StoreNames.Distinct(Mod.Stores),
             FreeVersions = NormalizeVersions(Mod.FreeVersions)
         }
     };
+
+    internal static string? NormalizeConnection(string? connection) => connection == "wireless" ? "lan" : connection;
 
     private static PartyFreeVersion[]? NormalizeVersions(PartyFreeVersion[]? versions) =>
         versions is { Length: > 0 } ? versions.Select(item => item with
@@ -44,7 +56,8 @@ public sealed record PartyPlay(
         if (Solo)
         {
             if (MinPlayers.HasValue || MaxPlayers.HasValue || Mod is not null || SingleCopy ||
-                Connection != null || Stores is { Length: > 0 } || EditionIds is { Length: > 0 } || FreeVersions is { Length: > 0 })
+                Connection != null || Stores is { Length: > 0 } || EditionIds is { Length: > 0 } ||
+                FreeVersions is { Length: > 0 } || AdditionalModes is { Length: > 0 })
                 yield return new("Solo games cannot also have a multiplayer mode.");
             yield break;
         }
@@ -56,6 +69,23 @@ public sealed record PartyPlay(
         if (!MinPlayers.HasValue && FreeVersions is { Length: > 0 })
             yield return new("Add free versions to a playable mode.");
         foreach (var error in ValidateMode(Connection, Stores, EditionIds, FreeVersions)) yield return error;
+        if (AdditionalModes is { } modes)
+        {
+            if (modes.Length > 12) yield return new("Add up to 12 additional native modes.");
+            if (modes.Length > 0 && MinPlayers == null)
+                yield return new("Set the first native mode before adding another.");
+            foreach (var mode in modes.Take(12))
+            {
+                if (mode is null || mode.MinPlayers < 2 || mode.MaxPlayers < mode.MinPlayers ||
+                    string.IsNullOrWhiteSpace(mode.Connection))
+                {
+                    yield return new("Choose a connection and a valid range starting at two for each additional mode.");
+                    continue;
+                }
+                foreach (var error in ValidateMode(mode.Connection, mode.Stores, mode.EditionIds, mode.FreeVersions))
+                    yield return error;
+            }
+        }
         if (Mod is not { } mod) yield break;
         if (mod.MinPlayers is null && (MaxPlayers is null || mod.MaxPlayers <= MaxPlayers))
             yield return new("Set the mod minimum or increase its maximum above the native maximum.");
@@ -72,8 +102,8 @@ public sealed record PartyPlay(
     private static IEnumerable<ValidationResult> ValidateMode(string? connection, string[]? stores, string[]? editions,
         PartyFreeVersion[]? versions)
     {
-        if (connection is not (null or "online" or "remote" or "local" or "lan"))
-            yield return new("Select online, remote play, local or LAN.");
+        if (connection is not (null or "online" or "remote" or "local" or "wireless" or "lan"))
+            yield return new("Select online, remote play, same-system play or LAN.");
         if (stores is { Length: > 32 } || stores?.Any(value => string.IsNullOrWhiteSpace(value) ||
                 value.Length > 80 || value.Any(char.IsControl)) == true)
             yield return new("Enter up to 32 compatible stores.");
@@ -107,6 +137,13 @@ public sealed record PartyPlay(
                 yield return new("Choose Windows, Mac or Linux for desktop support.");
         }
     }
+}
+
+public sealed record PartyNativeMode(int MinPlayers, int MaxPlayers, bool SingleCopy, string Connection)
+{
+    [BsonIgnoreIfNull] public string[]? Stores { get; init; }
+    [BsonIgnoreIfNull] public string[]? EditionIds { get; init; }
+    [BsonIgnoreIfNull] public PartyFreeVersion[]? FreeVersions { get; init; }
 }
 
 // A curated way into a specific mode. It does not change store prices or ownership.

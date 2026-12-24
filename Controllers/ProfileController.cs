@@ -33,12 +33,14 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
         var steam = User.FindFirstValue("steam_id") ?? User.FindFirstValue("steamId");
         var discord = User.FindFirstValue("discord_id") ?? User.FindFirstValue("discordId");
         if (string.IsNullOrEmpty(steam) && string.IsNullOrEmpty(discord)) return profile;
-        var matches = !string.IsNullOrEmpty(steam)
-            ? await users.GetUserMappingsAsync([steam], token)
-            : await users.ResolveParticipantsAsync([discord!], true, token);
-        if (matches.Count != 1 || discord != null && matches[0].DiscordId != discord) return profile;
-        var account = matches[0];
-        return profile with { Accounts = new(account.SteamId, account.Username, account.DiscordId) };
+        var identities = await users.ReadIdentitiesAsync(token);
+        var account = !string.IsNullOrEmpty(steam) ? identities.MemberFor(steam)
+            : identities.Members.SingleOrDefault(member => member.DiscordId == discord);
+        if (account is null || discord != null && account.DiscordId != discord) return profile;
+        var accounts = identities.AccountsFor(account.SteamId);
+        var linked = accounts.Length == 1 ? null : accounts.Select(id => new LinkedSteamAccount(id,
+            identities.Mappings.First(mapping => mapping.SteamId == id).Username)).ToArray();
+        return profile with { Accounts = new(account.SteamId, account.Username, account.DiscordId) { SteamAccounts = linked } };
     }
 
     [HttpPut, RequestSizeLimit(32 * 1024)]

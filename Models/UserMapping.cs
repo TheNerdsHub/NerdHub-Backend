@@ -1,5 +1,6 @@
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
+using System.Text.Json.Serialization;
 
 namespace NerdHub.Models
 {
@@ -17,5 +18,11 @@ namespace NerdHub.Models
 
         [BsonElement("discordId")]
         public string? DiscordId { get; set; } // Optional Discord ID
+
+        // A self reference reserves this account as a primary, so concurrent links cannot form a chain.
+        [BsonElement("primarySteamId"), BsonIgnoreIfNull, JsonIgnore]
+        public string? PrimarySteamId { get; set; }
+
+        internal string? AlternateOf => PrimarySteamId == SteamId ? null : PrimarySteamId;
     }
 }

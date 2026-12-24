@@ -9,7 +9,7 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Route("api/Games")]
 [Authorize(Policy = Access.Admin)]
-public sealed class MergeHistoryController(GameMerges merges, CatalogChanges changes) : ControllerBase
+public sealed class MergeHistoryController(GameMerges merges, CatalogChanges changes, UserMappingService users) : ControllerBase
 {
     [HttpPost("merge-preview")]
     public async Task<IActionResult> Preview(GameMergeRequest[] pairs, CancellationToken token)
@@ -30,13 +30,14 @@ public sealed class MergeHistoryController(GameMerges merges, CatalogChanges cha
         }
         var games = await merges.Summaries(ids, token);
         if (games.Count != ids.Count) return NotFound("An edition no longer exists.");
+        var identities = await users.ReadIdentitiesAsync(token);
         return Ok(new
         {
             revision,
             titles = games.GroupBy(game => state.Root(game.Id)).Select(group => new
             {
                 name = group.First(game => game.Id == group.Key).Name,
-                owners = group.SelectMany(game => game.OwnedBy?.SteamId ?? []).Distinct().Count() +
+                owners = group.SelectMany(game => game.OwnedBy?.SteamId ?? []).Select(identities.PrimaryId).Distinct().Count() +
                     group.SelectMany(game => game.ManualOwners ?? []).DistinctBy(owner => owner.Name, StringComparer.OrdinalIgnoreCase).Count(),
                 minutes = group.Sum(game => (long)game.TotalPlaytimeMinutes),
                 editions = group.Select(game => new

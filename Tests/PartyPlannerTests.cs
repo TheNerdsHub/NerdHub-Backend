@@ -81,6 +81,29 @@ public class PartyPlannerTests
     }
 
     [Fact]
+    public void AdditionalNativeModesKeepTheirOwnCapacityCopyRulesAndFreeVersions()
+    {
+        var game = Game("Multi-mode", "1");
+        game.PartyPlay = new(2, 4, false)
+        {
+            AdditionalModes =
+            [
+                new(2, 8, true, "local"),
+                new(2, 8, false, "wireless") { FreeVersions = [new("Demo Store")] },
+            ]
+        };
+        var six = Pair with { PartySize = 6, TargetSize = 6, Mods = "off" };
+        Assert.Empty(PartyPlanner.Rank([game], new(), six, Region, Now));
+        var match = Assert.Single(PartyPlanner.Rank([game], new(),
+            six with { InPerson = true, Store = "Demo Store" }, Region, Now));
+        Assert.Equal("lan", match.Mode.Connection);
+        Assert.Equal("lan", game.PartyPlay.Normalized().AdditionalModes![1].Connection);
+        Assert.False(match.Mode.SingleCopy);
+        Assert.Equal("Demo Store", match.Mode.FreeVersion!.Store);
+        Assert.Empty(PartyPlanner.Rank([game], new(), six with { InPerson = true, Mods = "only" }, Region, Now));
+    }
+
+    [Fact]
     public void StoresAndEditionsOnlyPoolWhenDeclaredCompatible()
     {
         var steam = Game("First", "1");
