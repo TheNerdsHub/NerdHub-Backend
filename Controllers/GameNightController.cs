@@ -54,6 +54,12 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
         if (match.Mode.Unverified)
             return "Shared ownership · Check multiplayer and group size" +
                 (match.CompatibilityUnknown ? " · Cross-play unverified" : "");
+        if (match.Mode.FreeVersion is { } version)
+        {
+            var access = version.WithAds ? "Free with ads" : "Free";
+            var upgrade = version.AdFreePrice is { } price ? $" · Ad-free option {price}" : "";
+            return $"{access} on {version.Store}{upgrade}";
+        }
         var copies = match.FreeToClaim ? "Free to claim" : match.HostSteamId != null ? "One owner can host"
             : match.BuyersNeeded > 0 ? $"{match.BuyersNeeded} {(match.BuyersNeeded == 1 ? "purchase" : "purchases")} needed"
             : $"All {size} players have compatible copies";

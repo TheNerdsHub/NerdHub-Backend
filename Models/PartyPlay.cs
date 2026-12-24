@@ -18,13 +18,33 @@ public sealed record PartyPlay(
     [BsonIgnoreIfNull] public string? Connection { get; init; }
     [BsonIgnoreIfNull] public string[]? Stores { get; init; }
     [BsonIgnoreIfNull] public string[]? EditionIds { get; init; }
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PartyFreeVersion[]? FreeVersions { get; init; }
+
+    internal PartyPlay Normalized() => this with
+    {
+        Stores = StoreNames.Distinct(Stores),
+        FreeVersions = NormalizeVersions(FreeVersions),
+        Mod = Mod is null ? null : Mod with
+        {
+            Stores = StoreNames.Distinct(Mod.Stores),
+            FreeVersions = NormalizeVersions(Mod.FreeVersions)
+        }
+    };
+
+    private static PartyFreeVersion[]? NormalizeVersions(PartyFreeVersion[]? versions) =>
+        versions is { Length: > 0 } ? versions.Select(item => item with
+        {
+            Store = StoreNames.Canonical(item.Store),
+            AdFreePrice = string.IsNullOrWhiteSpace(item.AdFreePrice) ? null : item.AdFreePrice.Trim()
+        }).ToArray() : null;
 
     public IEnumerable<ValidationResult> Validate(ValidationContext context)
     {
         if (Solo)
         {
             if (MinPlayers.HasValue || MaxPlayers.HasValue || Mod is not null || SingleCopy ||
-                Connection != null || Stores is { Length: > 0 } || EditionIds is { Length: > 0 })
+                Connection != null || Stores is { Length: > 0 } || EditionIds is { Length: > 0 } || FreeVersions is { Length: > 0 })
                 yield return new("Solo games cannot also have a multiplayer mode.");
             yield break;
         }
@@ -33,7 +53,9 @@ public sealed record PartyPlay(
             if (MinPlayers is null or < 2 || MaxPlayers is null or < 2 || MinPlayers > MaxPlayers)
                 yield return new("Enter a valid native range starting at two, or set a mod-only range.");
         }
-        foreach (var error in ValidateMode(Connection, Stores, EditionIds)) yield return error;
+        if (!MinPlayers.HasValue && FreeVersions is { Length: > 0 })
+            yield return new("Add free versions to a playable mode.");
+        foreach (var error in ValidateMode(Connection, Stores, EditionIds, FreeVersions)) yield return error;
         if (Mod is not { } mod) yield break;
         if (mod.MinPlayers is null && (MaxPlayers is null || mod.MaxPlayers <= MaxPlayers))
             yield return new("Set the mod minimum or increase its maximum above the native maximum.");
@@ -44,10 +66,11 @@ public sealed record PartyPlay(
         if (mod.SetupUrl is not null && (!Uri.TryCreate(mod.SetupUrl, UriKind.Absolute, out var link) ||
             link.Scheme != Uri.UriSchemeHttps || link.UserInfo.Length != 0))
             yield return new("Enter an HTTPS setup URL.");
-        foreach (var error in ValidateMode(mod.Connection, mod.Stores, mod.EditionIds)) yield return error;
+        foreach (var error in ValidateMode(mod.Connection, mod.Stores ?? Stores, mod.EditionIds, mod.FreeVersions)) yield return error;
     }
 
-    private static IEnumerable<ValidationResult> ValidateMode(string? connection, string[]? stores, string[]? editions)
+    private static IEnumerable<ValidationResult> ValidateMode(string? connection, string[]? stores, string[]? editions,
+        PartyFreeVersion[]? versions)
     {
         if (connection is not (null or "online" or "remote" or "local" or "lan"))
             yield return new("Select online, remote play, local or LAN.");
@@ -56,8 +79,39 @@ public sealed record PartyPlay(
             yield return new("Enter up to 32 compatible stores.");
         if (editions is { Length: > 100 } || editions?.Any(value => !ObjectId.TryParse(value, out _)) == true)
             yield return new("Select valid editions.");
+        if (versions == null) yield break;
+        if (versions.Length > 32)
+        {
+            yield return new("Add up to 32 free versions per mode.");
+            yield break;
+        }
+        var allowed = StoreNames.Distinct(stores);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var version in versions)
+        {
+            if (version is null || string.IsNullOrWhiteSpace(version.Store) ||
+                version.Store.Length > 80 || version.Store.Any(char.IsControl) || version.Store.Contains(','))
+            {
+                yield return new("Enter one store or platform per free version, up to 80 characters.");
+                continue;
+            }
+            var store = StoreNames.Canonical(version.Store);
+            if (!seen.Add(store)) yield return new("Only add one free version per store.");
+            if (allowed is { Length: > 0 } && !allowed.Contains(store, StringComparer.OrdinalIgnoreCase))
+                yield return new("A free version must match a compatible store when the store list is restricted.");
+            if (version.AdFreePrice is { } price && (price.Length > 40 || price.Any(char.IsControl) ||
+                !version.WithAds && !string.IsNullOrWhiteSpace(price)))
+                yield return new("An optional ad-free price is only available for ad-supported versions, up to 40 characters.");
+            if (version.Systems is { } systems && (systems.Length > 3 ||
+                systems.Any(system => system is not ("Windows" or "Mac" or "Linux"))))
+                yield return new("Choose Windows, Mac or Linux for desktop support.");
+        }
     }
 }
+
+// A curated way into a specific mode. It does not change store prices or ownership.
+public sealed record PartyFreeVersion(string Store, bool WithAds = false,
+    [property: BsonIgnoreIfNull] string? AdFreePrice = null, [property: BsonIgnoreIfNull] string[]? Systems = null);
 
 public sealed record PartyPlayMod(int MaxPlayers, [property: JsonRequired] bool AllPlayers)
 {
@@ -69,4 +123,6 @@ public sealed record PartyPlayMod(int MaxPlayers, [property: JsonRequired] bool 
     [BsonIgnoreIfNull] public string? Connection { get; init; }
     [BsonIgnoreIfNull] public string[]? Stores { get; init; }
     [BsonIgnoreIfNull] public string[]? EditionIds { get; init; }
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PartyFreeVersion[]? FreeVersions { get; init; }
 }

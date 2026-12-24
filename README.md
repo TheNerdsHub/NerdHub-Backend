@@ -181,6 +181,10 @@ alongside the API. The published static asset manifest supplies compressed scrip
 styles. Only the SvelteKit paths under `/_app/immutable` get a year of immutable caching.
 The server supplies `/config.js` at runtime. Production Compose defaults to `latest` for the app and bot.
 The browser uses `/api/catalog`, `/api/catalog/owners` and `/api/Quotes/page`.
+The paged endpoints return `total` for matching entries and `unfilteredTotal` for the
+same collection before search and filters. Both count merged titles once or respect the
+requested quote archive. Use `includeTotal=false` on subsequent pages to skip both counts.
+An empty page beyond the end still returns counts for navigation.
 Legacy lists at `GET /api/Games` and `GET /api/Quotes` are limited to 100 by default,
 200 maximum, with admin or trusted-bot access. Unrestricted username lookup is also
 privileged. Public catalog owner labels carry a Steam ID and display label. Existing
@@ -301,12 +305,41 @@ first. Settings saved on a specific edition stay with it across undo.
 ## Party Play and game nights
 
 Confirm each edition in **Admin → Games → Party Play** or **Manage Games → Party Settings**.
+Use **Reviewed Games** to find a previously confirmed title, or open its details and choose **Edit Party Play**.
 Choose solo, native, mod-only or both. Set the player and copy requirements, connection,
 store compatibility and edition list for each mode. New mods have their own minimum
 and maximum, name, installer choice and optional version and HTTPS setup link.
 An older mod without a minimum starts one player above its native maximum. Mark
 Unreviewed retires that edition's confirmed mode. Saving a secondary edition uses
 its own `expectedRevision` and the current title’s `expectedRootId`.
+
+**Compatible Stores** applies separately to native and modded play. Leave it blank to
+match copies from a single store at a time. One store limits that mode to the listed store.
+Listing multiple distinct stores confirms crossplay between them. Also select **Compatible
+Editions** to pool owners of merged entries. Case, spaces and known aliases such as
+`itch` / `itch.io`, `PS` / `PlayStation` and `Epic` / `Epic Games Store` resolve to the same store.
+Console generations and unknown names remain separate unless explicitly listed.
+
+**Add Free Version** records free access for a specific mode and platform. For example,
+to support a paid PC version and an ad-supported mobile version with a paid upgrade,
+leave the PC store price intact and add this to the native profile if crossplay is confirmed.
+
+```json
+{
+  "minPlayers": 2,
+  "maxPlayers": 8,
+  "singleCopy": false,
+  "stores": ["Steam", "Google Play"],
+  "freeVersions": [
+    { "store": "Google Play", "withAds": true, "adFreePrice": "1.99 USD", "systems": [] }
+  ]
+}
+```
+
+The ad-free price is an optional display label entered by an admin. These settings
+never change ownership, store prices or wishlist alerts. A store filter limits free
+access to the matching store. Check desktop systems only when the free version supports
+them. A mod needs its own free versions, independent of the native profile.
 
 `POST /api/party/plan` and `POST /api/game-lookup/shared` share the same planner.
 They select a mode, check the party against actual copies, then rank and collapse

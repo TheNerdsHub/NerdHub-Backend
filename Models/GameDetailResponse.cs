@@ -73,7 +73,7 @@ public sealed class GameDetailResponse(GameDetails game)
     public Metacritic? Metacritic => game.Metacritic;
     public List<Category>? Categories => game.Categories;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public PartyPlay? PartyPlay => game.PartyPlay;
+    public PartyPlay? PartyPlay => game.PartyPlay?.Normalized();
     public List<Genre>? Genres => game.Genres;
     public List<Screenshot>? Screenshots => game.Screenshots;
     public List<Movie>? Movies => game.Movies;

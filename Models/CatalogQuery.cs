@@ -17,4 +17,4 @@ public class CatalogQuery
     public int Page { get; set; } = 1;
 }
 
-public record PageResult<T>(List<T> Items, long? Total, bool HasMore = false);
+public record PageResult<T>(List<T> Items, long? Total, bool HasMore = false, long? UnfilteredTotal = null);

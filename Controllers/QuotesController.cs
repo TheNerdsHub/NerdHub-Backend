@@ -74,7 +74,8 @@ namespace NerdHub.Controllers
         {
             var filters = Builders<Quote>.Filter;
             if (Resolve(query.GuildId, out var guild) is { } invalid) return invalid;
-            var filter = Archive(guild);
+            var archive = Archive(guild);
+            var filter = archive;
             if (query.Quote != null)
             {
                 if (!ObjectId.TryParse(query.Quote, out _)) return BadRequest("Invalid quote ID.");
@@ -130,7 +131,9 @@ namespace NerdHub.Controllers
             if (hasMore) results.RemoveAt(QuoteQuery.PageSize);
             long? count = query.IncludeTotal || (skip > 0 && results.Count == 0)
                 ? await _quotes.CountDocumentsAsync(filter, cancellationToken: cancellationToken) : null;
-            return new PageResult<Quote>(results, count, hasMore);
+            var unfiltered = count.HasValue && !ReferenceEquals(filter, archive)
+                ? await _quotes.CountDocumentsAsync(archive, cancellationToken: cancellationToken) : count;
+            return new PageResult<Quote>(results, count, hasMore, unfiltered);
         }
 
         [Authorize(Policy = Access.MemberOrBot)]

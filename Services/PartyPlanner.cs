@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using NerdHub.Models;
@@ -9,6 +10,8 @@ public sealed record PlayMode(int? MinPlayers, int? MaxPlayers, bool SingleCopy,
 {
     public bool Unverified { get; init; }
     public string? Edition { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PartyFreeVersion? FreeVersion { get; init; }
 }
 
 public sealed record PartyCandidate(ObjectId Id, ObjectId EditionId, int? Appid, string? Name, Metacritic? Metacritic,
@@ -44,6 +47,7 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
         var possible = Filter.Gt(game => game.Appid, 0) &
             (Filter.Eq("priceObservation.status", PriceObservation.Free) |
                 (Filter.Eq(game => game.PriceObservation, null) & Filter.Eq(game => game.IsFree, true)));
+        possible |= Filter.Exists("partyPlay.freeVersions.0") | Filter.Exists("partyPlay.mod.freeVersions.0");
         if (request.Accounts.Length > 0) possible |= Filter.AnyIn("ownedBy.steamId", request.Accounts);
         var eligible = capacity & possible;
         if (request.IncludeUnverified && request.Mods == "include" && request.Accounts.Length >= size)
@@ -66,6 +70,7 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
     internal static PartyCandidate[] Rank(IEnumerable<GameDetails> editions, GameMergeState state,
         PartyRequest request, SteamStoreRegion region, DateTime now)
     {
+        request = request with { Store = StoreNames.Canonical(request.Store) };
         var candidates = new List<PartyCandidate>();
         foreach (var group in editions.GroupBy(game => state.Root(game.Id)))
         {
@@ -85,7 +90,8 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
                     candidates.AddRange(Evaluate(title, game, [game], null, unknown, request, region, now));
                     continue;
                 }
-                if (game.PartyPlay is not { Solo: false } settings) continue;
+                if (game.PartyPlay is not { Solo: false } profile) continue;
+                var settings = profile.Normalized();
                 foreach (var mode in Modes(settings, request))
                 {
                     var compatible = group.Where(item => item.Id == game.Id ||
@@ -138,14 +144,23 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
     {
         var comparer = StringComparer.OrdinalIgnoreCase;
         var copies = editions.SelectMany(item => GameOwnershipMerge.LibraryLinks(item).Concat(item.OwnerLinks ?? []))
-            .Where(copy => request.Accounts.Contains(copy.SteamId)).ToArray();
-        var offers = mode.Unverified ? Array.Empty<GameOffer>() : editions.SelectMany(item => GameOffers.Current(item, region, now)).OrderBy(item => item.Price?.Final ?? 0).ToArray();
+            .Where(copy => request.Accounts.Contains(copy.SteamId))
+            .Select(copy => copy with { Platform = StoreNames.Canonical(copy.Platform) }).ToArray();
+        var offers = mode.Unverified ? Array.Empty<GameOffer>() : editions.SelectMany(item => GameOffers.Current(item, region, now))
+            .Select(offer => offer with { Store = StoreNames.Canonical(offer.Store) })
+            .OrderByDescending(item => item.Status == PriceObservation.Free).ThenBy(item => item.Price?.Final ?? 0).ToArray();
+        // A mobile option must not inherit the desktop support of a paid PC edition.
+        var versions = mode.Mod is null ? settings?.FreeVersions : mode.Mod.FreeVersions;
+        var freeVersions = (versions ?? [])
+            .Where(version => request.Systems?.All(system => version.Systems?.Contains(system) == true) != false)
+            .OrderBy(version => version.WithAds).ToArray();
         // With no cross-play declaration, test each storefront independently. A manually
         // confirmed list allows pooling. Unverified combinations require explicit opt-in.
-        var platforms = copies.Select(copy => copy.Platform ?? "").Concat(offers.Select(item => item.Store)).Distinct(comparer);
+        var platforms = copies.Select(copy => copy.Platform ?? "").Concat(offers.Select(item => item.Store))
+            .Concat(freeVersions.Select(item => item.Store)).Distinct(comparer).ToArray();
         var pools = mode.Stores.Length > 0 ? new[] { mode.Stores } : platforms.Select(store => new[] { store }).ToArray();
         if (request.AllowUnknown && mode.Stores.Length == 0 && pools.Length > 1)
-            pools = [.. pools, platforms.ToArray()];
+            pools = [.. pools, platforms];
         foreach (var available in pools)
         {
             if (request.Store is { Length: > 0 } && !available.Contains(request.Store, comparer)) continue;
@@ -154,17 +169,20 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
                 .Select(copy => copy.SteamId).Distinct().Order().ToArray();
             var prices = offers.Where(offer => pool.Contains(offer.Store, comparer)).ToArray();
             if (mode.Unverified && owners.Length < request.TargetSize) continue;
-            var free = !mode.Unverified && prices.Any(item => item.Status == PriceObservation.Free);
+            var storeFree = prices.FirstOrDefault()?.Status == PriceObservation.Free;
+            var version = storeFree ? null : freeVersions.FirstOrDefault(item => pool.Contains(item.Store, comparer));
+            var free = storeFree || version is not null;
             if (!free && owners.Length == 0) continue;
             var unknown = !free && !mode.SingleCopy && mode.Stores.Length == 0 &&
                 (pool.Length > 1 || pool.Contains(""));
             if (unknown && !request.AllowUnknown) continue;
             var buyers = mode.SingleCopy || free ? 0 : Math.Max(0, request.TargetSize - owners.Length);
             if (buyers > request.MaxBuyers || buyers > 0 && request.Accounts.Length < request.TargetSize) continue;
-            var price = buyers > 0 ? prices.FirstOrDefault(item => item.Price?.DiscountPercent > 0) : prices.FirstOrDefault();
+            var price = version != null ? null : buyers > 0
+                ? prices.FirstOrDefault(item => item.Price?.DiscountPercent > 0) : prices.FirstOrDefault();
             if (buyers > 0 && price is null) continue;
             yield return new(title.Id, game.Id, game.Appid, title.Name, title.Metacritic ?? game.Metacritic,
-                settings, mode with { Stores = pool.Where(store => store.Length > 0).ToArray() }, unknown, free,
+                settings, mode with { Stores = pool.Where(store => store.Length > 0).ToArray(), FreeVersion = version }, unknown, free,
                 mode.SingleCopy && !free ? owners[0] : null, owners, buyers,
                 buyers > 0 && request.TargetSize == request.PartySize ? request.Accounts.Except(owners).ToArray() : [],
                 price, mode.Unverified ? null : GameOffers.Steam(game, region));

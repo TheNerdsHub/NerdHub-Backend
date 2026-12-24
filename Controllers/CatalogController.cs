@@ -130,7 +130,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         EnforceRegion(results);
         var hasMore = results.Count > CatalogQuery.PageSize;
         if (hasMore) results.RemoveAt(CatalogQuery.PageSize);
-        long? count = null;
+        long? count = null, unfiltered = null;
         if (query.IncludeTotal || (skip > 0 && results.Count == 0))
         {
             // Name and ID searches already include matching roots. Only ownership
@@ -141,12 +141,14 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
                 count = (await matching.Count().FirstOrDefaultAsync(cancellationToken))?.Count ?? 0;
             else
             {
-                var countFilter = state.Parents.Count == 0 ? filter
-                    : filter & filters.Nin(game => game.Id, state.Parents.Keys.Select(ObjectId.Parse));
+                var countFilter = state.Parents.Count == 0 ? filter : filter & state.Roots;
                 count = await _games.CountDocumentsAsync(countFilter, cancellationToken: cancellationToken);
             }
+            unfiltered = priceFilter || combinedFilter || !string.IsNullOrWhiteSpace(query.Search)
+                ? await _games.CountDocumentsAsync(state.Roots, cancellationToken: cancellationToken)
+                : count;
         }
-        return new PageResult<CatalogCard>(results, count, hasMore);
+        return new PageResult<CatalogCard>(results, count, hasMore, unfiltered);
     }
 
     [HttpGet("featured")]

@@ -87,7 +87,8 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
                 continue;
             }
             if (last.TryGetValue(game.AppId, out var alert) && alert.Country == region.Country &&
-                alert.Currency == region.Currency && alert.Store == offer.Store && alert.Amount == amount &&
+                alert.Currency == region.Currency && StringComparer.OrdinalIgnoreCase.Equals(StoreNames.Canonical(alert.Store), offer.Store) &&
+                alert.Amount == amount &&
                 alert.Expiry == offer.Expiry) continue;
             last[game.AppId] = new(game.AppId, game.Name, offer.Store, region.Country, region.Currency, amount,
                 observed, offer.Expiry, createdAt);

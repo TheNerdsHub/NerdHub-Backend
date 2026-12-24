@@ -413,7 +413,22 @@ public sealed class EndpointBehaviorTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         using var invalidMod = await client.PostAsJsonAsync(path, new { expectedRevision = 0, partyPlay = new PartyPlay(3, 4, true, new(4, true)) });
         Assert.Equal(HttpStatusCode.BadRequest, invalidMod.StatusCode);
-        using var saved = await client.PostAsJsonAsync(path, new { expectedRevision = 0, partyPlay = new PartyPlay(3, 4, true, new(10, false)) });
+        foreach (var versions in new PartyFreeVersion[][]
+        {
+            [new("itch.io"), new("ITCH")], [new(" ")], [new("PS")],
+            [new("itch", AdFreePrice: "1.99 USD")], [new("itch", Systems: ["Unknown"])], [null!]
+        })
+        {
+            using var badVersion = await client.PostAsJsonAsync(path, new { expectedRevision = 0,
+                partyPlay = new PartyPlay(3, 4, false) { Stores = ["Steam", "itch"], FreeVersions = versions } });
+            Assert.Equal(HttpStatusCode.BadRequest, badVersion.StatusCode);
+        }
+        using var saved = await client.PostAsJsonAsync(path, new { expectedRevision = 0,
+            partyPlay = new PartyPlay(3, 4, true, new(10, false))
+            {
+                Stores = ["Steam", "itch", "ITCH.IO"], FreeVersions = [new("Itch", true, " 1.99 USD ")]
+            }
+        });
         Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
         using var cleared = await client.PostAsJsonAsync(path, new { expectedRevision = 1, partyPlay = (PartyPlay?)null });
         Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
@@ -427,6 +442,9 @@ public sealed class EndpointBehaviorTests : IDisposable
         var set = ((UpdateDefinition<GameDetails>)writes[0].Arguments[1]).Render(renderArgs);
         var settings = set["$set"]["partyPlay"];
         Assert.Equal(4, settings["maxPlayers"]);
+        Assert.Equal(new BsonArray { "Steam", "itch.io" }, settings["stores"]);
+        Assert.Equal("itch.io", settings["freeVersions"][0]["store"]);
+        Assert.Equal("1.99 USD", settings["freeVersions"][0]["adFreePrice"]);
         Assert.Equal(new BsonDocument { { "maxPlayers", 10 }, { "allPlayers", false } }, settings["mod"]);
         var unset = ((UpdateDefinition<GameDetails>)writes[1].Arguments[1]).Render(renderArgs);
         Assert.True(unset["$unset"].AsBsonDocument.Contains("partyPlay"));

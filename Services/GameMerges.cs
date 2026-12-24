@@ -145,7 +145,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
         var secondary = Fields("_id", "appid", "name", "manualOwners", "genres", "categories", "platforms");
         secondary.Add("ownedBy", new BsonDocument("steamId", "$ownedBy.steamId"));
         if (selectedAppId.HasValue)
-            secondary.AddRange(Fields("priceOverview", "priceObservation", "isFree", "usPrices"));
+            secondary.AddRange(Fields("priceOverview", "priceObservation", "isFree", "usPrices", "partyPlay"));
 
         var isPrimary = new BsonDocument("$eq", new BsonArray { "$_id", "$titleId" });
         var merged = new BsonArray
@@ -191,7 +191,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
             {
                 { "matchedAppId", "$selected.appid" }, { "priceOverview", "$selected.priceOverview" },
                 { "priceObservation", "$selected.priceObservation" }, { "isFree", "$selected.isFree" },
-                { "usPrices", "$selected.usPrices" }
+                { "usPrices", "$selected.usPrices" }, { "partyPlay", "$selected.partyPlay" }
             }));
         }
         return merged;
@@ -273,7 +273,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
             game.Id, game.Appid, game.Name, game.PlatformName, game.LibrarySource)
         {
             IgdbId = game.IgdbId, ItadId = game.ItadId,
-            PartyPlay = game.PartyPlay, EditRevision = game.EditRevision
+            PartyPlay = game.PartyPlay?.Normalized(), EditRevision = game.EditRevision
         }).ToArray();
         canonical.Genres = editions.SelectMany(game => game.Genres ?? []).DistinctBy(tag => tag.Description).ToList();
         canonical.Categories = editions.SelectMany(game => game.Categories ?? []).DistinctBy(tag => tag.Description).ToList();

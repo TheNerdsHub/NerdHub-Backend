@@ -39,6 +39,20 @@ public class WishlistDealsTests
     }
 
     [Fact]
+    public void WishlistUsesStoreAliasesAndOnlyTrackedPrices()
+    {
+        var game = Game();
+        game.PartyPlay = new(2, 4, false)
+        {
+            Stores = ["Steam", "gog.com", "itch.io"],
+            FreeVersions = [new("itch")]
+        };
+        var offers = WishlistDeals.Offers(game, Region, Now);
+        Assert.Equal(2, offers.Length);
+        Assert.Equal("GOG", Assert.Single(Check(Watch, game).Inbox).Store);
+    }
+
+    [Fact]
     public void AnObservationTimeChangeDoesNotNotifyTwice()
     {
         var game = Game();

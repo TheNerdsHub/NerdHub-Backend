@@ -262,7 +262,6 @@ if (File.Exists(Path.Combine(webRoot, "200.html")))
     app.UseStaticFiles(staticFiles);
     app.MapFallbackToFile("/", "index.html", staticFiles);
     app.MapFallbackToFile("/games", "games.html", staticFiles);
-    app.MapFallbackToFile("/about", "about.html", staticFiles);
     app.MapFallbackToFile("200.html", staticFiles);
 }
 else

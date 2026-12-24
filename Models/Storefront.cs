@@ -10,7 +10,7 @@ public sealed record Storefront(string Name, string? ProductId, string? Url, int
             url = null;
         if (string.IsNullOrWhiteSpace(uid)) uid = null;
         if (uid is null && url is null) return null;
-        var key = string.Concat(source?.Where(char.IsAsciiLetterOrDigit) ?? []).ToLowerInvariant();
+        var key = string.Concat(StoreNames.Canonical(source).Where(char.IsAsciiLetterOrDigit)).ToLowerInvariant();
         bool Host(string domain) => url != null && (link!.Host == domain || link.Host.EndsWith("." + domain, StringComparison.Ordinal));
         var xbox = platform?.Contains("Xbox", StringComparison.OrdinalIgnoreCase) == true;
         if (key == "steam" || Host("steampowered.com")) return new("Steam", uid, url, 0);

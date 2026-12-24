@@ -132,6 +132,81 @@ public class PartyPlannerTests
         Assert.Empty(PartyPlanner.Rank([sale], new(), buyers, Region, Now));
     }
 
+    [Theory]
+    [InlineData("itch", "Itch.IO", "itch io", "itch.io")]
+    [InlineData(" Xbox ", "XBOX", "xBox", "Xbox")]
+    [InlineData("PS", "PlayStation", "psn", "PlayStation")]
+    [InlineData("Epic", "Epic Games Store", "EGS", "Epic Games Store")]
+    [InlineData("GOG", "gog.com", "Gog", "GOG")]
+    public void AliasesCountAsOneStoreEvenOnOldCopies(string library, string manual, string requested, string canonical)
+    {
+        var game = Game("Aliases", "1", "2");
+        game.OwnedBy!.LibraryOwners = [new("1", library)];
+        game.OwnerLinks = [new("2", manual)];
+        var match = Assert.Single(PartyPlanner.Rank([game], new(), Pair with { Store = requested }, Region, Now));
+        Assert.Equal([canonical], match.Mode.Stores);
+        Assert.False(match.CompatibilityUnknown);
+        game.PartyPlay = game.PartyPlay! with { Stores = [library, manual] };
+        Assert.Equal([canonical], Assert.Single(PartyPlanner.Rank([game], new(), Pair, Region, Now)).Mode.Stores);
+        Assert.Equal(library, game.OwnedBy.LibraryOwners[0].Platform);
+    }
+
+    [Theory]
+    [InlineData("PS4", "PlayStation 5")]
+    [InlineData("Xbox", "Xbox PC")]
+    [InlineData("Custom", "Custom 2")]
+    public void SimilarNamesDoNotImplyCrossplay(string first, string second)
+    {
+        var game = Game("Distinct", "1", "2");
+        game.OwnedBy!.LibraryOwners = [new("1", first), new("2", second)];
+        Assert.Empty(PartyPlanner.Rank([game], new(), Pair, Region, Now));
+        game.PartyPlay = game.PartyPlay! with { Stores = [first, second] };
+        Assert.Single(PartyPlanner.Rank([game], new(), Pair, Region, Now));
+    }
+
+    [Fact]
+    public void MobileFreeVersionDoesNotMakeSteamDesktopOrModdedPlayFree()
+    {
+        var game = Game("Paid on PC");
+        game.PriceObservation = new(PriceObservation.Priced, "us", Now);
+        game.PriceOverview = new() { Currency = "USD", Final = 500 };
+        game.Platforms = new() { Windows = true };
+        game.PartyPlay = new(2, 8, false, new(10, true) { MinPlayers = 2, Name = "PC mod" })
+        {
+            Stores = ["steam", "Google Play Store"],
+            FreeVersions = [new("Google Play", true, " 1.99 USD ")]
+        };
+        var match = Assert.Single(PartyPlanner.Rank([game], new(), Pair, Region, Now));
+        Assert.True(match.FreeToClaim);
+        Assert.Equal(0, match.BuyersNeeded);
+        Assert.Equal("Google Play", match.Mode.FreeVersion!.Store);
+        Assert.Equal("1.99 USD", match.Mode.FreeVersion.AdFreePrice);
+        Assert.Equal(500, match.SteamOffer!.Price!.Final);
+        Assert.Null(match.BestOffer);
+        Assert.Empty(PartyPlanner.Rank([game], new(), Pair with { Store = "Steam" }, Region, Now));
+        Assert.Empty(PartyPlanner.Rank([game], new(), Pair with { Systems = ["Windows"] }, Region, Now));
+        Assert.Empty(PartyPlanner.Rank([game], new(), Pair with { Mods = "only" }, Region, Now));
+        Assert.Equal("Steam", GameOffers.Describe(game, Region, Now).BestOffer!.Store);
+        Assert.Equal(500, game.BestOffer!.Price!.Final);
+    }
+
+    [Fact]
+    public void FreeModUsesOnlyItsOwnStoreAndConfirmedDesktopSystems()
+    {
+        var game = Game("Standalone", "1");
+        game.PartyPlay = new(null, null, false, new(4, true)
+        {
+            MinPlayers = 2, Name = "Community edition", FreeVersions = [new("itch", Systems: ["Linux"])]
+        });
+        var plan = Pair with { Systems = ["Linux"], Store = "itch.io" };
+        var match = Assert.Single(PartyPlanner.Rank([game], new(), plan, Region, Now));
+        Assert.Equal(["itch.io"], match.Mode.Stores);
+        Assert.True(match.FreeToClaim);
+        Assert.Empty(match.OwnerSteamIds);
+        Assert.Empty(PartyPlanner.Rank([game], new(), plan with { Systems = ["Mac"] }, Region, Now));
+        Assert.Empty(PartyPlanner.Rank([game], new(), plan with { Mods = "off" }, Region, Now));
+    }
+
     [Fact]
     public void SelectedSystemsAndStoreRestrictActualCopies()
     {

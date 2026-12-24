@@ -17,6 +17,7 @@ public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts ale
         bool shared = false, bool sales = false, [StringLength(80)] string? store = null, [Range(1, 100000)] int page = 1)
     {
         const int pageSize = 24;
+        store = StoreNames.Canonical(store);
         var rows = (await deals.Load(null, token)).Values;
         var stores = rows.SelectMany(game => game.Offers.Select(item => item.Offer.Store))
             .Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();

@@ -47,12 +47,13 @@ public sealed class WishlistDeals(IMongoClient mongo, UserMappingService users, 
 
     internal static WishlistOffer[] Offers(GameDetails game, SteamStoreRegion region, DateTime now)
     {
-        var stores = game.PartyPlay is { Solo: false, MinPlayers: >= 2 } profile ? profile.Stores : null;
+        var stores = game.PartyPlay is { Solo: false, MinPlayers: >= 2 } profile ? StoreNames.Distinct(profile.Stores) : null;
         var compare = StringComparer.OrdinalIgnoreCase;
         bool Compatible(string store) => compare.Equals(store, "Steam") ||
             stores != null && stores.Contains("Steam", compare) && stores.Contains(store, compare);
         return GameOffers.Current(game, region, now)
             .Where(offer => offer.Price?.Final is not < 0)
+            .Select(offer => offer with { Store = StoreNames.Canonical(offer.Store) })
             .Select(offer => new WishlistOffer(offer, Compatible(offer.Store),
                 offer.ObservedAt is { } observed && observed >= now.AddHours(-48) && observed <= now))
             .OrderByDescending(item => item.Fresh).ThenByDescending(item => item.Compatible)

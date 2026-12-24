@@ -68,7 +68,7 @@ public sealed class PartyReviewsController(IMongoClient mongo, GameMerges merges
                 (label.Contains("multi", StringComparison.OrdinalIgnoreCase) || label.Contains("co-op", StringComparison.OrdinalIgnoreCase)));
             return new Entry(group.Key, root?.Name ?? "Untitled", owners, hint, group.Any(game => game.PartyPlay != null),
                 reports[group.Key].ToArray());
-        }).Where(entry => !entry.Reviewed || entry.Reports.Length != 0)
+        })
             .OrderByDescending(entry => entry.Reports.Any(report => report.Broken))
             .ThenByDescending(entry => entry.Reports.Length).ThenByDescending(entry => entry.Owners)
             .ThenByDescending(entry => entry.Hint).ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
@@ -76,10 +76,15 @@ public sealed class PartyReviewsController(IMongoClient mongo, GameMerges merges
     }
 
     [Authorize(Policy = Access.Admin), HttpGet("review")]
-    public async Task<IActionResult> Review(CancellationToken token, [FromQuery] int page = 1, [FromQuery] bool shared = true)
+    public async Task<IActionResult> Review(CancellationToken token, [FromQuery] int page = 1, [FromQuery] bool shared = true,
+        [FromQuery] bool reviewed = false, [FromQuery] string? search = null)
     {
         var queue = await changes.Read("party-review", () => Queue(token));
-        var pending = queue.Where(entry => !shared || entry.Owners >= 2 || entry.Reports.Length != 0).ToArray();
+        var term = search?.Trim();
+        var pending = queue.Where(entry => reviewed ? entry.Reviewed :
+                entry.Reports.Length != 0 || !entry.Reviewed && (!shared || entry.Owners >= 2))
+            .Where(entry => string.IsNullOrEmpty(term) || entry.Name.Contains(term, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
         const int size = 20;
         var last = Math.Max(1, (pending.Length + size - 1) / size);
         page = Math.Clamp(page, 1, last);
