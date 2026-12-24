@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
 
@@ -14,6 +15,23 @@ namespace NerdHub.Models
         
         [BsonElement("quotedPersons")]
         public List<string> QuotedPersons { get; set; } = new List<string>();
+
+        // Missing on older quotes. Only the admin archive endpoint can change visibility.
+        [BsonElement("archived"), BsonIgnoreIfDefault, JsonIgnore]
+        public bool Archived { get; set; }
+
+        // A multi-speaker quote can occupy a different position in each speaker's group.
+        [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public QuoteGroup? Group { get; private set; }
+
+        public Quote ForDisplay(string submitter, List<string> persons, QuoteGroup? group)
+        {
+            var copy = (Quote)MemberwiseClone();
+            copy.Submitter = submitter;
+            copy.QuotedPersons = persons;
+            copy.Group = group;
+            return copy;
+        }
         
         [BsonElement("submitter")]
         public string Submitter { get; set; } = string.Empty;
@@ -40,4 +58,9 @@ namespace NerdHub.Models
         [BsonElement("timestamp")]
         public DateTime Timestamp { get; set; } = DateTime.UtcNow;
     }
+
+    public sealed record QuoteArchiveRequest(string[] Ids, bool? Archived);
+    public sealed record QuoteGroup(string Label, int Total);
+    public sealed record QuotePage(List<Quote> Items, long? Total, bool HasMore, long? UnfilteredTotal, long? GroupedTotal = null)
+        : PageResult<Quote>(Items, Total, HasMore, UnfilteredTotal);
 }

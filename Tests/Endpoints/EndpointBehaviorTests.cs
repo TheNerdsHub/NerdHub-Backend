@@ -6,6 +6,7 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using Moq;
 using NerdHub.Models;
+using NerdHub.Services;
 
 namespace NerdHub.Tests.Endpoints;
 
@@ -235,9 +236,8 @@ public sealed class EndpointBehaviorTests : IDisposable
         _host.Games.Setup(collection => collection.DistinctAsync(It.IsAny<FieldDefinition<GameDetails, BsonValue>>(),
             It.IsAny<FilterDefinition<GameDetails>>(), It.IsAny<DistinctOptions>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => EndpointHost.Cursor<BsonValue>([label, "", "alpha", BsonNull.Value, BsonUndefined.Value]));
-        _host.Quotes.Setup(collection => collection.DistinctAsync(It.IsAny<FieldDefinition<Quote, string>>(),
-            It.IsAny<FilterDefinition<Quote>>(), It.IsAny<DistinctOptions>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => EndpointHost.Cursor(new[] { label, "", "alpha" }));
+        EndpointHost.Find<Quote, QuoteHeader>(_host.Quotes, new[] { label, "", "alpha", "alpha" }
+            .Select(value => new QuoteHeader("id", DateTime.UtcNow, [value], value, "", value)).ToArray());
         using var client = await _host.ClientAsync(Actor.Bot);
         foreach (var (path, keys) in new[]
         {
@@ -252,7 +252,7 @@ public sealed class EndpointBehaviorTests : IDisposable
             }
         }
         Assert.Equal(3, _host.Games.Invocations.Count(call => call.Method.Name == "DistinctAsync"));
-        Assert.Equal(3, _host.Quotes.Invocations.Count(call => call.Method.Name == "DistinctAsync"));
+        Assert.Single(_host.Quotes.Invocations, call => call.Method.Name == "FindAsync");
     }
 
     [Theory, AutoData]

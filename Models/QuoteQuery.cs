@@ -7,6 +7,7 @@ public class QuoteQuery
     public string? GuildId { get; set; }
     public string? Quote { get; set; }
     public string? Search { get; set; }
+    public string? GroupBy { get; set; }
     public string[] Persons { get; set; } = [];
     public string[] Submitters { get; set; } = [];
     public string[] Channels { get; set; } = [];

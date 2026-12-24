@@ -20,6 +20,7 @@ namespace NerdHub.Controllers
         private readonly IMongoCollection<Quote> _quotes;
         private readonly ILogger<QuotesController> _logger;
         private readonly IMemoryCache _cache;
+        private readonly QuoteNames _names;
 
         // The website searches the entire installation unless a server is selected.
         private ActionResult? Resolve(string? requested, out string? guild)
@@ -33,14 +34,25 @@ namespace NerdHub.Controllers
         }
 
         private static bool ValidId(string? value) => value != null && Regex.IsMatch(value, @"^[1-9][0-9]{0,19}\z");
-        private static FilterDefinition<Quote> Archive(string? guild) =>
+        private static FilterDefinition<Quote> GuildScope(string? guild) =>
             guild == null ? Builders<Quote>.Filter.Empty :
                 Builders<Quote>.Filter.Eq(q => q.GuildId, guild == "legacy" ? null : guild);
 
-        public QuotesController(IMongoClient client, ILogger<QuotesController> logger, IMemoryCache cache)
+        private static FilterDefinition<Quote> Visible(string? guild, bool archived = false) =>
+            GuildScope(guild) & (archived
+                ? Builders<Quote>.Filter.Eq(q => q.Archived, true)
+                : Builders<Quote>.Filter.Ne(q => q.Archived, true));
+
+        // Match a complete speaker name, including old bookmarks with different capitalization.
+        private static FilterDefinition<Quote> Speakers(IEnumerable<string> persons) =>
+            Builders<Quote>.Filter.AnyStringIn(q => q.QuotedPersons, persons.Select(person =>
+                new StringOrRegularExpression(new BsonRegularExpression(@"\A" + Regex.Escape(person.Trim()) + @"\z", "i"))));
+
+        public QuotesController(IMongoClient client, ILogger<QuotesController> logger, IMemoryCache cache, QuoteNames names)
         {
             _logger = logger;
             _cache = cache;
+            _names = names;
             var database = client.GetDatabase("NH-Quotes");
             _quotes = database.GetCollection<Quote>("quotes");
         }
@@ -56,10 +68,11 @@ namespace NerdHub.Controllers
             _logger.LogInformation("Legacy quotes list requested");
             try
             {
-                var quotes = await _quotes.Find(Archive(guild))
+                var quotes = await _quotes.Find(Visible(guild))
                     .SortByDescending(q => q.Timestamp).ThenByDescending(q => q.Id).Limit(Math.Clamp(limit, 1, 200))
                     .ToListAsync();
-                return Ok(quotes);
+                var labels = await _names.Load(HttpContext.RequestAborted);
+                return Ok(quotes.Select(quote => labels.Display(quote)));
             }
             catch (Exception ex)
             {
@@ -70,11 +83,22 @@ namespace NerdHub.Controllers
 
         [Authorize(Policy = Access.MemberOrBot)]
         [HttpGet("page")]
-        public async Task<ActionResult<PageResult<Quote>>> GetPage([FromQuery] QuoteQuery query, CancellationToken cancellationToken)
+        public Task<ActionResult<QuotePage>> GetPage([FromQuery] QuoteQuery query, CancellationToken cancellationToken) =>
+            PageOfQuotes(query, false, cancellationToken);
+
+        [Authorize(Policy = Access.Admin)]
+        [HttpGet("archived/page")]
+        public Task<ActionResult<QuotePage>> GetArchivedPage([FromQuery] QuoteQuery query, CancellationToken cancellationToken) =>
+            PageOfQuotes(query, true, cancellationToken);
+
+        private async Task<ActionResult<QuotePage>> PageOfQuotes(QuoteQuery query, bool archived, CancellationToken cancellationToken)
         {
             var filters = Builders<Quote>.Filter;
             if (Resolve(query.GuildId, out var guild) is { } invalid) return invalid;
-            var archive = Archive(guild);
+            if (query.GroupBy is not (null or "quotedPersons" or "submitter" or "channel"))
+                return BadRequest("Invalid quote grouping.");
+            var names = await _names.Load(cancellationToken);
+            var archive = Visible(guild, archived);
             var filter = archive;
             if (query.Quote != null)
             {
@@ -83,21 +107,55 @@ namespace NerdHub.Controllers
             }
             if (!string.IsNullOrWhiteSpace(query.Search))
             {
-                var pattern = new BsonRegularExpression(System.Text.RegularExpressions.Regex.Escape(query.Search.Trim()), "i");
-                filter &= filters.Or(filters.Regex(quote => quote.QuoteText, pattern),
+                var search = query.Search.Trim();
+                var pattern = new BsonRegularExpression(Regex.Escape(search), "i");
+                var match = filters.Or(filters.Regex(quote => quote.QuoteText, pattern),
                     filters.Regex("quotedPersons", pattern), filters.Regex(quote => quote.Submitter, pattern));
+                var aliases = names.MatchingAliases(search).ToArray();
+                if (aliases.Length > 0) match |= Speakers(aliases);
+                var ids = names.Loggers.Where(pair => pair.Value.Contains(search, StringComparison.OrdinalIgnoreCase))
+                    .Select(pair => pair.Key).ToArray();
+                if (ids.Length > 0) match |= filters.In(quote => quote.DiscordUserId, ids);
+                filter &= match;
             }
 
             if (query.Persons.Length > 0)
-                filter &= filters.AnyIn(quote => quote.QuotedPersons, query.Persons);
+                filter &= Speakers(names.Originals(query.Persons));
             if (query.Submitters.Length > 0)
-                filter &= filters.In(quote => quote.Submitter, query.Submitters);
+            {
+                var submitters = filters.In(quote => quote.Submitter, query.Submitters);
+                // A Discord display name can be reused by an unrelated account. For a
+                // linked ID, match the same label shown by the facet and on the card.
+                if (names.Loggers.Count > 0) submitters &= filters.Nin(quote => quote.DiscordUserId, names.Loggers.Keys);
+                var ids = names.Loggers.Where(pair => query.Submitters.Contains(pair.Value)).Select(pair => pair.Key).ToArray();
+                if (ids.Length > 0) submitters |= filters.In(quote => quote.DiscordUserId, ids);
+                filter &= submitters;
+            }
             if (query.Channels.Length > 0)
                 filter &= filters.In(quote => quote.ChannelName, query.Channels);
             if (query.From is { } from)
                 filter &= filters.Gte(quote => quote.Timestamp, from.UtcDateTime);
             if (query.Before is { } before)
                 filter &= filters.Lt(quote => quote.Timestamp, before.UtcDateTime);
+
+            var skip = (int)Math.Min((long)(Math.Max(query.Page, 1) - 1) * QuoteQuery.PageSize, int.MaxValue);
+            if (query.GroupBy != null || (query.Sort == "submitter" && names.Loggers.Count > 0) ||
+                (query.Sort == "quotedPersons" && names.HasAliases))
+            {
+                var all = ReferenceEquals(filter, archive);
+                var headers = all ? await Headers(guild, archived, cancellationToken) : await ReadHeaders(filter, cancellationToken);
+                var order = QuoteGrouping.Order(headers, query, names);
+                var window = order.Skip(skip).Take(QuoteQuery.PageSize).ToList();
+                var selected = window.Count == 0 ? [] : await _quotes
+                    .Find(filter & filters.In(q => q.Id, window.Select(item => item.Id))).ToListAsync(cancellationToken);
+                var byId = selected.ToDictionary(q => q.Id!);
+                var items = window.Where(item => byId.ContainsKey(item.Id))
+                    .Select(item => names.Display(byId[item.Id], item.Group)).ToList();
+                var includeTotal = query.IncludeTotal || (skip > 0 && window.Count == 0);
+                return new QuotePage(items, includeTotal ? headers.Count : null, order.Count > (long)skip + window.Count,
+                    !includeTotal ? null : all ? headers.Count : await _quotes.CountDocumentsAsync(archive, cancellationToken: cancellationToken),
+                    includeTotal ? order.Count : null);
+            }
 
             var direction = query.Descending ? -1 : 1;
             var sort = query.Sort switch
@@ -107,7 +165,6 @@ namespace NerdHub.Controllers
                 _ => new BsonDocument("timestamp", direction)
             };
             sort.Add("_id", direction);
-            var skip = (int)Math.Min((long)(Math.Max(query.Page, 1) - 1) * QuoteQuery.PageSize, int.MaxValue);
             List<Quote> results;
             if (query.Sort == "quotedPersons")
             {
@@ -133,36 +190,53 @@ namespace NerdHub.Controllers
                 ? await _quotes.CountDocumentsAsync(filter, cancellationToken: cancellationToken) : null;
             var unfiltered = count.HasValue && !ReferenceEquals(filter, archive)
                 ? await _quotes.CountDocumentsAsync(archive, cancellationToken: cancellationToken) : count;
-            return new PageResult<Quote>(results, count, hasMore, unfiltered);
+            return new QuotePage(results.Select(quote => names.Display(quote)).ToList(), count, hasMore, unfiltered);
         }
 
         [Authorize(Policy = Access.MemberOrBot)]
         [HttpGet("filters")]
-        public async Task<IActionResult> GetFilters([FromQuery] string? guildId, CancellationToken cancellationToken)
+        public Task<IActionResult> GetFilters([FromQuery] string? guildId, CancellationToken cancellationToken) =>
+            QuoteFilters(guildId, false, cancellationToken);
+
+        [Authorize(Policy = Access.Admin)]
+        [HttpGet("archived/filters")]
+        public Task<IActionResult> GetArchivedFilters([FromQuery] string? guildId, CancellationToken cancellationToken) =>
+            QuoteFilters(guildId, true, cancellationToken);
+
+        private const string FilterRevision = "quote-filter-revision";
+
+        private async Task<IActionResult> QuoteFilters(string? guildId, bool archived, CancellationToken cancellationToken)
         {
             if (Resolve(guildId, out var guild) is { } invalid) return invalid;
-            return Ok(await _cache.GetOrCreateAsync($"quote-filters:{guild}", async entry =>
+            var headers = await Headers(guild, archived, cancellationToken);
+            var names = await _names.Load(cancellationToken);
+            static string[] Distinct(IEnumerable<string> labels) => labels.Where(label => !string.IsNullOrEmpty(label))
+                .Distinct().Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            return Ok(new
             {
-                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5);
-                var persons = await DistinctValues(guild, "quotedPersons", cancellationToken);
-                var submitters = await DistinctValues(guild, "submitter", cancellationToken);
-                var channels = await DistinctValues(guild, "channelName", cancellationToken);
-                return new { persons, submitters, channels };
-            }));
+                persons = Distinct(headers.SelectMany(entry => entry.Persons).Select(names.Speaker)),
+                submitters = Distinct(headers.Select(entry => names.Logger(entry.DiscordUserId, entry.Submitter))),
+                channels = Distinct(headers.Select(entry => entry.Channel))
+            });
         }
 
-        private void InvalidateFilters(string? guild)
-        {
-            _cache.Remove("quote-filters:");
-            _cache.Remove($"quote-filters:{guild ?? "legacy"}");
-        }
+        private Task<List<QuoteHeader>> ReadHeaders(FilterDefinition<Quote> scope, CancellationToken token) =>
+            _quotes.Find(scope).Project(q => new QuoteHeader(q.Id!, q.Timestamp, q.QuotedPersons,
+                q.Submitter, q.DiscordUserId, q.ChannelName)).ToListAsync(token);
 
-        private async Task<string[]> DistinctValues(string? guild, string field, CancellationToken cancellationToken)
+        private sealed record CachedHeaders(Guid Revision, List<QuoteHeader> Items);
+
+        private async Task<List<QuoteHeader>> Headers(string? guild, bool archived, CancellationToken token)
         {
-            using var cursor = await _quotes.DistinctAsync<string>(field, Archive(guild),
-                cancellationToken: cancellationToken);
-            return (await cursor.ToListAsync(cancellationToken)).Where(value => !string.IsNullOrEmpty(value))
-                .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            // Share one lightweight projection between filters and the unfiltered grid.
+            // A bulk edit can span servers. Invalidate all scopes, including in-flight reads.
+            var key = ("quote-headers", guild, archived);
+            var revision = _cache.GetOrCreate(FilterRevision, _ => Guid.NewGuid());
+            if (_cache.TryGetValue<CachedHeaders>(key, out var cached) && cached?.Revision == revision) return cached.Items;
+            var headers = await ReadHeaders(Visible(guild, archived), token);
+            if (headers.Count > 0 && _cache.Get<Guid>(FilterRevision) == revision)
+                _cache.Set(key, new CachedHeaders(revision, headers), TimeSpan.FromMinutes(5));
+            return headers;
         }
 
         [Authorize(Policy = Access.MemberOrBot)]
@@ -177,13 +251,13 @@ namespace NerdHub.Controllers
             {
                 // $sample lets the server pick, instead of counting and then skipping
                 // that many documents client-side.
-                var quote = await _quotes.Aggregate().Match(Archive(guild)).Sample(1).FirstOrDefaultAsync();
+                var quote = await _quotes.Aggregate().Match(Visible(guild)).Sample(1).FirstOrDefaultAsync();
                 if (quote is null)
                 {
                     return NotFound("No quotes found");
                 }
 
-                return Ok(quote);
+                return Ok((await _names.Load(HttpContext.RequestAborted)).Display(quote));
             }
             catch (Exception ex)
             {
@@ -205,39 +279,27 @@ namespace NerdHub.Controllers
                 var today = DateOnly.FromDateTime(DateTime.UtcNow);
                 var cacheKey = $"qotd:{guild}:{today:yyyy-MM-dd}";
 
-                if (!_cache.TryGetValue(cacheKey, out string? cached) || cached is null)
+                var scope = Visible(guild);
+                Task<Quote> FindActive(string id) =>
+                    _quotes.Find(scope & Builders<Quote>.Filter.Eq(q => q.Id, id)).FirstOrDefaultAsync();
+
+                // Revalidate a cached ID on every read. If it was archived or deleted,
+                // immediately pick from the remaining active quotes for this scope.
+                if (_cache.TryGetValue(cacheKey, out string? cached) && cached is not null)
                 {
-                    var ids = await _quotes.Find(Archive(guild))
-                        .Project(q => q.Id)
-                        .ToListAsync();
-
-                    cached = DailySelection.PickForDay(
-                        ids.Where(id => id is not null).Select(id => id!).ToList(),
-                        today);
-
-                    // Only cache a real pick. Caching "no quotes" would keep returning 404
-                    // for the rest of the day even after quotes were added.
-                    if (cached is not null)
-                    {
-                        _cache.Set(cacheKey, cached, new DateTimeOffset(
-                            today.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
-                    }
-                }
-
-                if (cached is null)
-                {
-                    return NotFound("No quotes found");
-                }
-
-                var quote = await _quotes.Find(Archive(guild) & Builders<Quote>.Filter.Eq(q => q.Id, cached)).FirstOrDefaultAsync();
-                if (quote is null)
-                {
-                    // The chosen quote was deleted during the day.
+                    var previous = await FindActive(cached);
+                    if (previous is not null) return Ok((await _names.Load(HttpContext.RequestAborted)).Display(previous));
                     _cache.Remove(cacheKey);
-                    return NotFound("No quotes found");
                 }
 
-                return Ok(quote);
+                var ids = await _quotes.Find(scope).Project(q => q.Id).ToListAsync();
+                var selected = DailySelection.PickForDay(ids.OfType<string>().ToList(), today);
+                if (selected is null) return NotFound("No quotes found");
+                var quote = await FindActive(selected);
+                if (quote is null) return NotFound("No quotes found");
+                _cache.Set(cacheKey, selected, new DateTimeOffset(
+                    today.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
+                return Ok((await _names.Load(HttpContext.RequestAborted)).Display(quote));
             }
             catch (Exception ex)
             {
@@ -246,8 +308,46 @@ namespace NerdHub.Controllers
             }
         }
 
+        [Authorize(Policy = Access.Admin)]
+        [HttpGet("selection")]
+        public async Task<IActionResult> GetSelection([FromQuery] string? person, [FromQuery] string? guildId,
+            [FromQuery] bool archived, CancellationToken token)
+        {
+            if (Resolve(guildId, out var guild) is { } invalid) return invalid;
+            if (string.IsNullOrWhiteSpace(person)) return BadRequest("A speaker name is required.");
+
+            // Select a snapshot of IDs across pages. Quotes added later are not part of the edit.
+            var names = await _names.Load(token);
+            var ids = await _quotes.Find(Visible(guild, archived) & Speakers(names.Originals([person])))
+                .Project(q => q.Id).ToListAsync(token);
+            return Ok(ids);
+        }
+
+        [Authorize(Policy = Access.Admin)]
+        [HttpPut("archive")]
+        public async Task<IActionResult> SetArchived([FromBody] QuoteArchiveRequest request, [FromQuery] string? guildId,
+            CancellationToken token)
+        {
+            if (Resolve(guildId, out var guild) is { } invalid) return invalid;
+            if (request.Archived is not { } archived || request.Ids is not { Length: > 0 } ||
+                request.Ids.Any(id => !ObjectId.TryParse(id, out _)))
+                return BadRequest("Provide valid quote IDs and the desired archive state.");
+
+            var filter = Visible(guild, !archived) &
+                Builders<Quote>.Filter.In(q => q.Id, request.Ids.Distinct(StringComparer.OrdinalIgnoreCase));
+            var change = archived ? Builders<Quote>.Update.Set(q => q.Archived, true)
+                : Builders<Quote>.Update.Unset(q => q.Archived);
+            var result = await _quotes.UpdateManyAsync(filter, change, cancellationToken: token);
+            _cache.Remove(FilterRevision);
+            return Ok(new { changed = result.ModifiedCount });
+        }
+
+        // A retry must never reveal the archived quote to Discord or change its visibility.
+        private IActionResult Duplicate(Quote quote) => quote.Archived ? Ok() : Ok(quote);
+
         [Authorize(Policy = Access.AdminOrBot)]
         [HttpPost]
+        [ProducesResponseType(200)]
         [ProducesResponseType(201)]
         [ProducesResponseType(400)]
         [ProducesResponseType(500)]
@@ -272,7 +372,7 @@ namespace NerdHub.Controllers
                 if (!string.IsNullOrWhiteSpace(quote.MessageId))
                 {
                     var prior = await _quotes.Find(entry => entry.GuildId == guild && entry.MessageId == quote.MessageId).FirstOrDefaultAsync(token);
-                    if (prior is not null) return Ok(prior);
+                    if (prior is not null) return Duplicate(prior);
                     var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"nerdhub-discord-quote:{guild}:{quote.MessageId}"));
                     quote.Id = new ObjectId(hash[..12]).ToString();
                 }
@@ -287,11 +387,11 @@ namespace NerdHub.Controllers
                 {
                     var existing = await _quotes.Find(entry => entry.Id == quote.Id && entry.GuildId == guild && entry.MessageId == quote.MessageId)
                         .FirstOrDefaultAsync(token);
-                    if (existing is not null) return Ok(existing);
+                    if (existing is not null) return Duplicate(existing);
                     throw;
                 }
 
-                InvalidateFilters(guild);
+                _cache.Remove(FilterRevision);
                 
                 return CreatedAtAction(nameof(GetPage), new { quote = quote.Id, guildId = guild }, quote);
             }
@@ -315,16 +415,13 @@ namespace NerdHub.Controllers
 
             try
             {
-                var removed = await _quotes.FindOneAndDeleteAsync(Archive(guild) & Builders<Quote>.Filter.Eq(q => q.Id, id));
+                var removed = await _quotes.FindOneAndDeleteAsync(GuildScope(guild) & Builders<Quote>.Filter.Eq(q => q.Id, id));
                 if (removed == null)
                 {
                     return NotFound("Quote not found");
                 }
                 
-                InvalidateFilters(removed.GuildId);
-                var today = DateOnly.FromDateTime(DateTime.UtcNow);
-                _cache.Remove($"qotd::{today:yyyy-MM-dd}");
-                _cache.Remove($"qotd:{removed.GuildId ?? "legacy"}:{today:yyyy-MM-dd}");
+                _cache.Remove(FilterRevision);
                 return NoContent();
             }
             catch (Exception ex)

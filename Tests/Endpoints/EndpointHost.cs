@@ -69,6 +69,9 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Collection<GameMergeState>(_gamesDb, "gameMerges");
         Collection<GameMergeDismissal>(_gamesDb, "gameMergeDismissals");
         Quotes = Collection<Quote>(_quotesDb, "quotes");
+        Collection<QuoteAliases>(_quotesDb, "speaker-aliases");
+        Find<Quote, QuoteHeader>(Quotes);
+        Find<Quote, List<string>>(Quotes);
         Categories = Collection<QuoteCategory>(_quotesDb, "quote-categories");
         var reviews = Collection<LibraryReview>(_gamesDb, "libraryReviews");
         reviews.Setup(value => value.UpdateOneAsync(It.IsAny<FilterDefinition<LibraryReview>>(),
@@ -104,6 +107,10 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Aggregate<Quote, Quote>(Quotes);
         Delete(Games, 0);
         Delete(Blacklist, 0);
+        Quotes.Setup(collection => collection.UpdateManyAsync(
+            It.IsAny<FilterDefinition<Quote>>(), It.IsAny<UpdateDefinition<Quote>>(),
+            It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
         Quotes.Setup(collection => collection.FindOneAndDeleteAsync(
             It.IsAny<FilterDefinition<Quote>>(), It.IsAny<FindOneAndDeleteOptions<Quote, Quote>>(),
             It.IsAny<CancellationToken>())).ReturnsAsync((Quote)null!);

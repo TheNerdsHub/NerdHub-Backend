@@ -136,6 +136,7 @@ builder.Services.AddScoped<PriceAlerts>();
 builder.Services.AddHostedService<PriceAlertWorker>();
 // Register UserMappingService
 builder.Services.AddScoped<UserMappingService>();
+builder.Services.AddScoped<QuoteNames>();
 // Registered explicitly rather than relying on the container honouring an optional
 // constructor parameter — the singleton is created lazily, so a resolution failure would
 // only surface as a 500 on the first update request.

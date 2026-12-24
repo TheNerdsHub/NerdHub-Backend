@@ -112,7 +112,9 @@ public sealed class EndpointPersistenceTests : IDisposable
         Assert.False(response.HasMore);
         var find = Assert.Single(_host.Quotes.Invocations, call => call.Method.Name == "FindAsync");
         var rendered = ((FilterDefinition<Quote>)find.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Quotes));
-        Assert.Equal(new BsonArray(new[] { "Alice", "Bob" }), rendered["quotedPersons"]["$in"]);
+        Assert.True(rendered["archived"]["$ne"].AsBoolean);
+        Assert.Equal(new BsonArray(new[] { new BsonRegularExpression(@"\AAlice\z", "i"),
+            new BsonRegularExpression(@"\ABob\z", "i") }), rendered["quotedPersons"]["$in"]);
         Assert.Equal("Carol", rendered["submitter"]["$in"].AsBsonArray[0].AsString);
         Assert.Equal("lounge", rendered["channelName"]["$in"].AsBsonArray[0].AsString);
         Assert.Equal(new DateTime(2024, 2, 29, 0, 0, 0, DateTimeKind.Utc), rendered["timestamp"]["$gte"].ToUniversalTime());
@@ -176,6 +178,68 @@ public sealed class EndpointPersistenceTests : IDisposable
         Assert.Equal(saved.Id, (await repeated.Content.ReadFromJsonAsync<Quote>())!.Id);
         _host.Quotes.Verify(collection => collection.InsertOneAsync(It.IsAny<Quote>(), It.IsAny<InsertOneOptions>(),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RetryingArchivedMessageDoesNotReturnItsContentOrRecreateIt()
+    {
+        var hidden = new Quote { Archived = true, GuildId = "71", MessageId = "713", QuoteText = "Hidden" };
+        EndpointHost.Find(_host.Quotes, hidden);
+        using var bot = await _host.ClientAsync(Actor.Bot);
+        using var retry = await bot.PostAsJsonAsync("/api/Quotes", hidden);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Empty(await retry.Content.ReadAsByteArrayAsync());
+        _host.Quotes.Verify(collection => collection.InsertOneAsync(It.IsAny<Quote>(), It.IsAny<InsertOneOptions>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SelectingASpeakerReturnsAllMatchingIdsAndTreatsNamesLiterally()
+    {
+        string[] ids = Enumerable.Range(0, QuoteQuery.PageSize + 3).Select(_ => ObjectId.GenerateNewId().ToString()).ToArray();
+        EndpointHost.Find<Quote, string?>(_host.Quotes, ids);
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        var result = await admin.GetFromJsonAsync<string[]>("/api/Quotes/selection?person=paRker.*&archived=true&guildId=71");
+        Assert.Equal(ids, result);
+        var find = Assert.Single(_host.Quotes.Invocations, call => call.Method.Name == "FindAsync");
+        var filter = ((FilterDefinition<Quote>)find.Arguments[0]).Render(EndpointHost.RenderArgs(_host.Quotes));
+        Assert.True(filter["archived"].AsBoolean);
+        Assert.Equal("71", filter["guildId"].AsString);
+        Assert.Equal(new BsonRegularExpression(@"\ApaRker\.\*\z", "i"), filter["quotedPersons"]["$in"][0]);
+        Assert.Null(((FindOptions<Quote, string?>)find.Arguments[1]).Limit);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ArchiveOnlyChangesSelectedIdsInTheRequestedScope(bool archived)
+    {
+        var id = ObjectId.GenerateNewId();
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        using var result = await admin.PutAsJsonAsync("/api/Quotes/archive?guildId=71",
+            new { ids = new[] { id.ToString(), id.ToString() }, archived });
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        Assert.Equal(1, (await result.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("changed").GetInt32());
+        var edit = Assert.Single(_host.Quotes.Invocations, call => call.Method.Name == "UpdateManyAsync");
+        var args = EndpointHost.RenderArgs(_host.Quotes);
+        var filter = ((FilterDefinition<Quote>)edit.Arguments[0]).Render(args);
+        Assert.Equal(id, Assert.Single(filter["_id"]["$in"].AsBsonArray).AsObjectId);
+        Assert.Equal("71", filter["guildId"].AsString);
+        Assert.True(archived ? filter["archived"]["$ne"].AsBoolean : filter["archived"].AsBoolean);
+        var update = ((UpdateDefinition<Quote>)edit.Arguments[1]).Render(args);
+        Assert.True(update[archived ? "$set" : "$unset"].AsBsonDocument.Contains("archived"));
+    }
+
+    [Theory]
+    [InlineData("""{"archived":true,"ids":[]}""")]
+    [InlineData("""{"archived":true,"ids":["0123456789abcdef01234567","bad"]}""")]
+    [InlineData("""{"ids":["0123456789abcdef01234567"]}""")]
+    public async Task IncompleteArchiveRequestNeverWrites(string body)
+    {
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        using var result = await EndpointContractTests.Send(admin, "PUT", "/api/Quotes/archive", body);
+        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+        Assert.Empty(_host.Quotes.Invocations);
     }
 
     [Theory]

@@ -119,6 +119,12 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Quotes", "admin-bot", 200, null },
         { "GET", "/api/Quotes/page", "member-bot", 200, null },
         { "GET", "/api/Quotes/filters", "member-bot", 200, null },
+        { "GET", "/api/Quotes/archived/page", "admin", 200, null },
+        { "GET", "/api/Quotes/archived/filters", "admin", 200, null },
+        { "GET", "/api/Quotes/selection", "admin", 400, null },
+        { "GET", "/api/Quotes/speakers", "admin", 200, null },
+        { "PUT", "/api/Quotes/speakers", "admin", 400, """{"source":"missing","target":"missing","revision":0}""" },
+        { "PUT", "/api/Quotes/archive", "admin", 200, """{"ids":["0123456789abcdef01234567"],"archived":true}""" },
         { "GET", "/api/Quotes/random", "member-bot", 404, null },
         { "GET", "/api/Quotes/daily", "member-bot", 404, null },
         { "POST", "/api/Quotes", "admin-bot", 201, """{"quoteText":"Unit fixture"}""" },
@@ -222,6 +228,8 @@ public sealed class EndpointContractTests : IDisposable
     [InlineData("POST", "/api/update-jobs", """{"kind":"prices"}""")]
     [InlineData("POST", "/api/scheduled-tasks", ScheduleBody)]
     [InlineData("POST", "/api/Quotes", """{"quoteText":"Blocked"}""")]
+    [InlineData("PUT", "/api/Quotes/archive", """{"ids":["0123456789abcdef01234567"],"archived":true}""")]
+    [InlineData("PUT", "/api/Quotes/speakers", """{"source":"Alex","target":"Alexander","revision":0}""")]
     [InlineData("DELETE", "/api/Quotes/0123456789abcdef01234567", null)]
     [InlineData("DELETE", "/api/brackets/0123456789abcdef01234567", null)]
     [InlineData("POST", "/api/Games/get-usernames", "[]")]

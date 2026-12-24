@@ -212,12 +212,40 @@ ownership or roles. Profiles display the linked accounts when a `steam_id` or
 Names alone never establish a link. Open deployments have no individual session, so personal profiles
 and price subscriptions are unavailable there.
 
-The website includes all quotes stored in this installation. Filter by a Discord server
+The website includes active quotes from the whole installation. Filter by a Discord server
 with `guildId` or use `guildId=legacy` for quotes without a server ID. Discord commands
 use the invoking server ID. Capture retries reuse the same server and
 message ID. No automatic historical reassignment takes place. The optional [settings
 cleanup](https://github.com/TheNerdsHub/NerdHub-Docker#quote-archive-and-optional-settings-maintenance)
 archives redundant monitoring settings and creates a unique guild index.
+
+### Quote library
+
+`GET /api/Quotes/page` accepts `groupBy=quotedPersons`, `submitter` or `channel`.
+The API groups the matches before taking a 48-card window. Each card includes
+`group.label` and `group.total`. Conversations appear under each participating speaker.
+`total` counts distinct quotes and `groupedTotal` counts all card placements. Omitting
+`groupBy` keeps the flat list used by Discord. The server resolves each logger's
+Discord ID to a unique account nickname or username. The original submitter is the
+fallback when no unique mapping exists.
+
+The following routes use the existing admin policy. With OIDC disabled, every browser
+has admin access. Enable OIDC to keep the archive private from ordinary site visitors.
+Discord bot credentials cannot access these routes.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/Quotes/archived/page` and `/api/Quotes/archived/filters` | Browse archived quotes and the corresponding filters. |
+| `GET /api/Quotes/selection?person=Parker&archived=false` | Select matching IDs across all pages, including merged names. |
+| `PUT /api/Quotes/archive` | Send `{"ids":["..."],"archived":true}` to archive or `false` to restore. The response includes the number changed. |
+| `GET /api/Quotes/speakers` | Show speaker counts across active and archived quotes, current alias rules and a revision. |
+| `PUT /api/Quotes/speakers` | Send `{"source":"Alex","target":"Alexander","revision":0}` with the current revision. Set `target` to `null` to undo an existing merge. A stale revision returns HTTP 409. |
+
+Archive writes change only the visibility flag. Older documents without the flag
+remain active. Random and daily selections always check visibility, even for a cached
+daily pick. Retrying an archived Discord message returns HTTP 200 with an empty body
+and leaves the archive intact. Speaker rules live in `NH-Quotes.speaker-aliases` and
+apply to past and future entries without rewriting their content or attribution.
 
 ## Manual Games and Covers
 
