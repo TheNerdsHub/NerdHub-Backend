@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -160,6 +161,19 @@ public sealed class EndpointContractTests : IDisposable
             .Replace("{operationId}", "missing-job").Replace("{guildId}", "71")
             .Replace("{steamId}", SteamId)
             .Replace("{id}", "0123456789abcdef01234567");
+
+    [Theory]
+    [InlineData("nerdhub-admins", true)]
+    [InlineData("nerdhub-members", false)]
+    [InlineData("NerdHub-Admins", false)]
+    public async Task OidcGroupControlsAdminPermissionAndSession(string group, bool isAdmin)
+    {
+        using var client = await _host.ClientAsync(Actor.Member, csrf: false, group: group);
+        var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
+        Assert.Equal(isAdmin, session.GetProperty("user").GetProperty("isAdmin").GetBoolean());
+        using var response = await client.GetAsync("/api/update-jobs");
+        Assert.Equal(isAdmin ? HttpStatusCode.OK : HttpStatusCode.Forbidden, response.StatusCode);
+    }
 
     [Fact]
     public async Task OpenInstallationAllowsAllBrowserOperationsWithoutAnIdentity()

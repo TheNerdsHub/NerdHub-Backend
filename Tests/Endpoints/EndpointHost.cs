@@ -134,6 +134,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         builder.UseEnvironment("Development");
         builder.UseWebRoot(Path.Combine(AppContext.BaseDirectory, "endpoint-test-web-root"));
         builder.UseSetting("Auth:AdminSubject", AdminSubject);
+        builder.UseSetting("Auth:AdminGroup", "nerdhub-admins");
         builder.UseSetting("Auth:DiscordApiToken", BotToken);
         builder.UseSetting("Auth:Authority", _oidc ? "https://fixture.invalid" : "");
         builder.UseSetting("Auth:ClientId", _oidc ? "fixture" : "");
@@ -174,7 +175,8 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
     }
 
-    public async Task<HttpClient> ClientAsync(Actor actor, bool csrf = true, string botToken = BotToken)
+    public async Task<HttpClient> ClientAsync(Actor actor, bool csrf = true, string botToken = BotToken,
+        string? group = null)
     {
         var client = CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -193,6 +195,8 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             var subject = actor == Actor.Admin ? AdminSubject : "endpoint-test-member";
             var identity = new ClaimsIdentity([new Claim("sub", subject), new Claim(ClaimTypes.Name, subject)],
                 CookieAuthenticationDefaults.AuthenticationScheme);
+            if (group is not null)
+                identity.AddClaim(new Claim("groups", group));
             var data = options.TicketDataFormat.Protect(new AuthenticationTicket(
                 new ClaimsPrincipal(identity), new AuthenticationProperties { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) },
                 CookieAuthenticationDefaults.AuthenticationScheme));

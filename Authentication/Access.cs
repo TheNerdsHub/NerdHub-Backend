@@ -28,6 +28,7 @@ public static class Access
         var clientId = configuration["Auth:ClientId"];
         var clientSecret = configuration["Auth:ClientSecret"];
         var adminSubject = configuration["Auth:AdminSubject"];
+        var adminGroup = configuration["Auth:AdminGroup"];
         var oidcEnabled = !string.IsNullOrWhiteSpace(authority) &&
             !string.IsNullOrWhiteSpace(clientId) && !string.IsNullOrWhiteSpace(clientSecret);
         if (!oidcEnabled && new[] { authority, clientId, clientSecret }.Any(value => !string.IsNullOrWhiteSpace(value)))
@@ -81,13 +82,14 @@ public static class Access
             .AddPolicy(Member, policy => policy.RequireAssertion(context =>
                 OpenBrowser(context) || context.User.Identity?.IsAuthenticated == true))
             .AddPolicy(Admin, policy => policy.RequireAssertion(context =>
-                OpenBrowser(context) || IsAdmin(context.User, adminSubject)))
+                OpenBrowser(context) || IsAdmin(context.User, adminSubject, adminGroup)))
             .AddPolicy(MemberOrBot, policy => policy
                 .AddAuthenticationSchemes(CookieAuthenticationDefaults.AuthenticationScheme, BotScheme)
                 .RequireAssertion(context => OpenBrowser(context) || context.User.Identity?.IsAuthenticated == true))
             .AddPolicy(AdminOrBot, policy => policy
                 .AddAuthenticationSchemes(CookieAuthenticationDefaults.AuthenticationScheme, BotScheme)
-                .RequireAssertion(context => OpenBrowser(context) || IsAdmin(context.User, adminSubject) || IsBot(context.User)));
+                .RequireAssertion(context => OpenBrowser(context) ||
+                    IsAdmin(context.User, adminSubject, adminGroup) || IsBot(context.User)));
 
         builder.Services.AddAntiforgery(options =>
         {
@@ -100,6 +102,8 @@ public static class Access
 
     public static void MapNerdHubSession(this WebApplication app, bool oidcEnabled)
     {
+        var adminSubject = app.Configuration["Auth:AdminSubject"];
+        var adminGroup = app.Configuration["Auth:AdminGroup"];
         app.MapGet("/api/session", (HttpContext http, IAntiforgery antiforgery) =>
         {
             var user = http.User;
@@ -123,7 +127,7 @@ public static class Access
                     firstName = user.FindFirstValue("given_name"),
                     lastName = user.FindFirstValue("family_name"),
                     avatar = user.FindFirstValue("picture"),
-                    isAdmin = IsAdmin(user, app.Configuration["Auth:AdminSubject"])
+                    isAdmin = IsAdmin(user, adminSubject, adminGroup)
                 } : null
             });
         });
@@ -147,10 +151,12 @@ public static class Access
     public static bool IsBot(ClaimsPrincipal user) =>
         user.Identities.Any(identity => identity.IsAuthenticated && identity.AuthenticationType == BotScheme);
 
-    public static bool IsAdmin(ClaimsPrincipal user, string? subject) =>
-        !string.IsNullOrWhiteSpace(subject) && user.Identities.Any(identity =>
+    public static bool IsAdmin(ClaimsPrincipal user, string? subject, string? group = null) =>
+        user.Identities.Any(identity =>
             identity.IsAuthenticated && identity.AuthenticationType != BotScheme &&
-            string.Equals(identity.FindFirst("sub")?.Value, subject, StringComparison.Ordinal));
+            ((!string.IsNullOrWhiteSpace(subject) &&
+                string.Equals(identity.FindFirst("sub")?.Value, subject, StringComparison.Ordinal)) ||
+             (!string.IsNullOrWhiteSpace(group) && identity.HasClaim("groups", group))));
 }
 
 public sealed class DiscordBotAuthenticationHandler(
