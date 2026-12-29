@@ -292,15 +292,52 @@ namespace NerdHub.Controllers
             if (Resolve(guildId, out var guild) is { } invalid) return invalid;
             try
             {
-                var token = HttpContext.RequestAborted;
-                var quote = await _daily.Get(guild, Visible(guild), token);
+                var quote = await Daily(guild, HttpContext.RequestAborted);
                 if (quote is null) return NotFound("No quotes found");
-                return Ok((await _names.Load(token)).Display(quote));
+                if (Access.IsBot(User) && DailyPoster.Candidate(quote))
+                    Response.Headers[DailyPoster.VersionHeader] = DailyPoster.Version(quote);
+                return Ok(quote);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error retrieving quote of the day");
                 return StatusCode(500, "An error occurred while retrieving quote of the day");
+            }
+        }
+
+        private async Task<Quote?> Daily(string? guild, CancellationToken token)
+        {
+            var quote = await _daily.Get(guild, Visible(guild), token);
+            return quote == null ? null : (await _names.Load(token)).Display(quote);
+        }
+
+        [Authorize(AuthenticationSchemes = Access.BotScheme)]
+        [HttpGet("daily/poster")]
+        [ProducesResponseType(typeof(FileContentResult), 200, "image/jpeg")]
+        [ProducesResponseType(204)]
+        [ProducesResponseType(400)]
+        [ProducesResponseType(404)]
+        [ProducesResponseType(409)]
+        public async Task<IActionResult> GetDailyPoster([FromQuery] string? guildId,
+            [FromHeader(Name = DailyPoster.VersionHeader)] string? version, CancellationToken token)
+        {
+            if (Resolve(guildId, out var guild) is { } invalid) return invalid;
+            if (version?.Length != 64) return BadRequest("Send the version returned with the daily quote.");
+
+            // Re-read both the active pick and its resolved names before touching the cache.
+            var quote = await Daily(guild, token);
+            if (quote == null) return NotFound("No quotes found");
+            if (!DailyPoster.Candidate(quote) || DailyPoster.Version(quote) != version)
+                return Conflict("The daily quote changed.");
+            try
+            {
+                var bytes = await DailyPoster.Get(quote, version, _cache, token);
+                return bytes == null ? NoContent() : File(bytes, "image/jpeg");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning("Daily quote poster unavailable ({Error}).", ex.GetType().Name);
+                return NoContent();
             }
         }
 

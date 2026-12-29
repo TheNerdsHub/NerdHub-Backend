@@ -134,6 +134,7 @@ public sealed class EndpointContractTests : IDisposable
         { "PUT", "/api/Quotes/archive", "admin", 200, """{"ids":["0123456789abcdef01234567"],"archived":true}""" },
         { "GET", "/api/Quotes/random", "member-bot", 404, null },
         { "GET", "/api/Quotes/daily", "member-bot", 404, null },
+        { "GET", "/api/Quotes/daily/poster", "bot", 400, null },
         { "POST", "/api/Quotes", "admin-bot", 201, """{"quoteText":"Unit fixture"}""" },
         { "DELETE", "/api/Quotes/{id}", "admin", 404, null },
         { "GET", "/api/QuoteCategories", "admin-bot", 200, null },
@@ -196,7 +197,7 @@ public sealed class EndpointContractTests : IDisposable
             var expected = path switch
             {
                 "/api/session/login" or "/api/session/logout" => 404,
-                "/api/profile" or "/api/wishlist-deals/alerts" => 401,
+                "/api/profile" or "/api/wishlist-deals/alerts" or "/api/Quotes/daily/poster" => 401,
                 _ => (int)row[3]!
             };
             using var response = await Send(client, (string)row[0]!, path, (string?)row[4]);
@@ -290,6 +291,8 @@ public sealed class EndpointContractTests : IDisposable
     private static int ExpectedStatus(string access, Actor actor, int allowed) => (access, actor) switch
     {
         ("public", _) => allowed,
+        ("bot", Actor.Bot) => allowed,
+        ("bot", _) => 401,
         ("session", Actor.Member or Actor.Admin) => allowed,
         ("member-bot", Actor.Member or Actor.Admin or Actor.Bot) => allowed,
         ("admin-bot", Actor.Admin or Actor.Bot) => allowed,

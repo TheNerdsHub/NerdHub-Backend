@@ -10,6 +10,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="NerdHub.Tests" />
+    <!-- The minimal runtime image has no system fonts. Keep the artwork, font
+         files and their license together in the published assembly. -->
+    <EmbeddedResource Include="Services/Posters/*" />
   </ItemGroup>
 
   <!-- The csproj sits at the repo root, so the SDK's default globs would otherwise

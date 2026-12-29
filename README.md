@@ -258,6 +258,10 @@ Concurrent requests and restarts reuse the same pick. Reads always check that it
 is still active and resolve the latest names. Archiving or deleting the pick
 triggers a replacement on the next request. An empty pool returns HTTP 404.
 
+For Discord, the optional [scenic poster](docs/daily-posters.md) uses this same
+pick. Its bot-only endpoint renders locally and rechecks visibility and bylines
+before using cached artwork. Grant **Attach Files** to enable the image.
+
 ### Quote library
 
 `GET /api/Quotes/page` accepts `groupBy=quotedPersons`, `submitter` or `channel`.
