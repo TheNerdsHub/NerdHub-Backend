@@ -208,10 +208,10 @@ Mount `Auth__DataProtectionPath` to preserve login sessions across container reb
 ### Member data and archive scope
 
 `GET` and `PUT /api/profile` use the signed-in member's issuer and subject to select one
-profile. Send its `revision` with changes. The display name and Steam, Discord, Xbox,
-GOG, PlayStation and Plex handles and URLs have no effect on integration IDs, library
-ownership or roles. Profiles display the linked accounts when a `steam_id` or
-`discord_id` claim (also accepted in camel case) identifies a linked person.
+profile. Send its `revision` with changes. Handles and links stay private unless a
+member opts in to sharing a platform with everyone signed in to this installation.
+Steam and Discord claims may suggest account IDs. Verified links require an
+administrator to check ownership. See [account linking and rollback](docs/account-linking.md).
 
 ### Members who only use Discord
 
