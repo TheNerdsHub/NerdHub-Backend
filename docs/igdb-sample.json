@@ -1,0 +1,678 @@
+{
+  "items": [
+    {
+      "id": "671ad0000000000000000000",
+      "name": "Art sample 01",
+      "igdbId": 970000,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970000.jpg",
+      "status": "replace",
+      "candidates": [
+        {
+          "source": "IGDB artwork",
+          "imageId": "ar970000",
+          "width": 920,
+          "height": 430,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970000.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "alt970000",
+          "width": 1200,
+          "height": 600,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/alt970000.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970000",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970000.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "small970000",
+          "width": 320,
+          "height": 150,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/small970000.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "narrow970000",
+          "width": 1200,
+          "height": 800,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/narrow970000.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970000",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970000.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB artwork",
+        "imageId": "ar970000",
+        "width": 920,
+        "height": 430,
+        "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970000.jpg",
+        "suitable": true
+      }
+    },
+    {
+      "id": "671ad0000000000000000001",
+      "name": "Art sample 02",
+      "igdbId": 970001,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": null,
+      "status": "replace",
+      "candidates": [
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970001",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970001.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970001",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970001.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB screenshot",
+        "imageId": "sc970001",
+        "width": 1920,
+        "height": 1080,
+        "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970001.jpg",
+        "suitable": true
+      }
+    },
+    {
+      "id": "671ad0000000000000000002",
+      "name": "Art sample 03",
+      "igdbId": 970002,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970002.jpg",
+      "status": "unchanged",
+      "candidates": [
+        {
+          "source": "IGDB cover",
+          "imageId": "co970002",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970002.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB cover",
+        "imageId": "co970002",
+        "width": 600,
+        "height": 900,
+        "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970002.jpg",
+        "suitable": false
+      }
+    },
+    {
+      "id": "671ad0000000000000000003",
+      "name": "Art sample 04",
+      "igdbId": 970003,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970003.jpg",
+      "status": "missing",
+      "candidates": [],
+      "proposed": null
+    },
+    {
+      "id": "671ad0000000000000000004",
+      "name": "Art sample 05",
+      "igdbId": 970004,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": "/api/Games/by-id/671ad0000000000000000004/cover",
+      "status": "manual",
+      "candidates": [
+        {
+          "source": "IGDB artwork",
+          "imageId": "ar970004",
+          "width": 920,
+          "height": 430,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970004.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "alt970004",
+          "width": 1200,
+          "height": 600,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/alt970004.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970004",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970004.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "small970004",
+          "width": 320,
+          "height": 150,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/small970004.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "narrow970004",
+          "width": 1200,
+          "height": 800,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/narrow970004.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970004",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970004.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": null
+    },
+    {
+      "id": "671ad0000000000000000005",
+      "name": "Art sample 06",
+      "igdbId": 970005,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970005.jpg",
+      "status": "manual",
+      "candidates": [
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970005",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970005.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970005",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970005.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": null
+    },
+    {
+      "id": "671ad0000000000000000006",
+      "name": "Art sample 07",
+      "igdbId": 970006,
+      "appid": 761006,
+      "platformName": "PC",
+      "headerImage": "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/761006/header.jpg",
+      "status": "steam",
+      "candidates": [
+        {
+          "source": "IGDB cover",
+          "imageId": "co970006",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970006.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": null
+    },
+    {
+      "id": "671ad0000000000000000007",
+      "name": "Art sample 08",
+      "igdbId": 970007,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": "/TheNerdsStill.png",
+      "status": "unverified",
+      "candidates": [],
+      "proposed": null
+    },
+    {
+      "id": "671ad0000000000000000008",
+      "name": "Art sample 09",
+      "igdbId": 970008,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_720p/ar970008.jpg",
+      "status": "unchanged",
+      "candidates": [
+        {
+          "source": "IGDB artwork",
+          "imageId": "ar970008",
+          "width": 920,
+          "height": 430,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970008.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "alt970008",
+          "width": 1200,
+          "height": 600,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/alt970008.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970008",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970008.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "small970008",
+          "width": 320,
+          "height": 150,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/small970008.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "narrow970008",
+          "width": 1200,
+          "height": 800,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/narrow970008.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970008",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970008.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB artwork",
+        "imageId": "ar970008",
+        "width": 920,
+        "height": 430,
+        "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970008.jpg",
+        "suitable": true
+      }
+    },
+    {
+      "id": "671ad0000000000000000009",
+      "name": "Art sample 10",
+      "igdbId": 970009,
+      "appid": null,
+      "platformName": "PC",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_720p/unknown.jpg",
+      "status": "unverified",
+      "candidates": [
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970009",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970009.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970009",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970009.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": null
+    },
+    {
+      "id": "671ad0000000000000000010",
+      "name": "Art sample 11",
+      "igdbId": 970010,
+      "appid": null,
+      "platformName": "Nintendo Switch",
+      "headerImage": null,
+      "status": "replace",
+      "candidates": [
+        {
+          "source": "IGDB cover",
+          "imageId": "co970010",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970010.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB cover",
+        "imageId": "co970010",
+        "width": 600,
+        "height": 900,
+        "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970010.jpg",
+        "suitable": false
+      }
+    },
+    {
+      "id": "671ad0000000000000000011",
+      "name": "Art sample 12",
+      "igdbId": 970011,
+      "appid": null,
+      "platformName": "Nintendo Switch",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970011.jpg",
+      "status": "missing",
+      "candidates": [],
+      "proposed": null
+    },
+    {
+      "id": "671ad0000000000000000012",
+      "name": "Art sample 13",
+      "igdbId": 970012,
+      "appid": null,
+      "platformName": "Nintendo Switch",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970012.jpg",
+      "status": "replace",
+      "candidates": [
+        {
+          "source": "IGDB artwork",
+          "imageId": "ar970012",
+          "width": 920,
+          "height": 430,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970012.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "alt970012",
+          "width": 1200,
+          "height": 600,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/alt970012.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970012",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970012.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "small970012",
+          "width": 320,
+          "height": 150,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/small970012.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "narrow970012",
+          "width": 1200,
+          "height": 800,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/narrow970012.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970012",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970012.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB artwork",
+        "imageId": "ar970012",
+        "width": 920,
+        "height": 430,
+        "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970012.jpg",
+        "suitable": true
+      }
+    },
+    {
+      "id": "671ad0000000000000000013",
+      "name": "Art sample 14",
+      "igdbId": 970013,
+      "appid": null,
+      "platformName": "Nintendo Switch",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970013.jpg",
+      "status": "replace",
+      "candidates": [
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970013",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970013.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970013",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970013.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB screenshot",
+        "imageId": "sc970013",
+        "width": 1920,
+        "height": 1080,
+        "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970013.jpg",
+        "suitable": true
+      }
+    },
+    {
+      "id": "671ad0000000000000000014",
+      "name": "Art sample 15",
+      "igdbId": 970014,
+      "appid": null,
+      "platformName": "Nintendo Switch",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970014.jpg",
+      "status": "unchanged",
+      "candidates": [
+        {
+          "source": "IGDB cover",
+          "imageId": "co970014",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970014.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB cover",
+        "imageId": "co970014",
+        "width": 600,
+        "height": 900,
+        "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970014.jpg",
+        "suitable": false
+      }
+    },
+    {
+      "id": "671ad0000000000000000015",
+      "name": "Art sample 16",
+      "igdbId": 970015,
+      "appid": null,
+      "platformName": "Xbox",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970015.jpg",
+      "status": "missing",
+      "candidates": [],
+      "proposed": null
+    },
+    {
+      "id": "671ad0000000000000000016",
+      "name": "Art sample 17",
+      "igdbId": 970016,
+      "appid": null,
+      "platformName": "Xbox",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970016.jpg",
+      "status": "replace",
+      "candidates": [
+        {
+          "source": "IGDB artwork",
+          "imageId": "ar970016",
+          "width": 920,
+          "height": 430,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970016.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "alt970016",
+          "width": 1200,
+          "height": 600,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/alt970016.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970016",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970016.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "small970016",
+          "width": 320,
+          "height": 150,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/small970016.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB artwork",
+          "imageId": "narrow970016",
+          "width": 1200,
+          "height": 800,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/narrow970016.jpg",
+          "suitable": false
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970016",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970016.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB artwork",
+        "imageId": "ar970016",
+        "width": 920,
+        "height": 430,
+        "url": "https://images.igdb.com/igdb/image/upload/t_720p/ar970016.jpg",
+        "suitable": true
+      }
+    },
+    {
+      "id": "671ad0000000000000000017",
+      "name": "Art sample 18",
+      "igdbId": 970017,
+      "appid": null,
+      "platformName": "Xbox",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970017.jpg",
+      "status": "replace",
+      "candidates": [
+        {
+          "source": "IGDB screenshot",
+          "imageId": "sc970017",
+          "width": 1920,
+          "height": 1080,
+          "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970017.jpg",
+          "suitable": true
+        },
+        {
+          "source": "IGDB cover",
+          "imageId": "co970017",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970017.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB screenshot",
+        "imageId": "sc970017",
+        "width": 1920,
+        "height": 1080,
+        "url": "https://images.igdb.com/igdb/image/upload/t_720p/sc970017.jpg",
+        "suitable": true
+      }
+    },
+    {
+      "id": "671ad0000000000000000018",
+      "name": "Art sample 19",
+      "igdbId": 970018,
+      "appid": null,
+      "platformName": "Xbox",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970018.jpg",
+      "status": "unchanged",
+      "candidates": [
+        {
+          "source": "IGDB cover",
+          "imageId": "co970018",
+          "width": 600,
+          "height": 900,
+          "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970018.jpg",
+          "suitable": false
+        }
+      ],
+      "proposed": {
+        "source": "IGDB cover",
+        "imageId": "co970018",
+        "width": 600,
+        "height": 900,
+        "url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970018.jpg",
+        "suitable": false
+      }
+    },
+    {
+      "id": "671ad0000000000000000019",
+      "name": "Art sample 20",
+      "igdbId": 970019,
+      "appid": null,
+      "platformName": "Xbox",
+      "headerImage": "https://images.igdb.com/igdb/image/upload/t_cover_big/co970019.jpg",
+      "status": "missing",
+      "candidates": [],
+      "proposed": null
+    }
+  ],
+  "next": "671ad0000000000000000019",
+  "fixture": true
+}

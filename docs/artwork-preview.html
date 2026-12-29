@@ -17,6 +17,7 @@
   button, select { padding: .4rem .75rem; border-radius: .45rem; border: 1px solid #6583ad; background: #1a3152; color: inherit; }
   button { cursor: pointer; }
   button:hover { background: #295782; }
+  button:disabled { opacity: .6; cursor: default; }
   input[type=checkbox] { width: 1.1rem; height: 1.1rem; vertical-align: middle; }
   :focus-visible { outline: 3px solid #75dfca; outline-offset: 3px; }
   section { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid #455876; }
@@ -60,7 +61,11 @@
   <section id="report" hidden>
     <h2>IGDB availability by edition</h2>
     <p>Select titles to include in the sample. Each counts once under its best option, even when the current image is protected. Review the actual logos before accepting a suggestion.</p>
-    <div class="actions"><button id="all">Include all</button><button id="none">Clear sample</button></div>
+    <div class="actions">
+      <button id="all">Include all</button><button id="none">Clear sample</button>
+      <button id="export" disabled>Download proposed changes</button>
+    </div>
+    <p>The download lists selected replacements and empty slots to fill. It cannot update your library.</p>
     <p id="summary" role="status"></p>
     <div class="scroll"><table>
       <thead><tr><th>Include</th><th>Review</th><th>Platform</th><th>NerdHub ID</th><th>IGDB ID</th><th>Best IGDB option</th><th>Status</th><th>Proposed image ID</th></tr></thead>
@@ -167,10 +172,36 @@
   }
 
   let items = []
+  function proposal(row) {
+    if (row.status !== 'replace' || !row.proposed?.imageId) return
+    const candidate = row.candidates.find(art => art.imageId === row.proposed.imageId &&
+      (usable(art) || art.source === kinds[2]) && provider(art.url, art.imageId) === 'IGDB')
+    if (!candidate || row.headerImage === candidate.url) return
+    // Keep the local review independent of image URLs and credentials. Only
+    // a known IGDB cover or an empty slot can be proposed for replacement.
+    if (row.headerImage && (provider(row.headerImage) !== 'IGDB' || !row.headerImage.includes('/t_cover_'))) return
+    return {
+      fixture: row.fixture, id: row.id, name: row.name, platformName: row.platformName, igdbId: row.igdbId,
+      previousImageId: row.headerImage ? row.headerImage.split('/').pop().split('.')[0] : null,
+      proposedImageId: candidate.imageId, source: candidate.source, width: candidate.width, height: candidate.height,
+    }
+  }
+
   function tally() {
     const rows = items.filter(item => item.box.checked).map(item => item.row)
     const counts = labels => labels.map(label => label + ' ' + rows.filter(row => row.best === label || row.status === label).length).join(' · ')
     get('summary').textContent = rows.length + ' selected of ' + items.length + ' — ' + counts([...kinds, 'No usable art']) + ' — ' + counts(statuses)
+    const changes = rows.map(proposal).filter(Boolean)
+    get('export').disabled = !changes.length
+    get('export').onclick = () => {
+      const report = { reviewOnly: true, selected: rows.length, changes }
+      const file = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' })
+      const link = element('a')
+      link.href = URL.createObjectURL(file)
+      link.download = 'nerdhub-artwork-review.json'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    }
   }
 
   function render(rows) {
