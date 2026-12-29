@@ -51,6 +51,22 @@ public static class Access
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return Task.CompletedTask;
                 };
+                // An idle tab polls for expiry, catalog changes and live job or bracket status.
+                // Checking whether a session has expired must not keep it alive indefinitely.
+                options.Events.OnCheckSlidingExpiration = context =>
+                {
+                    var request = context.Request;
+                    var path = request.Path;
+                    if (HttpMethods.IsGet(request.Method) && (
+                        path.StartsWithSegments("/api/session") ||
+                        path.StartsWithSegments("/api/catalog/revision") ||
+                        path.StartsWithSegments("/api/platforms") ||
+                        path.StartsWithSegments("/api/scheduled-tasks") ||
+                        path.StartsWithSegments("/api/update-jobs") ||
+                        path.StartsWithSegments("/api/brackets") && request.Headers.IfNoneMatch.Count > 0))
+                        context.ShouldRenew = false;
+                    return Task.CompletedTask;
+                };
                 // Opaque, non-credential scope for browser drafts. Cookie renewal retains it.
                 options.Events.OnSigningIn = context =>
                 {
