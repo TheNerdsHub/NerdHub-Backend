@@ -25,6 +25,7 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
         // Keep the original flag for older clients. Explicit status takes precedence.
         public bool IncludeUnverified { get; init; }
         [RegularExpression("^(both|confirmed|unverified)$")] public string? Status { get; init; }
+        [MaxLength(5)] public string[] CheckPicks { get; init; } = [];
         public bool AllowUnknown { get; init; }
         public bool InPerson { get; init; }
     }
@@ -85,7 +86,10 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
         const int size = 24;
         var last = Math.Max(1, (results.Length + size - 1) / size);
         page = Math.Clamp(page, 1, last);
-        return Ok(new { items = results.Skip((page - 1) * size).Take(size), page, last, total = results.Length });
+        // A private draft can contain picks from several pages. Check them all
+        // against the same ranked result without writing the group shortlist.
+        var checkedPicks = results.Where(item => plan.CheckPicks.Contains(item.Id));
+        return Ok(new { items = results.Skip((page - 1) * size).Take(size), page, last, total = results.Length, checkedPicks });
     }
 
     public sealed record ShareRequest(PlanRequest Plan, [MinLength(1), MaxLength(5)] string[] Games);

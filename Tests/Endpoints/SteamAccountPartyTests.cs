@@ -66,11 +66,13 @@ public sealed class SteamAccountPartyTests : IDisposable
             PartyPlay = i == 1 ? new(2, 4, false) : i == 2 ? new(null, null, false) { Solo = true } : null
         }).ToArray();
         EndpointHost.Find(_host.Games, games);
-        var plan = new { players = new[] { Primary, Friend }, size = 2, status, mods };
+        var plan = new { players = new[] { Primary, Friend }, size = 2, status, mods,
+            checkPicks = new[] { games[0].Id.ToString(), games[1].Id.ToString() } };
         using var client = await _host.ClientAsync(Actor.Member);
         using var response = await client.PostAsJsonAsync("/api/party/plan?page=2", plan);
         var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.True(total == result.GetProperty("total").GetInt32(), result.GetRawText());
+        Assert.Equal(total, result.GetProperty("total").GetInt32());
+        Assert.Equal(total == 25 ? 0 : 1, result.GetProperty("checkedPicks").GetArrayLength());
         Assert.Equal(onPage, result.GetProperty("items").GetArrayLength());
         using var first = await client.PostAsJsonAsync("/api/party/plan", plan);
         var items = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("items");
