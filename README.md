@@ -325,6 +325,13 @@ Steam sync stores the original media URLs and description HTML. Cover images can
 AVIF conversion when the frontend has an imgproxy URL configured. Description media
 loads from its original URLs.
 
+## Platforms and Stores
+
+Use **Admin → Platforms & Stores** to review imports and configure names, aliases,
+profile fields, supported systems and storefront rules. See the [migration and
+review guide](docs/platforms-and-stores.md) for first startup, scanning older
+CSVs without changing ownership, and the Discord registration step.
+
 ## Playnite Imports
 
 In Playnite's Library Exporter Advanced add-on, export an English CSV with **Name**,
