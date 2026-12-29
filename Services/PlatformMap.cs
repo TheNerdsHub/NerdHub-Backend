@@ -7,6 +7,7 @@ public sealed class PlatformMap
 {
     private static readonly string[] Roles = ["source", "platform", "store", "system"];
     private readonly Dictionary<(string Role, string Key, string? Platform), PlatformEntry> _aliases = [];
+    private readonly HashSet<(string Role, string Key)> _needsPlatform = [];
     private readonly Dictionary<string, PlatformEntry> _byId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PlatformEntry> _domains = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PlatformEntry> _pricePlatforms = new(StringComparer.OrdinalIgnoreCase);
@@ -81,6 +82,9 @@ public sealed class PlatformMap
                 Add(rule.Role, rule.Alias, rule.PlatformId, entry);
             }
         }
+        foreach (var ((role, key, platform), entry) in _aliases)
+            if (platform != null && _aliases.GetValueOrDefault((role, key, null))?.Id != entry.Id)
+                _needsPlatform.Add((role, key));
     }
 
     private static void CheckLabel(string? value, int length)
@@ -102,6 +106,9 @@ public sealed class PlatformMap
         .Where(c => !char.IsWhiteSpace(c) && c is not ('.' or '-' or '_'))).ToLowerInvariant();
 
     internal PlatformEntry? ById(string? id) => id == null ? null : _byId.GetValueOrDefault(id);
+
+    internal bool NeedsPlatform(string role, string label, string? platform) =>
+        _needsPlatform.Contains((role, Key(label))) && Resolve(platform, "platform") == null;
 
     internal PlatformEntry? Resolve(string? value, string role = "copy", string? platform = null)
     {

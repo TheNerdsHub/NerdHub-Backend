@@ -71,11 +71,25 @@ public sealed class PlatformsController(PlatformRegistry registry, PlatformUsage
     internal static PlatformEntry[] KeepPreviousNames(PlatformMap previous, PlatformEntry[] proposed) =>
         proposed.Select(entry =>
         {
-            if (entry == null || entry.Aliases == null) throw new ArgumentException("Check the entry and alias list.");
+            if (entry == null || entry.Aliases == null || entry.Rules == null || entry.Rules.Any(rule => rule == null))
+                throw new ArgumentException("Check the entry and alias list.");
             if (previous.ById(entry.Id) is not { } prior) return entry;
             var aliases = entry.Aliases.ToList();
             if (!string.Equals(prior.Name, entry.Name, StringComparison.OrdinalIgnoreCase)) aliases.Add(prior.Name);
-            return entry with { Aliases = aliases.DistinctBy(PlatformMap.Key).ToArray() };
+            var rules = entry.Rules.ToList();
+            void PreserveLabel(string role, string? oldLabel, string? currentLabel)
+            {
+                if (oldLabel == null || !entry.HasRole(role) || !prior.HasRole(role)) return;
+                var key = PlatformMap.Key(oldLabel);
+                if (PlatformMap.Key(currentLabel) == key || PlatformMap.Key(entry.Name) == key ||
+                    aliases.Any(alias => PlatformMap.Key(alias) == key) ||
+                    rules.Any(rule => rule.Role == role && rule.PlatformId == null && PlatformMap.Key(rule.Alias) == key))
+                    return;
+                rules.Add(new PlatformRule(role, oldLabel));
+            }
+            PreserveLabel("store", prior.StoreLabel, entry.StoreLabel);
+            PreserveLabel("system", prior.SystemLabel, entry.SystemLabel);
+            return entry with { Aliases = aliases.DistinctBy(PlatformMap.Key).ToArray(), Rules = rules.ToArray() };
         }).ToArray();
 
     [HttpPut, Authorize(Policy = Access.Admin)]

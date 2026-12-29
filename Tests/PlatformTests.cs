@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
@@ -94,10 +95,107 @@ public class PlatformTests
         Assert.Equal("sony", map.Resolve("P-S", "platform")?.Id);
         Assert.Equal("other", map.Resolve("PS", "source", "PC")?.Id);
         Assert.Equal("sony", map.Resolve("ps", "source")?.Id);
+        var labels = PlatformUsage.Summarize(map, [
+            PlatformUsage.Observe("source", "PS", "PC", "1", "Identified"),
+            PlatformUsage.Observe("source", "PS", null, "2", "Check this edition"),
+            PlatformUsage.Observe("source", "PS", "Unknown", "3", "Unknown platform")
+        ]);
+        Assert.False(labels.Single(item => item.Platform == "PC").Ambiguous);
+        Assert.Equal(2, labels.Count(item => item.Ambiguous));
         Assert.Throws<ArgumentException>(() => new PlatformMap([sony, pc, other with { Aliases = ["P_S"] }]));
         Assert.Throws<ArgumentException>(() => new PlatformMap([sony, pc, other with { Rules = [new("source", "PS", "missing")] }]));
         Assert.Throws<ArgumentException>(() => new PlatformMap([sony with { Id = "$unsafe" }]));
         Assert.Throws<ArgumentException>(() => new PlatformMap([sony with { Id = "constructor" }]));
+    }
+
+    [Fact]
+    public void AContextLabelRenameKeepsLegacyMatchesOnlyForThatRoleUntilExplicitlyRemoved()
+    {
+        var original = new PlatformEntry("seller", "Seller")
+        {
+            Store = true, Source = true, Group = "Web", StoreLabel = "Shop",
+            System = true, SystemLabel = "System label"
+        };
+        var renamed = original with { Name = "New name", SystemLabel = null, StoreLabel = "Market" };
+        var updated = PlatformsController.KeepPreviousNames(new PlatformMap([original]), [renamed]);
+        var map = new PlatformMap(updated);
+        Assert.Equal("seller", map.Resolve("Shop", "store")?.Id);
+        Assert.Equal("seller", map.Resolve("System label", "system")?.Id);
+        Assert.Null(map.Resolve("Shop", "source"));
+        Assert.Equal("seller", map.Resolve("Seller", "source")?.Id);
+        var removed = new PlatformMap(PlatformsController.KeepPreviousNames(map, [renamed]));
+        Assert.Null(removed.Resolve("Shop", "store"));
+        Assert.Null(removed.Resolve("System label", "system"));
+        Assert.Null(removed.Resolve("Seller", "source"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RestartAndLabelScansDoNotRecreateRemovedAliasesOrAnEmptyRegistry(bool empty)
+    {
+        using var host = new EndpointHost();
+        var documents = Mock.Get(host.Services.GetRequiredService<IMongoClient>()
+            .GetDatabase("NH-Games").GetCollection<PlatformDocument>("platforms"));
+        var entries = PlatformSeed.Create().Select(e => e.Id == "epic"
+            ? e with { Aliases = e.Aliases.Where(alias => alias != "EGS").ToArray() } : e).ToArray();
+        EndpointHost.Find(documents, new PlatformDocument("registry", 4, empty ? [] : entries, Collected: true));
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var registry = ActivatorUtilities.CreateInstance<PlatformRegistry>(host.Services);
+            await registry.StartAsync(default);
+            try
+            {
+                using var csv = new MemoryStream("Name,Sources,Game Id\nTest,EGS,1\nTest,EGS,1\n"u8.ToArray());
+                var export = PlayniteImportController.ReadCsv(csv, scanOnly: true);
+                await host.Services.GetRequiredService<PlatformUsage>().Capture(export.Observations, default);
+                var label = Assert.Single(PlatformUsage.Summarize(registry.Current, export.Observations));
+                Assert.Null(label.EntryId);
+                Assert.Equal(1, label.Games);
+                Assert.Equal(empty ? 0 : entries.Length, registry.Current.Entries.Length);
+            }
+            finally { await registry.StopAsync(default); }
+        }
+        Assert.DoesNotContain(documents.Invocations, call => call.Method.Name is "InsertOneAsync" or "ReplaceOneAsync");
+    }
+
+    [Fact]
+    public async Task AFailedReadNeverSeedsOrExposesDefaults()
+    {
+        using var host = new EndpointHost();
+        var documents = Mock.Get(host.Services.GetRequiredService<IMongoClient>()
+            .GetDatabase("NH-Games").GetCollection<PlatformDocument>("platforms"));
+        documents.Setup(c => c.FindAsync(It.IsAny<FilterDefinition<PlatformDocument>>(),
+            It.IsAny<FindOptions<PlatformDocument, PlatformDocument>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MongoException("Database unavailable"));
+        using var registry = ActivatorUtilities.CreateInstance<PlatformRegistry>(host.Services);
+        await Assert.ThrowsAsync<MongoException>(() => registry.StartAsync(default));
+        Assert.Throws<InvalidOperationException>(() => registry.Current);
+        Assert.DoesNotContain(documents.Invocations, call => call.Method.Name == "InsertOneAsync");
+    }
+
+    [Fact]
+    public async Task PreviewCountsChangesToProviderIdsAndMergeHintsAndProtectsReferencedEntries()
+    {
+        using var host = new EndpointHost();
+        var usage = host.Services.GetRequiredService<PlatformUsage>();
+        var windows = new PlatformEntry("windows", "Desktop") { System = true };
+        var seller = new PlatformEntry("seller", "Shop") { Store = true, Group = "Retail" };
+        var before = new PlatformMap([windows, seller]);
+        EndpointHost.Find(host.Games,
+            new GameDetails { Name = "First", Platforms = new Platforms { Windows = true } },
+            new GameDetails { Name = "Second", Storefronts = [new Storefront("Old name", "product", null, 1)
+                { StoreId = seller.Id }] },
+            new GameDetails { Name = "Third for OS" });
+        var preview = await usage.Preview(before, new PlatformMap([
+            windows with { SystemLabel = "Changed", MergeSuffixes = ["OS"] },
+            seller with { Retired = true }
+        ]), default);
+        Assert.Equal(3, preview.Games);
+        Assert.Equal(["First", "Second", "Third for OS"], preview.Examples);
+        Assert.Equal(0, preview.Compatibility);
+        await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, new PlatformMap([windows]), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, new PlatformMap([seller]), default));
     }
 
     [Fact]

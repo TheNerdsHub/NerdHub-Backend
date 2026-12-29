@@ -1,11 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using NerdHub.Models;
 
 namespace NerdHub.Services;
 
-internal sealed record PlatformLabel(string Role, string Label, string? Platform, string? EntryId, int Games, string[] Examples);
+internal sealed record PlatformLabel(string Role, string Label, string? Platform, string? EntryId, int Games,
+    string[] Examples, bool Ambiguous);
 internal sealed record PlatformImpact(int Games, int Compatibility, int Handles, string[] Examples);
 
 /// <summary>Keep source spellings for import review without storing the CSV or the member who uploaded it.</summary>
@@ -41,13 +43,13 @@ public sealed class PlatformUsage(IMongoClient client)
         }
     }
 
-    internal async Task<PlatformObservation[]> Current(CancellationToken token)
+    internal async Task<PlatformObservation[]> Current(CancellationToken token, Action<GameDetails, string>? examine = null)
     {
         var games = _db.GetCollection<GameDetails>("games");
         var fields = Builders<GameDetails>.Projection.Include(g => g.Name).Include(g => g.Appid)
             .Include(g => g.LibrarySource).Include(g => g.LibraryGameKey).Include(g => g.PlatformName)
             .Include(g => g.OwnerLinks).Include(g => g.OwnedBy!.LibraryOwners).Include(g => g.PartyPlay)
-            .Include(g => g.Storefronts).Include(g => g.UsPrices);
+            .Include(g => g.Storefronts).Include(g => g.UsPrices).Include(g => g.Platforms);
         var results = new Dictionary<string, PlatformObservation>();
         using var cursor = await games.Find(FilterDefinition<GameDetails>.Empty)
             .Project<GameDetails>(fields).ToCursorAsync(token);
@@ -56,6 +58,7 @@ public sealed class PlatformUsage(IMongoClient client)
             foreach (var game in cursor.Current)
             {
                 var key = GameKey(game.Appid, game.LibraryGameKey, game.Id.ToString());
+                examine?.Invoke(game, key);
                 void Add(string role, string? name, string? context = null)
                 {
                     if (string.IsNullOrWhiteSpace(name)) return;
@@ -64,11 +67,13 @@ public sealed class PlatformUsage(IMongoClient client)
                 }
                 Add("platform", game.PlatformName);
                 Add("source", game.LibrarySource, game.PlatformName);
-                if (game.Appid > 0) Add("source", "Steam");
                 foreach (var copy in game.OwnedBy?.LibraryOwners ?? []) Add("source", copy.Platform, game.PlatformName);
                 foreach (var copy in game.OwnerLinks ?? []) Add("copy", copy.Platform);
-                foreach (var store in game.Storefronts ?? []) Add("store", store.Name);
-                foreach (var offer in game.UsPrices?.Offers ?? []) Add("store", offer.Store.Name);
+                foreach (var store in game.Storefronts ?? [])
+                    Add("store", store.ProviderSource ?? store.Name,
+                        store.ProviderPlatform ?? (store.ProductId == null ? game.PlatformName : null));
+                foreach (var offer in game.UsPrices?.Offers ?? [])
+                    Add("store", offer.Store.ProviderSource ?? offer.Store.Name, offer.Store.ProviderPlatform);
                 if (game.PartyPlay == null) continue;
                 foreach (var mode in PartyPlanner.Modes(game.PartyPlay))
                 {
@@ -97,15 +102,46 @@ public sealed class PlatformUsage(IMongoClient client)
             var (role, label, platform) = group.Key;
             var match = map.Resolve(label, role, platform);
             return new PlatformLabel(role, label, platform, match?.Id, group.DistinctBy(o => o.GameKey).Count(),
-                group.Select(o => o.Title).Distinct().Take(3).ToArray());
+                group.Select(o => o.Title).Distinct().Take(3).ToArray(), map.NeedsPlatform(role, label, platform));
         }).OrderBy(item => item.Label, StringComparer.OrdinalIgnoreCase).ThenBy(item => item.Role).ToArray();
 
     internal async Task<PlatformImpact> Preview(PlatformMap before, PlatformMap after, CancellationToken token)
     {
-        var labels = await Current(token);
         var affected = new Dictionary<string, string>();
         var compatibility = new HashSet<string>();
         var used = new HashSet<string>();
+        var suffixesChanged = !before.MergeSuffixes.SequenceEqual(after.MergeSuffixes);
+        static bool Changed(PlatformEntry? from, PlatformEntry? to) =>
+            from?.Id != to?.Id || from?.Name != to?.Name || from?.CardLabel != to?.CardLabel ||
+            from?.SystemLabel != to?.SystemLabel || from?.StoreLabel != to?.StoreLabel ||
+            from?.Group != to?.Group || from?.Order != to?.Order || from?.Retired != to?.Retired ||
+            from?.Hidden != to?.Hidden || from?.PriceLookup != to?.PriceLookup || from?.PriceOffers != to?.PriceOffers ||
+            from?.Store != to?.Store || from?.System != to?.System ||
+            from != null && to != null && (!from.Domains.SequenceEqual(to.Domains) ||
+                !from.PricePlatforms.SequenceEqual(to.PricePlatforms));
+        var labels = await Current(token, (game, key) =>
+        {
+            // Native provider keys and saved seller IDs remain references even after
+            // removing a display alias. Do not present those IDs as raw CSV spellings.
+            void Reference(string? id)
+            {
+                if (id == null) return;
+                used.Add(id);
+                if (Changed(before.ById(id), after.ById(id))) affected[key] = game.Name ?? "Untitled game";
+            }
+            if (game.Appid > 0) Reference("steam");
+            if (game.Platforms != null)
+                foreach (var field in game.Platforms.ToBsonDocument())
+                    if (field.Value.IsBoolean && field.Value.AsBoolean) Reference(field.Name);
+            foreach (var store in game.Storefronts ?? []) Reference(store.StoreId);
+            foreach (var offer in game.UsPrices?.Offers ?? []) Reference(offer.Store.StoreId);
+            if (suffixesChanged && !string.IsNullOrWhiteSpace(game.Name))
+            {
+                var title = GameMergeSuggestions.Normalize(game.Name);
+                if (GameMergeSuggestions.WithoutPlatform(title, before.MergeSuffixes) !=
+                    GameMergeSuggestions.WithoutPlatform(title, after.MergeSuffixes)) affected[key] = game.Name;
+            }
+        });
         foreach (var item in labels)
         {
             var from = before.Resolve(item.Label, item.Role, item.Platform);
@@ -113,11 +149,7 @@ public sealed class PlatformUsage(IMongoClient client)
             if (from != null) used.Add(from.Id);
             if (from?.Id != to?.Id && item.Role is "source" or "copy" or "platform" or "system")
                 compatibility.Add(item.GameKey);
-            if (from?.Id != to?.Id || from?.Name != to?.Name || from?.CardLabel != to?.CardLabel ||
-                from?.SystemLabel != to?.SystemLabel || from?.StoreLabel != to?.StoreLabel ||
-                from?.Group != to?.Group || from?.Order != to?.Order || from?.Retired != to?.Retired ||
-                from?.Hidden != to?.Hidden || from?.PriceLookup != to?.PriceLookup || from?.PriceOffers != to?.PriceOffers)
-                affected[item.GameKey] = item.Title;
+            if (Changed(from, to)) affected[item.GameKey] = item.Title;
         }
 
         var handles = 0;

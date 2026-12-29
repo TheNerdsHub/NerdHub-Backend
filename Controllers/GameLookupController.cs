@@ -147,7 +147,8 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
             .Select(identities.MemberFor).OfType<SteamAccount>();
         var map = platforms.Current;
         var systems = game.Platforms?.ToBsonDocument();
-        var labels = map.Entries.Where(entry => entry.System && systems?.GetValue(entry.Id, false).AsBoolean == true)
+        var labels = map.Entries.Where(entry => entry.System &&
+                systems?.GetValue(entry.Id, false) is { IsBoolean: true, AsBoolean: true })
             .Select(entry => entry.SystemLabel ?? entry.Name)
             .Concat((game.Editions ?? []).Select(edition => edition.PlatformName).Prepend(game.PlatformName)
                 .OfType<string>().Where(name => !string.IsNullOrWhiteSpace(name))

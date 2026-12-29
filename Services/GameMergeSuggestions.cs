@@ -93,7 +93,7 @@ internal static partial class GameMergeSuggestions
         Separators().Replace(title.Replace("™", "").Replace("®", "")
             .Normalize(NormalizationForm.FormKC).ToUpperInvariant(), " ").Trim();
 
-    private static string WithoutPlatform(string title, string[] suffixes)
+    internal static string WithoutPlatform(string title, string[] suffixes)
     {
         foreach (var platform in suffixes)
         {
