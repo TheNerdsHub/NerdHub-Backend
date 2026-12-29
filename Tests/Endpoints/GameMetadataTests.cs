@@ -273,7 +273,7 @@ public sealed class GameMetadataTests
         var fields = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(EndpointHost.RenderArgs(host.Games))
             .AsBsonArray[0]["$set"].AsBsonDocument;
         Assert.Equal(81, fields["appid"].AsInt32);
-        Assert.Equal("Steam description", fields["shortDescription"]["$cond"][2]["$literal"].AsString);
+        Assert.Equal("Steam description", fields["shortDescription"]["$cond"][1]["$literal"].AsString);
         Assert.False(fields.Contains("igdbId"));
         Assert.False(fields.Contains("libraryGameKey"));
         Assert.False(fields.Contains("PlaytimeByUser"));
@@ -335,7 +335,7 @@ public sealed class GameMetadataTests
         Assert.Equal(42, fields["igdbId"].ToInt64());
         Assert.Equal("$shortDescription", fields["shortDescription"]["$cond"][2].AsString);
         Assert.Equal("$headerImage", fields["headerImage"]["$cond"][2].AsString);
-        Assert.Equal("2000-01-01", fields["releaseDate"]["$ifNull"][1]["$literal"]["date"].AsString);
+        Assert.Equal("2000-01-01", fields["releaseDate"]["$cond"][1]["$literal"]["date"].AsString);
         Assert.False(fields.Contains("name"));
         Assert.False(fields.Contains("ownedBy"));
     }

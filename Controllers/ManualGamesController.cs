@@ -177,6 +177,9 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             }
         }
 
+        game.ManualFields = ["name", "platformName"];
+        if (!string.IsNullOrWhiteSpace(game.ShortDescription)) game.ManualFields.Add("shortDescription");
+        if (game.ManualCover != null) game.ManualFields.Add("headerImage");
         await _games.InsertOneAsync(game, cancellationToken: token);
         changes.Publish();
         return CreatedAtAction(nameof(Get), new { id = game.Id.ToString() }, game);
@@ -202,7 +205,8 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             manualFields.Add("name");
         }
         else if (igdbMatch is not null)
-            fields["name"] = LibraryGame.IfMissing("name", LibraryGame.Literal(igdbMatch.Name));
+            GameFieldSync.Provider(fields, "name", LibraryGame.Literal(igdbMatch.Name), "IGDB",
+                replace: GameFieldSync.Empty("name"));
         if (!string.IsNullOrWhiteSpace(game.PlatformName))
         {
             fields["platformName"] = LibraryGame.Literal(game.PlatformName);
@@ -227,7 +231,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         {
             if (existingId is not null) filter &= library.Filter | filters.Eq(item => item.LibraryGameKey, null);
             fields["libraryGameKey"] = LibraryGame.Literal(key);
-            fields["librarySource"] = LibraryGame.Literal(library.Source);
+            GameFieldSync.Provider(fields, "librarySource", LibraryGame.Literal(library.Source), "Library");
         }
 
         if (!string.IsNullOrWhiteSpace(game.ShortDescription))
@@ -244,7 +248,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             fields["manualCover"] = LibraryGame.Literal(new BsonBinaryData(game.ManualCover));
             manualFields.Add("headerImage");
         }
-        if (manualFields.Count > 0) fields["manualFields"] = MarkManual(manualFields);
+        GameFieldSync.Overrides(fields, manualFields.Select(name => name.AsString));
 
         if (game.OwnedBy?.SteamId is { Count: > 0 } steamIds)
             fields["ownedBy"] = LibraryGame.WithOwners(steamIds, library?.Source);
@@ -300,7 +304,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         {
             IsUpsert = allowInsert,
             ReturnDocument = ReturnDocument.After,
-            Projection = Builders<GameDetails>.Projection.Exclude(item => item.ManualCover)
+            Projection = GameFieldSync.PublicFields
         }, token);
     }
 
@@ -340,16 +344,13 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         }
     }
 
-    private static BsonDocument MarkManual(BsonArray fields) => new("$setUnion", new BsonArray
-        { LibraryGame.IfMissing("manualFields", new BsonArray()), fields });
-
     [HttpGet("by-id/{id}")]
     [ProducesResponseType<GameDetailResponse>(200)]
     public async Task<IActionResult> Get(string id, CancellationToken token)
     {
         if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
         var game = await _games.Find(item => item.Id == gameId)
-            .Project<GameDetails>(Builders<GameDetails>.Projection.Exclude(item => item.ManualCover))
+            .Project<GameDetails>(GameFieldSync.PublicFields)
             .FirstOrDefaultAsync(token);
         if (game is null) return NotFound();
         var combined = await merges.Combine(game, await merges.Read(token), token);
@@ -400,9 +401,9 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         {
             { "editRevision", NextRevision() },
             { "name", LibraryGame.Literal(title) },
-            { "manualFields", MarkManual(new BsonArray { "name" }) },
             { "LastModifiedTime", DateTime.UtcNow.ToString("o") }
         };
+        GameFieldSync.Overrides(fields, ["name"]);
         var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
         return await Commit(gameId, edit.ExpectedRevision, update, token);
     }
@@ -471,7 +472,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             });
         }
         if (fields.ElementCount == 0) return BadRequest("Enter a change to save.");
-        if (manualFields.Count > 0) fields["manualFields"] = MarkManual(manualFields);
+        GameFieldSync.Overrides(fields, manualFields.Select(name => name.AsString));
         fields["LastModifiedTime"] = clock.GetUtcNow().UtcDateTime.ToString("o");
         fields["editRevision"] = NextRevision();
         var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });

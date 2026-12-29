@@ -392,53 +392,49 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         finally { blacklist.Mutations.Release(); }
     }
 
-    internal static BsonDocument MetadataFields(IgdbGame match, DateTimeOffset now, PlatformMap map)
+    internal static BsonDocument MetadataFields(IgdbGame match, DateTimeOffset now, PlatformMap map, bool relink = false)
     {
         var fields = new BsonDocument { { "igdbId", match.Id }, { "LastModifiedTime", now.UtcDateTime.ToString("o") } };
+        BsonValue Fill(string field) => relink ? BsonBoolean.True : GameFieldSync.Empty(field);
+        void Set(string field, BsonValue value) =>
+            GameFieldSync.Provider(fields, field, LibraryGame.Literal(value), "IGDB", Fill(field));
 
-        fields["storefronts"] = LibraryGame.Literal(new BsonArray(match.Listings(map).Select(store => store.ToBsonDocument())));
-
-        void FillText(string field, string? value)
-        {
-            if (string.IsNullOrWhiteSpace(value)) return;
-            fields[field] = new BsonDocument("$cond", new BsonArray
-            {
-                new BsonDocument("$and", new BsonArray
-                {
-                    new BsonDocument("$not", new BsonArray { LibraryGame.IsManual(field) }),
-                    new BsonDocument("$eq", new BsonArray { LibraryGame.IfMissing(field, ""), "" })
-                }),
-                LibraryGame.Literal(value), "$" + field
-            });
-        }
-
-        FillText("shortDescription", match.Summary);
-        FillText("headerImage", match.CoverUrl("cover_big"));
+        GameFieldSync.Provider(fields, "storefronts", LibraryGame.Literal(new BsonArray(
+            match.Listings(map).Select(store => store.ToBsonDocument()))), "IGDB");
+        if (relink && !string.IsNullOrWhiteSpace(match.Name)) Set("name", match.Name);
+        if (!string.IsNullOrWhiteSpace(match.Summary) || relink) Set("shortDescription", (BsonValue?)match.Summary ?? BsonNull.Value);
         if (match.ReleaseDate is string releaseDate)
-            fields["releaseDate"] = LibraryGame.IfMissing("releaseDate", LibraryGame.Literal(new BsonDocument
+            Set("releaseDate", new BsonDocument
             {
                 { "date", releaseDate }, { "comingSoon", match.ReleasedAt > now }
-            }));
+            });
+        else if (relink) Set("releaseDate", BsonNull.Value);
 
-        if (match.Genres is { Length: > 0 } genres)
-            fields["genres"] = LibraryGame.IfMissing("genres", LibraryGame.Literal(new BsonArray(
-                genres.Select(genre => new BsonDocument
-                {
-                    { "genreId", genre.Id.ToString(CultureInfo.InvariantCulture) }, { "description", genre.Name }
-                }))));
-
-        void FillCompanies(string field, IEnumerable<IgdbCompany> companies)
+        if (match.Genres is { Length: > 0 } || relink)
+            Set("genres", new BsonArray((match.Genres ?? []).Select(genre => new BsonDocument
+            {
+                { "genreId", genre.Id.ToString(CultureInfo.InvariantCulture) }, { "description", genre.Name }
+            })));
+        void Companies(string field, IEnumerable<IgdbCompany> companies)
         {
-            var names = companies.Select(company => company.Company?.Name)
+            var names = companies.Select(company => company.Company?.Name).OfType<string>()
                 .Where(name => !string.IsNullOrWhiteSpace(name)).Distinct().ToArray();
-            if (names.Length > 0) fields[field] = LibraryGame.IfMissing(field, LibraryGame.Literal(new BsonArray(names)));
+            if (names.Length > 0 || relink) Set(field, new BsonArray(names));
         }
+        var involved = match.InvolvedCompanies ?? [];
+        Companies("developers", involved.Where(company => company.Developer));
+        Companies("publishers", involved.Where(company => company.Publisher));
 
-        if (match.InvolvedCompanies is { Length: > 0 } involved)
+        void Art(string field, string credit, ArtCandidate? item)
         {
-            FillCompanies("developers", involved.Where(company => company.Developer));
-            FillCompanies("publishers", involved.Where(company => company.Publisher));
+            if (item == null) return;
+            Set(field, item.Url);
+            GameFieldSync.Provider(fields, credit, LibraryGame.Literal(new ImageCredit(
+                item.Source, item.ImageId, item.Width, item.Height).ToBsonDocument()), "IGDB", Fill(field), slot: field);
         }
+        var candidates = GameArtwork.Candidates(match);
+        Art("headerImage", "headerArt", GameArtwork.Header(candidates));
+        Art("portraitImage", "portraitArt", candidates.FirstOrDefault(item => item.Source == GameArtwork.Cover));
         return fields;
     }
 }

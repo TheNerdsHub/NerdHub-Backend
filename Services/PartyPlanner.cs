@@ -130,7 +130,8 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
     {
         var id = map.Resolve(system, "system")?.Id;
         // These are provider fields, never editable display names.
-        if (id is "windows" && game.Platforms?.Windows == true ||
+        if (id != null && game.Platforms?.Extra?.GetValueOrDefault(id) is true ||
+            id is "windows" && game.Platforms?.Windows == true ||
             id is "linux" && game.Platforms?.Linux == true ||
             id is "mac" && game.Platforms?.Mac == true) return true;
         return id != null ? map.Resolve(game.PlatformName, "platform")?.Id == id

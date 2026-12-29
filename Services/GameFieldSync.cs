@@ -1,0 +1,93 @@
+using MongoDB.Bson;
+using MongoDB.Driver;
+using NerdHub.Models;
+
+namespace NerdHub.Services;
+
+/// <summary>All provider writes and human edits compare against the stored document inside
+/// a single Mongo update. A manually cleared value is still an override. Keep a second copy
+/// of a value only while overridden, so a restore never needs a live provider.</summary>
+internal static class GameFieldSync
+{
+    internal static readonly string[] Editable =
+    [
+        "name", "platformName", "librarySource", "shortDescription", "detailedDescription", "aboutTheGame",
+        "developers", "publishers", "releaseDate", "genres", "categories", "platforms", "pcRequirements",
+        "macRequirements", "linuxRequirements", "supportedLanguages", "controllerSupport", "website",
+        "storefronts", "headerImage", "portraitImage"
+    ];
+
+    internal static readonly ProjectionDefinition<GameDetails> PublicFields =
+        Builders<GameDetails>.Projection.Exclude(game => game.ManualCover).Exclude(game => game.ManualPortrait)
+            .Exclude(game => game.ProviderDefaults).Exclude(game => game.FieldSources);
+
+    internal static BsonDocument When(BsonValue test, BsonValue yes, BsonValue no) =>
+        new("$cond", new BsonArray { test, yes, no });
+
+    internal static BsonDocument Empty(string field) =>
+        new("$eq", new BsonArray { LibraryGame.IfMissing(field, ""), "" });
+
+    internal static void Provider(BsonDocument fields, string field, BsonValue value, string provider,
+        BsonValue? replace = null, BsonValue? eligible = null, string? slot = null)
+    {
+        var manual = LibraryGame.IsManual(slot ?? field);
+        var allowed = eligible ?? BsonBoolean.True;
+        var active = new BsonDocument("$and", new BsonArray
+            { allowed, new BsonDocument("$not", new BsonArray { manual }), replace ?? BsonBoolean.True });
+        var shadow = new BsonDocument("$and", new BsonArray { allowed, manual });
+        fields[field] = When(active, value, "$" + field);
+        fields["providerDefaults." + field] = When(shadow, value, "$providerDefaults." + field);
+        if (slot == null)
+            fields["fieldSources." + field] = When(new BsonDocument("$or", new BsonArray { active, shadow }),
+                provider, "$fieldSources." + field);
+    }
+
+    // Exact list of persistence properties that move as a unit with an editable slot.
+    private static IEnumerable<string> Related(string name)
+    {
+        yield return name;
+        if (name == "headerImage") yield return "headerArt";
+        if (name == "portraitImage") yield return "portraitArt";
+    }
+
+    internal static void Overrides(BsonDocument fields, IEnumerable<string> changes, string[]? restore = null)
+    {
+        var edited = changes.Distinct().ToArray();
+        if (edited.Length == 0 && restore is not { Length: > 0 }) return;
+        foreach (var name in edited)
+        {
+            foreach (var field in Related(name))
+                fields["providerDefaults." + field] = When(LibraryGame.IsManual(name),
+                    "$providerDefaults." + field, LibraryGame.IfMissing(field, BsonNull.Value));
+        }
+        BsonValue next = new BsonDocument("$setUnion", new BsonArray
+            { LibraryGame.IfMissing("manualFields", new BsonArray()), new BsonArray(edited) });
+        if (restore is { Length: > 0 })
+        {
+            foreach (var name in restore)
+            {
+                foreach (var field in Related(name))
+                {
+                    fields[field] = LibraryGame.IfMissing("providerDefaults." + field, "$$REMOVE");
+                    fields["providerDefaults." + field] = "$$REMOVE";
+                }
+                if (name == "headerImage") fields["manualCover"] = "$$REMOVE";
+                if (name == "portraitImage") fields["manualPortrait"] = "$$REMOVE";
+            }
+            next = new BsonDocument("$setDifference", new BsonArray { next, new BsonArray(restore) });
+        }
+        fields["manualFields"] = next;
+    }
+
+    internal static FilterDefinition<GameDetails> CanRestore(string[]? names)
+    {
+        var f = Builders<GameDetails>.Filter;
+        if (names is not { Length: > 0 }) return f.Empty;
+        var allowed = f.All(item => item.ManualFields, names);
+        foreach (var name in names)
+            allowed &= f.Exists("providerDefaults." + name);
+        if (names.Contains("name")) allowed &= f.Type("providerDefaults.name", BsonType.String)
+            & f.Ne("providerDefaults.name", "");
+        return allowed;
+    }
+}

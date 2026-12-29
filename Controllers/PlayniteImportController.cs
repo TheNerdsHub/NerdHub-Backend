@@ -223,33 +223,22 @@ public sealed class PlayniteImportController(
     {
         var newGame = new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$_id"), "missing" });
         var canRefresh = new BsonDocument("$or", new BsonArray { newGame, "$isPlayniteImport" });
-        BsonDocument Refresh(string field, string value) => new("$cond", new BsonArray
-        {
-            new BsonDocument("$and", new BsonArray { canRefresh, new BsonDocument("$not", new BsonArray { LibraryGame.IsManual(field) }) }),
-            LibraryGame.Literal(value), LibraryGame.IfMissing(field, "$$REMOVE")
-        });
-
         var fields = new BsonDocument
         {
-            { "name", Refresh("name", game.Name) },
             { "type", LibraryGame.IfMissing("type", "game") },
             { "isPlayniteImport", LibraryGame.IfMissing("isPlayniteImport", newGame) },
             { "ownedBy", LibraryGame.WithOwners([owner], game.Identity.Source) },
             { "LastModifiedTime", LibraryGame.Literal(now) }
         };
+        GameFieldSync.Provider(fields, "name", LibraryGame.Literal(game.Name), "Playnite", eligible: canRefresh);
         if (game.Identity.AppId is not null)
-        {
             fields["needsSteamMetadata"] = LibraryGame.IfMissing("needsSteamMetadata", newGame);
-            if (!string.IsNullOrWhiteSpace(game.Platform))
-                fields["platformName"] = LibraryGame.IfMissing("platformName", new BsonDocument("$cond",
-                    new BsonArray { LibraryGame.IsManual("platformName"), "$$REMOVE", LibraryGame.Literal(game.Platform) }));
-        }
         else
-        {
-            fields["librarySource"] = LibraryGame.IfMissing("librarySource", LibraryGame.Literal(game.Identity.Source));
-            if (!string.IsNullOrWhiteSpace(game.Platform))
-                fields["platformName"] = Refresh("platformName", game.Platform);
-        }
+            GameFieldSync.Provider(fields, "librarySource", LibraryGame.Literal(game.Identity.Source), "Playnite",
+                replace: GameFieldSync.Empty("librarySource"));
+        if (!string.IsNullOrWhiteSpace(game.Platform))
+            GameFieldSync.Provider(fields, "platformName", LibraryGame.Literal(game.Platform), "Playnite",
+                replace: game.Identity.AppId != null ? GameFieldSync.Empty("platformName") : canRefresh);
 
         if (game.PlaytimeMinutes is int minutes)
         {

@@ -199,11 +199,21 @@ namespace NerdHub.Services
 
             var fields = new BsonDocument(document.Elements.Select(element =>
                 new BsonElement(element.Name, LibraryGame.Literal(element.Value))));
-            foreach (var field in new[] { "name", "shortDescription", "headerImage" })
-            {
-                fields[field] = new BsonDocument("$cond", new BsonArray
-                    { LibraryGame.IsManual(field), "$" + field, fields[field] });
-            }
+            // Steam has no authority over independent library, upload, or override state.
+            foreach (var local in new[] { "librarySource", "libraryGameKey", "platformName", "notes", "manualFields",
+                "manualPlaytimeMinutes", "manualOwners", "manualCover", "manualPortrait", "portraitImage", "portraitArt",
+                "fieldSources", "providerDefaults", "headerArt", "storefronts", "storefrontsCheckedAt", "usPrices",
+                "itadId", "igdbId", "editRevision", "ignoreSteamMatch", "steamMatchIgnoredAt" })
+                fields.Remove(local);
+            // A missing header in a partial response must never erase working artwork.
+            if (string.IsNullOrWhiteSpace(game.HeaderImage)) fields.Remove("headerImage");
+            if (string.IsNullOrWhiteSpace(game.Name)) fields.Remove("name");
+            foreach (var field in GameFieldSync.Editable)
+                if (fields.TryGetValue(field, out var value))
+                    GameFieldSync.Provider(fields, field, value, "Steam");
+            if (fields.Contains("headerImage"))
+                GameFieldSync.Provider(fields, "headerArt", LibraryGame.Literal(
+                    new ImageCredit("Steam", game.Appid?.ToString(), 0, 0).ToBsonDocument()), "Steam", slot: "headerImage");
             fields["isPlayniteImport"] = "$$REMOVE";
             fields["needsSteamMetadata"] = "$$REMOVE";
             return fields;
@@ -326,7 +336,7 @@ namespace NerdHub.Services
         public async Task<GameDetails?> GetGameByIdAsync(int appId, CancellationToken token = default)
         {
             var game = await _games.Find(item => item.Appid == appId)
-                .Project<GameDetails>(Builders<GameDetails>.Projection.Exclude(item => item.ManualCover))
+                .Project<GameDetails>(GameFieldSync.PublicFields)
                 .FirstOrDefaultAsync(token);
             return game is null ? null : await _merges.Combine(game, await _merges.Read(token), token);
         }

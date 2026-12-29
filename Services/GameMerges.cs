@@ -12,7 +12,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
     private readonly IMongoCollection<GameMergeState> _state =
         client.GetDatabase("NH-Games").GetCollection<GameMergeState>("gameMerges");
     private static readonly ProjectionDefinition<GameDetails> WithoutCover =
-        Builders<GameDetails>.Projection.Exclude(game => game.ManualCover);
+        GameFieldSync.PublicFields;
     private readonly SemaphoreSlim _mutations = new(1);
 
     internal async Task<GameMergeState> Read(CancellationToken token) =>
@@ -35,8 +35,8 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
         await _mutations.WaitAsync(token);
         try
         {
-            // General edits target the root. Party Play settings belong to a specific
-            // edition and require the title and each selected edition to still agree.
+            // Without an explicit root callers can only edit the title. Edition-specific
+            // edits must still refer to the same merged title at commit time.
             var state = await Read(token);
             var root = state.Root(id);
             if (root != (expectedRoot ?? id) || compatibleEditions?.Any(key =>
@@ -294,8 +294,11 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
         }).ToArray();
         canonical.Genres = editions.SelectMany(game => game.Genres ?? []).DistinctBy(tag => tag.Description).ToList();
         canonical.Categories = editions.SelectMany(game => game.Categories ?? []).DistinctBy(tag => tag.Description).ToList();
+        var extra = editions.SelectMany(game => game.Platforms?.Extra ?? [])
+            .Where(item => item.Value is true).DistinctBy(item => item.Key).ToDictionary();
         canonical.Platforms = new Platforms
         {
+            Extra = extra.Count > 0 ? extra : null,
             Windows = editions.Any(game => game.Platforms?.Windows == true),
             Linux = editions.Any(game => game.Platforms?.Linux == true),
             Mac = editions.Any(game => game.Platforms?.Mac == true)

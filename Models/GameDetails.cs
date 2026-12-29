@@ -146,6 +146,12 @@ public class GameDetails
     [JsonIgnore]
     public List<string>? ManualFields { get; set; }
 
+    [BsonIgnoreIfNull, JsonIgnore]
+    public BsonDocument? ProviderDefaults { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public Dictionary<string, string>? FieldSources { get; set; }
+
     [BsonIgnoreIfNull]
     [JsonIgnore]
     public Dictionary<string, int>? ManualPlaytimeMinutes { get; set; }
@@ -164,6 +170,18 @@ public class GameDetails
     [BsonIgnoreIfNull]
     [JsonIgnore]
     public byte[]? ManualCover { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public byte[]? ManualPortrait { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PortraitImage { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public ImageCredit? HeaderArt { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public ImageCredit? PortraitArt { get; set; }
 
     public FullGame? FullGame { get; set; }
     public string? SupportedLanguages { get; set; }
@@ -334,6 +352,10 @@ public class PriceOverview
 [BsonIgnoreExtraElements]
 public class Platforms
 {
+    // Registry IDs extend the same boolean map as the Steam wire fields.
+    [BsonExtraElements, JsonExtensionData]
+    public Dictionary<string, object>? Extra { get; set; }
+
     public bool Windows { get; set; }
     public bool Mac { get; set; }
     public bool Linux { get; set; }
@@ -552,3 +574,6 @@ public record UserPlaytimeData
     [JsonPropertyName("playtime_disconnected")]
     public int PlaytimeDisconnected { get; set; }
 }
+
+
+public sealed record ImageCredit(string Source, string? ImageId, int Width, int Height);

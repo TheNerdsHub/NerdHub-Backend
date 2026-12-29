@@ -33,7 +33,8 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
             candidates &= selected;
         }
         var projection = Builders<GameDetails>.Projection.Include(g => g.Appid).Include(g => g.IgdbId)
-            .Include(g => g.Storefronts).Include(g => g.StorefrontsCheckedAt).Include(g => g.ItadId);
+            .Include(g => g.Storefronts).Include(g => g.StorefrontsCheckedAt).Include(g => g.ItadId)
+            .Include(g => g.ManualFields).Include("providerDefaults.storefronts");
         if (prices is not null) projection = projection.Include("usPrices.checkedAt").Include("usPrices.stale");
         var total = checked((int)await _games.CountDocumentsAsync(candidates, cancellationToken: token));
         var games = _games.Find(candidates).SortBy(g => g.Id).Project<GameDetails>(projection);
@@ -66,6 +67,11 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
             var writes = new List<WriteModel<GameDetails>>();
             var updates = Builders<GameDetails>.Update;
             var discovered = new HashSet<GameDetails>();
+            // Human-entered links never supply product IDs to automated price lookups.
+            foreach (var game in batch.Where(g => g.ManualFields?.Contains("storefronts") == true))
+                game.Storefronts = game.ProviderDefaults?.GetValue("storefronts", BsonNull.Value) is BsonArray stores
+                    ? stores.Select(value => MongoDB.Bson.Serialization.BsonSerializer.Deserialize<Storefront>(
+                        value.AsBsonDocument)).ToArray() : null;
             var discoveryFailed = false;
             var ids = batch.Where(g => g.IgdbId > 0 && (prices is null ? g.Appid is not > 0 :
                 g.StorefrontsCheckedAt == null || g.StorefrontsCheckedAt < discoveryCutoff))
@@ -138,8 +144,13 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
 
                 if (prices is not null)
                 {
-                    if (discovered.Contains(game)) changes.Add(updates.Set(g => g.Storefronts, game.Storefronts)
-                        .Set(g => g.StorefrontsCheckedAt, clock.GetUtcNow().UtcDateTime));
+                    if (discovered.Contains(game))
+                    {
+                        var field = game.ManualFields?.Contains("storefronts") == true
+                            ? "providerDefaults.storefronts" : "storefronts";
+                        changes.Add(updates.Set(field, game.Storefronts).Set("fieldSources.storefronts", "IGDB")
+                            .Set(g => g.StorefrontsCheckedAt, clock.GetUtcNow().UtcDateTime));
+                    }
                     if (offers is not null && offers.TryGetValue(game, out var current))
                         changes.Add(updates.Set(g => g.UsPrices, new UsPrices(clock.GetUtcNow().UtcDateTime, false, current)));
                     else if (game.UsPrices is { Stale: false })
@@ -150,6 +161,11 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
                 if (prices != null)
                 {
                     identity &= filters.Eq("usPrices.checkedAt", game.UsPrices?.CheckedAt);
+                    if (discovered.Contains(game))
+                    {
+                        var manual = filters.AnyEq(g => g.ManualFields, "storefronts");
+                        identity &= game.ManualFields?.Contains("storefronts") == true ? manual : !manual;
+                    }
                     changes.Add(updates.Set("storeWriteId", marker));
                 }
                 writes.Add(new UpdateOneModel<GameDetails>(identity, updates.Combine(changes)));
