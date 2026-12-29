@@ -12,6 +12,7 @@ public sealed class WishlistDeals(IMongoClient mongo, UserMappingService users, 
     private static readonly ProjectionDefinition<GameDetails> Fields = Builders<GameDetails>.Projection
         .Include(game => game.Appid).Include(game => game.Name).Include(game => game.PriceOverview)
         .Include(game => game.IsFree).Include(game => game.PriceObservation).Include(game => game.UsPrices)
+        .Include(game => game.ManualFields).Include(game => game.Storefronts)
         .Include(game => game.PartyPlay);
 
     internal async Task<Dictionary<int, WishlistDeal>> Load(HashSet<int>? targets, CancellationToken token)

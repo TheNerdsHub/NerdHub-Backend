@@ -20,13 +20,35 @@ internal static class GameOffers
             ? (status, price) : (PriceObservation.Unavailable, null);
     }
 
+    private static string SteamUrl(int appId) => $"https://store.steampowered.com/app/{appId}";
+
+    private static string? Link(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && uri.IsWellFormedOriginalString()
+            ? uri.AbsoluteUri : null;
+
+    // Apply edition-specific corrections to the offer itself so party purchases,
+    // wishlists and listings all point to the same product. Keep provider data intact.
+    private static string? Destination(GameDetails game, Storefront store, PlatformMap? map)
+    {
+        if (game.Appid is > 0 && StringComparer.OrdinalIgnoreCase.Equals(store.StoreId ?? store.Name, "steam"))
+            return SteamUrl(game.Appid.Value);
+        if (game.ManualFields?.Contains("storefronts") == true && game.Storefronts != null)
+        {
+            string Key(Storefront row) => map?.StoreKey(row.Name, row.StoreId) ?? row.StoreId ?? row.Name;
+            var key = Key(store);
+            var selected = game.Storefronts.FirstOrDefault(row => key.Equals(Key(row), StringComparison.OrdinalIgnoreCase));
+            if (Link(selected?.Url) is { } url) return url;
+        }
+        return Link(store.Url);
+    }
+
     public static GameOffer? Steam(GameDetails game, SteamStoreRegion region, PlatformMap? map = null)
     {
         if (game.Appid is not > 0) return null;
         var observation = game.PriceObservation;
         var (status, price) = DisplayPrice(observation, game.PriceOverview, game.IsFree, region);
         return new(map?.StoreName("Steam", "steam") ?? "Steam", price, status, observation?.Country ?? region.Country,
-            observation?.ObservedAt ?? (status is PriceObservation.Priced or PriceObservation.Free ? observation?.CheckedAt : null), null, $"https://store.steampowered.com/app/{game.Appid}")
+            observation?.ObservedAt ?? (status is PriceObservation.Priced or PriceObservation.Free ? observation?.CheckedAt : null), null, SteamUrl(game.Appid.Value))
             { StoreId = "steam" };
     }
 
@@ -42,7 +64,7 @@ internal static class GameOffers
             var store = map == null ? offer.Store : offer.Store.Resolved(map);
             var status = offer.Expiry <= now ? "expired" : prices.Stale ? PriceObservation.Stale : PriceObservation.Priced;
             yield return new(store.Name, offer.Price, status, region.Country,
-                prices.CheckedAt, offer.Expiry, store.Url) { StoreId = store.StoreId };
+                prices.CheckedAt, offer.Expiry, Destination(game, store, map)) { StoreId = store.StoreId };
         }
     }
 
@@ -61,13 +83,10 @@ internal static class GameOffers
     {
         var rows = new Dictionary<string, StoreListing>(StringComparer.OrdinalIgnoreCase);
         var manual = game.ManualFields?.Contains("storefronts") == true;
-        static string? Link(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-            uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && uri.IsWellFormedOriginalString()
-                ? uri.AbsoluteUri : null;
         void Add(Storefront store, GameOffer? offer = null)
         {
             var key = map.StoreKey(store.Name, store.StoreId);
-            var link = Link(offer?.Url) ?? Link(store.Url);
+            var link = offer?.Url ?? Link(store.Url);
             if (rows.TryGetValue(key, out var previous))
             {
                 if (offer == null && previous.Store.Url != null) return;
@@ -92,7 +111,7 @@ internal static class GameOffers
         foreach (var offer in ByStore(observations, map))
         {
             if (offer.StoreId == "steam" && game.Appid > 0 && map.ById("steam") is { Store: true } steam)
-                Add(new Storefront(offer.Store, game.Appid.ToString(), $"https://store.steampowered.com/app/{game.Appid}", steam.Order)
+                Add(new Storefront(offer.Store, game.Appid.ToString(), offer.Url, steam.Order)
                     { Group = steam.Group!, StoreId = steam.Id }, offer);
             else if (stores.TryGetValue(map.StoreKey(offer.Store, offer.StoreId), out var store))
                 Add(store, offer);

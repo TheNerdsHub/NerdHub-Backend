@@ -133,7 +133,9 @@ public class PartyPlannerTests
         sale.Metacritic = new() { Score = 98 };
         sale.PriceObservation = new(PriceObservation.Priced, "us", Now);
         sale.PriceOverview = new() { Currency = "USD", Final = 2500 };
-        var offer = new StoreOffer(new("GOG", "id", null, 2),
+        sale.ManualFields = ["storefronts"];
+        sale.Storefronts = [new("GOG.com", null, "https://www.gog.com/game/corrected", 2)];
+        var offer = new StoreOffer(new("GOG", "id", "https://isthereanydeal.com/link/old", 2),
             new() { Currency = "USD", Final = 999, DiscountPercent = 60 }, Now.AddDays(1));
         sale.UsPrices = new(Now, false, [offer]);
         GameOffers.Describe(sale, Region, Now);
@@ -147,6 +149,8 @@ public class PartyPlannerTests
         var result = PartyPlanner.Rank([sale, owned], new(), buyers, Region, Now, Platforms);
         Assert.Equal(owned.Id, result.First().Id);
         Assert.Equal("GOG", result.Last().BestOffer!.Store);
+        Assert.Equal("https://www.gog.com/game/corrected", result.Last().BestOffer!.Url);
+        Assert.Equal(999, result.Last().BestOffer!.Price!.Final);
         Assert.Equal(["2"], result.Last().MissingSteamIds);
         Assert.Empty(PartyPlanner.Rank([sale], new(), buyers, Region, Now.AddDays(1), Platforms));
         sale.UsPrices = sale.UsPrices with { Stale = true };

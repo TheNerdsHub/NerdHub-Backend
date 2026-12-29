@@ -62,6 +62,37 @@ public class StorePricesTests
         Assert.False(wishlist[1].Fresh);
     }
 
+    [Theory]
+    [InlineData(42, "priced", "https://store.steampowered.com/app/42")]
+    [InlineData(42, "unavailable", "https://store.steampowered.com/app/42")]
+    [InlineData(null, "unavailable", "https://store.steampowered.com/app/999")]
+    public void AThirdPartySteamQuoteUsesOnlyTheSelectedEditionsAppId(int? appId, string status, string expected)
+    {
+        var now = DateTime.UtcNow;
+        var quote = new StoreOffer(new("Steam", null, "https://isthereanydeal.com/link/test", 0),
+            new() { Currency = "USD", Final = 300, DiscountPercent = 50 }, now.AddHours(1));
+        var selected = new GameDetails
+        {
+            Appid = appId, PriceObservation = new(status, "us", now),
+            PriceOverview = new() { Currency = "USD", Final = 600 },
+            ManualFields = ["storefronts"],
+            Storefronts = [new("Steam", null, "https://store.steampowered.com/app/999", 0)],
+            UsPrices = new(now, false, [quote])
+        };
+        var wishlist = Assert.Single(WishlistDeals.Offers(selected, Region, now, Platforms));
+        var root = new GameDetails { Appid = 123, MatchedEdition = selected };
+        var row = Assert.Single(GameOffers.Describe(root, Region, now, Platforms).Listings!);
+        Assert.Equal(expected, row.Store.Url);
+        Assert.Equal(expected, row.Offer!.Url);
+        Assert.Same(quote.Price, row.Offer.Price);
+        Assert.Equal(quote.Expiry, row.Offer.Expiry);
+        Assert.Equal(row.Offer, root.BestOffer);
+        Assert.Equal(row.Offer, wishlist.Offer);
+        Assert.True(wishlist.Compatible && wishlist.Fresh);
+        Assert.Equal(quote.Store.Url, selected.UsPrices.Offers[0].Store.Url);
+        Assert.Equal(appId == null ? null : expected, root.SteamOffer?.Url);
+    }
+
     [Fact]
     public void DuplicateStoresShowTheSameLastKnownPriceAcrossDetailsAndWishlists()
     {

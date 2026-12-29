@@ -30,6 +30,36 @@ public class WishlistDealsTests
     }
 
     [Fact]
+    public void CorrectedLinksChangeOnlyTheMatchingDestinationAndCanBeRestored()
+    {
+        var game = Game();
+        game.PartyPlay = game.PartyPlay! with { Stores = ["GOG", "Steam"] };
+        var quote = game.UsPrices!.Offers.Single();
+        game.UsPrices = game.UsPrices with
+        {
+            Offers = [quote with { Store = quote.Store with { Url = "https://isthereanydeal.com/link/old" } }]
+        };
+        WishlistOffer[] Offers(DateTime now) => WishlistDeals.Offers(game, Region, now, Platforms);
+        var original = Offers(Now);
+        var gog = original.Single(item => item.Offer.Store == "GOG");
+        const string corrected = "https://www.gog.com/game/corrected";
+        game.ManualFields = ["storefronts"];
+        game.Storefronts = [new("Humble", null, "https://www.humblebundle.com/store/other", 2),
+            new("Previous label", null, corrected, 1) { StoreId = "gog" }];
+        var updated = Offers(Now);
+        var expected = gog.Offer with { Url = corrected };
+        Assert.Contains(gog with { Offer = expected }, updated);
+        Assert.Contains(original.Single(row => row.Offer.Store == "Steam"), updated);
+        Assert.Equal(expected, GameOffers.Describe(game, Region, Now, Platforms).BestOffer);
+        Assert.Equal("GOG", Assert.Single(Check(Watch, game).Inbox).Store);
+        var expired = Offers(Now.AddHours(2)).Single(item => item.Offer.Store == "GOG");
+        Assert.Equal(corrected, expired.Offer.Url);
+        Assert.False(expired.Offer.Current || expired.Fresh);
+        game.ManualFields = [];
+        Assert.Equal(original, Offers(Now));
+    }
+
+    [Fact]
     public void CheaperOffersMustBeCompatibleAndExpireEvenIfTheCatalogIsUnchanged()
     {
         var game = Game();
