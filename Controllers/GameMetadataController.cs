@@ -279,14 +279,20 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
 
     [HttpGet("artwork")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public async Task<IActionResult> Artwork([FromQuery] string? after, [FromQuery] string? id, CancellationToken token)
+    public async Task<IActionResult> Artwork([FromQuery] string? after, [FromQuery(Name = "id")] string[] ids,
+        CancellationToken token)
     {
         if (!igdb.Enabled) return Problem("IGDB is not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
         var filter = Games.Gt(item => item.IgdbId, 0L);
-        if (id != null)
+        if (ids.Length > 0)
         {
-            if (after != null || !ObjectId.TryParse(id, out var exact)) return BadRequest("Choose one edition.");
-            filter &= Games.Eq(item => item.Id, exact);
+            if (after != null || ids.Length > PageSize)
+                return BadRequest("Choose up to 20 editions or a page cursor.");
+            var selected = new HashSet<ObjectId>();
+            foreach (var value in ids)
+                if (!ObjectId.TryParse(value, out var key) || !selected.Add(key))
+                    return BadRequest("Supply distinct NerdHub edition IDs.");
+            filter &= Games.In(item => item.Id, selected);
         }
         if (after != null)
         {
@@ -300,12 +306,15 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
             { "igdbId", 1 }, { "appid", 1 }, { "name", 1 }, { "platformName", 1 }, { "headerImage", GameFieldSync.HeaderUrl },
             { "manualFields", GameFieldSync.ManualNames }
         };
-        var rows = await _games.Find(filter).SortBy(item => item.Id).Limit(21)
+        var rows = await _games.Find(filter).SortBy(item => item.Id).Limit(PageSize + 1)
             .Project<GameDetails>(projection).ToListAsync(token);
-        var batch = rows.Take(20).ToArray();
+        // A saved comparison must not silently shrink when a game is unlinked or removed.
+        if (ids.Length > 1 && rows.Count != ids.Length)
+            return Conflict("An edition is no longer linked to IGDB. Review the selected editions.");
+        var batch = rows.Take(PageSize).ToArray();
         try
         {
-            var matches = id == null ? await igdb.ArtBatch(batch.Select(row => row.IgdbId!.Value), token)
+            var matches = ids.Length != 1 ? await igdb.ArtBatch(batch.Select(row => row.IgdbId!.Value), token)
                 : batch.FirstOrDefault()?.IgdbId is long gameId && await igdb.Art(gameId, token) is { } match
                     ? [match] : Array.Empty<IgdbGame>();
             return Ok(new

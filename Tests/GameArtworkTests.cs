@@ -59,6 +59,30 @@ public class GameArtworkTests
     }
 
     [Fact]
+    public async Task SelectedArtworkComparesOnlyTheRequestedEditionsAndRejectsAnIncompleteSample()
+    {
+        using var provider = new ArtProvider();
+        using var host = new EndpointHost(igdb: provider);
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var first = new GameDetails { IgdbId = 42 };
+        var second = new GameDetails { IgdbId = 72 };
+        const string path = "/api/Games/metadata/artwork?";
+        var sample = path + $"id={first.Id}&id={second.Id}";
+        EndpointHost.Find(host.Games, first, second);
+        var result = await admin.GetFromJsonAsync<JsonElement>(sample);
+        Assert.Equal(2, result.GetProperty("items").GetArrayLength());
+        Assert.Contains("where id = (42,72)", provider.Query);
+        provider.Query = null;
+        EndpointHost.Find(host.Games, first);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.GetAsync(sample)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync(sample + "&id=invalid")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync(sample + "&id=" + second.Id)).StatusCode);
+        var tooMany = string.Join("&", Enumerable.Range(0, 21).Select(_ => "id=" + MongoDB.Bson.ObjectId.GenerateNewId()));
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync(path + tooMany)).StatusCode);
+        Assert.Null(provider.Query);
+    }
+
+    [Fact]
     public async Task ExactAndBatchDryRunsUseTheLinkedIdsAndProviderFailureMakesNoWrites()
     {
         using var provider = new ArtProvider();
