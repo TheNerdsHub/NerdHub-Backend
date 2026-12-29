@@ -167,9 +167,20 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             {
                 var owner = await ResolveSubmitter(token);
                 if (owner == null) return BadRequest("Sign in to add yourself as an owner.");
-                if (owner.SteamId != null) steamIds.Add(owner.SteamId);
+                if (owner.SteamId is { } id)
+                {
+                    // An explicit admin import row keeps its own playtime and provenance.
+                    // The checkbox alone only creates a removable editor link.
+                    if (!steamIds.Contains(id))
+                    {
+                        var store = library?.Source ?? (string.IsNullOrWhiteSpace(platform) ? "Unspecified" : platform);
+                        if (store.Any(char.IsControl)) return BadRequest("Enter a valid ownership platform.");
+                        game.OwnerLinks = [new(id, store)];
+                    }
+                }
                 else if (manualNames.Add(owner.Name)) manualOwners.Add(new(owner.Name, null));
-                if (steamIds.Count + manualOwners.Count > MaxOwners) return BadRequest($"Add up to {MaxOwners} owners.");
+                if (steamIds.Count + manualOwners.Count + (game.OwnerLinks?.Count ?? 0) > MaxOwners)
+                    return BadRequest($"Add up to {MaxOwners} owners.");
             }
             game.OwnedBy = new OwnedBy { SteamId = steamIds.Count > 0 ? steamIds.ToList() : null };
             game.ManualOwners = manualOwners.Count > 0 ? manualOwners : null;
@@ -202,6 +213,13 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         }
 
         game.ManualFields = ["name", "platformName"];
+        if (game.OwnerLinks is { Count: > 0 } links)
+        {
+            // The search index contains both kinds of ownership. Freeze the
+            // imported subset first, even if empty, to avoid the legacy fallback.
+            game.OwnedBy!.LibraryOwners = GameOwnershipMerge.LibraryLinks(game).ToList();
+            game.OwnedBy.SteamId = [.. game.OwnedBy.SteamId ?? [], .. links.Select(link => link.SteamId)];
+        }
         if (!string.IsNullOrWhiteSpace(game.ShortDescription)) game.ManualFields.Add("shortDescription");
         if (game.ManualCover != null) game.ManualFields.Add("headerImage");
         await _games.InsertOneAsync(game, cancellationToken: token);
@@ -282,24 +300,41 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             fields["ownedBy"] = LibraryGame.WithOwners(steamIds, library?.Source);
         LibraryGame.PreserveCopies(fields);
 
-        if (game.ManualOwners is { Count: > 0 } namedOwners)
+        List<OwnerLink>? editorLinks = null;
+        if (game.ManualOwners != null || game.OwnerLinks != null)
         {
             // Compare using the same Unicode rules as the form and combined detail.
             // A concurrent edit must never be silently overwritten by this addition.
             var stored = createOnly ? null : await _games.Find(filter).Project<GameDetails>(Builders<GameDetails>.Projection
-                .Include(item => item.ManualOwners).Include(item => item.EditRevision)).FirstOrDefaultAsync(token);
+                .Include(item => item.ManualOwners).Include(item => item.OwnerLinks)
+                .Include(item => item.EditRevision)).FirstOrDefaultAsync(token);
             if (stored is null)
             {
                 if (!allowInsert) return null;
-                filter &= filters.Exists(item => item.ManualOwners, false) & Revision(0);
+                filter &= Revision(0);
+                if (game.ManualOwners != null) filter &= filters.Exists(item => item.ManualOwners, false);
+                if (game.OwnerLinks != null) filter &= filters.Exists(item => item.OwnerLinks, false);
             }
             else
             {
                 allowInsert = false;
                 filter &= filters.Eq(item => item.Id, stored.Id) & Revision(stored.EditRevision);
             }
-            var owners = AddOwners(stored?.ManualOwners ?? [], namedOwners);
-            fields["manualOwners"] = LibraryGame.Literal(new BsonArray(owners.Select(owner => owner.ToBsonDocument())));
+            if (game.ManualOwners is { } namedOwners)
+            {
+                var owners = AddOwners(stored?.ManualOwners ?? [], namedOwners);
+                fields["manualOwners"] = LibraryGame.Literal(new BsonArray(owners.Select(owner => owner.ToBsonDocument())));
+            }
+            if (game.OwnerLinks is { } additions)
+            {
+                var map = platforms.Current;
+                editorLinks = [.. stored?.OwnerLinks ?? []];
+                foreach (var link in additions)
+                    if (!editorLinks.Any(existing => existing.SteamId == link.SteamId &&
+                        map.Id(existing.Platform).Equals(map.Id(link.Platform), StringComparison.OrdinalIgnoreCase)))
+                        editorLinks.Add(link);
+                if (editorLinks.Count > MaxOwners) return null;
+            }
         }
 
         if (game.PlaytimeByUser is { Count: > 0 } playtime)
@@ -328,6 +363,13 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         if (steamFields is not null) stages.Add(new("$set", steamFields));
         stages.Add(new("$set", fields));
         if (igdbMatch is not null) stages.Add(new("$set", GameMetadataController.MetadataFields(igdbMatch, clock.GetUtcNow(), platforms.Current)));
+        // Apply self-ownership after any admin-supplied imports so the editor
+        // can remove this link without dropping imported copies.
+        if (editorLinks != null) stages.Add(new("$set", new BsonDocument
+        {
+            { "ownerLinks", LibraryGame.LinkDocuments(editorLinks) },
+            { "ownedBy", LibraryGame.WithEditorLinks(editorLinks) }
+        }));
         var update = new PipelineUpdateDefinition<GameDetails>(stages.ToArray());
         return await _games.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<GameDetails>
         {

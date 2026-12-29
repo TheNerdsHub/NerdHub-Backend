@@ -57,17 +57,7 @@ public sealed class GameSubmissionTests
     {
         using var host = new EndpointHost();
         using var member = await host.ClientAsync(Actor.Member);
-        EndpointHost.Find(host.Mappings,
-            new UserMapping { Username = "Player", Nickname = "Ace", SteamId = Primary, DiscordId = "42" },
-            new UserMapping { Username = "Alternate", SteamId = Alternate, PrimarySteamId = Primary });
-        if (state != "none")
-        {
-            var now = DateTime.UtcNow;
-            var link = new ProviderLink(state == "discord" ? "discord" : "steam", state == "discord" ? "42" : Alternate,
-                now, false, null, null, state == "pending" ? null : now,
-                state == "changed" ? ["steam:" + Alternate] : ["steam:" + Primary, "steam:" + Alternate, "discord:42"]);
-            EndpointHost.Find(host.Connections, new MemberConnections("member", "private login", 1, [link], []));
-        }
+        LinkAccount(host, state);
         var preview = await member.GetFromJsonAsync<JsonElement>(Path);
         Assert.Equal(linked, preview.GetProperty("linked").GetBoolean());
         Assert.Equal(linked ? "Ace" : "NerdHub member", preview.GetProperty("owner").GetString());
@@ -79,12 +69,49 @@ public sealed class GameSubmissionTests
         {
             Assert.Null(game.ManualOwners);
             Assert.Equal(Primary, Assert.Single(game.OwnedBy!.SteamId!));
+            Assert.Equal(new OwnerLink(Primary, "Arcade"), Assert.Single(game.OwnerLinks!));
+            Assert.Empty(GameOwnershipMerge.LibraryLinks(game));
         }
         else
         {
             Assert.Null(game.OwnedBy?.SteamId);
             Assert.Equal("NerdHub member", Assert.Single(game.ManualOwners!).Name);
         }
+    }
+
+    private static void LinkAccount(EndpointHost host, string state)
+    {
+        EndpointHost.Find(host.Mappings,
+            new UserMapping { Username = "Player", Nickname = "Ace", SteamId = Primary, DiscordId = "42" },
+            new UserMapping { Username = "Alternate", SteamId = Alternate, PrimarySteamId = Primary });
+        if (state == "none") return;
+        var now = DateTime.UtcNow;
+        var link = new ProviderLink(state == "discord" ? "discord" : "steam", state == "discord" ? "42" : Alternate,
+            now, false, null, null, state == "pending" ? null : now,
+            state == "changed" ? ["steam:" + Alternate] : ["steam:" + Primary, "steam:" + Alternate, "discord:42"]);
+        EndpointHost.Find(host.Connections, new MemberConnections("member", "private login", 1, [link], []));
+    }
+
+    [Fact]
+    public async Task AnExplicitAdminOwnerRetainsPlaytimeAndDoesNotReceiveADuplicateSelfLink()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        EndpointHost.Find(host.Mappings, new UserMapping { Username = "Player", SteamId = Primary });
+        var now = DateTime.UtcNow;
+        var link = new ProviderLink("steam", Primary, now, false, null, null, now, ["steam:" + Primary]);
+        EndpointHost.Find(host.Connections, new MemberConnections("admin", "login", 1, [link], [], link.Group));
+        using var form = Form();
+        form.Add(new StringContent("true"), "AddMe");
+        form.Add(new StringContent(Primary), "Owners[0].SteamId");
+        form.Add(new StringContent("95"), "Owners[0].PlaytimeMinutes");
+        using var response = await admin.PostAsync("/api/Games/manual", form);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var game = (GameDetails)Assert.Single(host.Games.Invocations, call => call.Method.Name == "InsertOneAsync").Arguments[0];
+        Assert.Equal(Primary, Assert.Single(game.OwnedBy!.SteamId!));
+        Assert.Equal(95, game.PlaytimeByUser![Primary].PlaytimeForever);
+        Assert.Null(game.OwnerLinks);
+        Assert.Null(game.ManualOwners);
     }
 
     [Theory]
@@ -149,11 +176,14 @@ public sealed class GameSubmissionTests
         Assert.DoesNotContain(host.Games.Invocations, call => call.Method.Name == "FindOneAndUpdateAsync");
     }
 
-    [Fact]
-    public async Task SteamSubmissionCanOnlyInsertAndCannotOverrideProviderMetadata()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SteamSubmissionCanOnlyInsertAndCannotOverrideProviderMetadata(bool linked)
     {
         using var host = new EndpointHost();
         using var member = await host.ClientAsync(Actor.Member);
+        if (linked) LinkAccount(host, "verified");
         host.SteamResponse = _ => new(HttpStatusCode.OK)
         {
             Content = new StringContent("""{"42":{"success":true,"data":{"type":"game","name":"Offline Racer"}}}""")
@@ -172,8 +202,18 @@ public sealed class GameSubmissionTests
         var render = EndpointHost.RenderArgs(host.Games);
         var filter = ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(render);
         Assert.False(filter["_id"]["$exists"].AsBoolean);
-        var stages = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(render).ToString();
-        Assert.Contains("Offline Racer", stages);
-        Assert.Contains("NerdHub member", stages);
+        var stages = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(render).AsBsonArray;
+        Assert.Contains("Offline Racer", stages.ToString());
+        if (linked)
+        {
+            var fields = stages.Last()["$set"];
+            var owner = Assert.Single(fields["ownerLinks"]["$literal"].AsBsonArray);
+            Assert.Equal(Primary, owner["steamId"].AsString);
+            Assert.Equal("Steam", owner["platform"].AsString);
+            var index = fields["ownedBy"]["$mergeObjects"].AsBsonArray.Last();
+            Assert.Contains(Primary, index["steamId"].ToString());
+            Assert.DoesNotContain(Primary, index["libraryOwners"].ToString());
+        }
+        else Assert.Contains("NerdHub member", stages.ToString());
     }
 }
