@@ -5,7 +5,7 @@ namespace NerdHub.Services;
 
 /// <summary>Match wishlists to exact editions. A merged title does not imply interchangeable purchases.</summary>
 public sealed class WishlistDeals(IMongoClient mongo, UserMappingService users, SteamStoreRegion region,
-    TimeProvider clock)
+    TimeProvider clock, PlatformRegistry platforms)
 {
     private readonly IMongoCollection<SteamWishlist> _lists = mongo.GetDatabase("NH-Games").GetCollection<SteamWishlist>("steamWishlists");
     private readonly IMongoCollection<GameDetails> _games = mongo.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
@@ -41,23 +41,23 @@ public sealed class WishlistDeals(IMongoClient mongo, UserMappingService users, 
             var name = game?.Name ?? group.Select(item => item.Name).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
             return new WishlistDeal(group.Key, name ?? $"Steam App {group.Key}", game != null,
                 group.Select(item => item.Person).Order(StringComparer.OrdinalIgnoreCase).ToArray(),
-                group.Min(item => item.SyncedAt), game == null ? [] : Offers(game, region, now));
+                group.Min(item => item.SyncedAt), game == null ? [] : Offers(game, region, now, platforms.Current));
         });
     }
 
-    internal static WishlistOffer[] Offers(GameDetails game, SteamStoreRegion region, DateTime now)
+    internal static WishlistOffer[] Offers(GameDetails game, SteamStoreRegion region, DateTime now, PlatformMap map)
     {
-        var stores = game.PartyPlay is { Solo: false, MinPlayers: >= 2 } profile ? StoreNames.Distinct(profile.Stores) : null;
-        var compare = StringComparer.OrdinalIgnoreCase;
-        bool Compatible(string store) => compare.Equals(store, "Steam") ||
-            stores != null && stores.Contains("Steam", compare) && stores.Contains(store, compare);
-        return GameOffers.Current(game, region, now)
+        var stores = game.PartyPlay is { Solo: false, MinPlayers: >= 2 } profile
+            ? profile.Stores?.Select(name => map.Id(name)).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+        string Store(GameOffer offer) => map.StoreKey(offer.Store, offer.StoreId);
+        bool Compatible(GameOffer offer) => Store(offer) == "id:steam" ||
+            stores?.Contains("id:steam") == true && stores.Contains(Store(offer));
+        return GameOffers.Current(game, region, now, map)
             .Where(offer => offer.Price?.Final is not < 0)
-            .Select(offer => offer with { Store = StoreNames.Canonical(offer.Store) })
-            .Select(offer => new WishlistOffer(offer, Compatible(offer.Store),
+            .Select(offer => new WishlistOffer(offer, Compatible(offer),
                 offer.ObservedAt is { } observed && observed >= now.AddHours(-48) && observed <= now))
             .OrderByDescending(item => item.Fresh).ThenByDescending(item => item.Compatible)
             .ThenBy(item => item.Offer.Price?.Final ?? 0).ThenBy(item => item.Offer.Store)
-            .DistinctBy(item => item.Offer.Store, compare).ToArray();
+            .DistinctBy(item => Store(item.Offer), StringComparer.OrdinalIgnoreCase).ToArray();
     }
 }

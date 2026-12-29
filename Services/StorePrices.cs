@@ -7,7 +7,7 @@ using NerdHub.Services.Interfaces;
 namespace NerdHub.Services;
 
 internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfiguration config,
-    IHttpClientFactory clients, TimeProvider clock, ILogger<StorePrices> logger)
+    IHttpClientFactory clients, TimeProvider clock, ILogger<StorePrices> logger, PlatformRegistry platforms)
 {
     private readonly IMongoCollection<GameDetails> _games = mongo.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
     private readonly string? _key = config["Itad:ApiKey"];
@@ -23,6 +23,7 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
     private async Task<ItadBackfillResult> Run(string operationId, HashSet<int> blocked, UpdateGamePricesResult? prices,
         IProgressTracker progress, CancellationToken token, string[]? gameIds, List<int>? appIds = null)
     {
+        var map = platforms.Current;
         var filters = Builders<GameDetails>.Filter;
         var candidates = prices is null ? filters.Eq(g => g.ItadId, null) : filters.Empty;
         if (gameIds != null)
@@ -78,7 +79,7 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
                     foreach (var game in batch)
                     {
                         if (!matches.TryGetValue(game.IgdbId ?? 0, out var match)) continue;
-                        game.Storefronts = match.Listings();
+                        game.Storefronts = match.Listings(map);
                         discovered.Add(game);
                     }
                 }
@@ -92,7 +93,7 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
 
             Report("IsThereAnyDeal");
             var pending = batch.Where(g => g.ItadId is null && (g.Appid > 0 ||
-                g.Storefronts?.Any(s => s.Priority < 100 && s.ProductId != null) == true)).ToArray();
+                g.Storefronts?.Any(s => map.ById(s.Resolved(map).StoreId)?.PriceLookup == true && s.ProductId != null) == true)).ToArray();
             var resolved = new Dictionary<GameDetails, Guid>();
             foreach (var game in batch)
                 if (Guid.TryParse(game.ItadId, out var id)) resolved[game] = id;
@@ -107,11 +108,11 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
                         lookupFailed = true;
                         shops ??= await client.GetFromJsonAsync<Shop[]>("service/shops/v1?country=US", token);
                         if (shops is not { Length: > 0 }) throw new JsonException();
-                        foreach (var pair in await Resolve(client, pending, shops, blocked, token))
+                        foreach (var pair in await Resolve(client, pending, shops, blocked, map, token))
                             resolved.Add(pair.Key, pair.Value);
                         lookupFailed = false;
                     }
-                    if (getPrices) offers = await Fetch(client, resolved, token);
+                    if (getPrices) offers = await Fetch(client, resolved, map, token);
                 }
                 catch (Exception error) when (error is HttpRequestException or JsonException ||
                     error is OperationCanceledException && !token.IsCancellationRequested)
@@ -218,27 +219,27 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
     }
 
     internal static async Task<Dictionary<GameDetails, Guid>> Resolve(HttpClient client, GameDetails[] games,
-        Shop[] shops, HashSet<int> blocked, CancellationToken token)
+        Shop[] shops, HashSet<int> blocked, PlatformMap map, CancellationToken token)
     {
         var resolved = new Dictionary<GameDetails, Guid>();
         var conflicts = new HashSet<GameDetails>();
-        foreach (var shop in shops.Select(s => (s.Id, Store: Storefront.Create(s.Title, null, "shop", null)))
-                     .Where(s => s.Store is { Priority: < 100 }).OrderBy(s => s.Store!.Priority))
+        foreach (var shop in shops.Select(s => (s.Id, Store: map.Resolve(s.Title, "store")))
+                     .Where(s => s.Store is { PriceLookup: true, Retired: false }).OrderBy(s => s.Store!.Order))
         {
             var products = new Dictionary<GameDetails, string>();
             foreach (var game in games)
             {
-                var store = shop.Store!.Name;
-                var ids = game.Storefronts?.Where(s => s.Name == store && s.ProductId != null)
+                var store = shop.Store!.Id;
+                var ids = game.Storefronts?.Where(s => s.Resolved(map).StoreId == store && s.ProductId != null)
                     .Select(s => s.ProductId!).Distinct().ToArray();
                 var product = ids is { Length: 1 } ? ids[0] : null;
                 if (game.Appid > 0)
                 {
-                    if (store != "Steam") continue;
+                    if (store != "steam") continue;
                     product = game.Appid.ToString();
                 }
                 if (product is null) continue;
-                if (store == "Steam")
+                if (store == "steam")
                 {
                     if (!int.TryParse(product, out var app) || app <= 0 || blocked.Contains(app)) continue;
                     product = $"app/{app}";
@@ -246,10 +247,10 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
                 products[game] = product;
             }
             if (products.Count == 0) continue;
-            var map = await Post<Dictionary<string, Guid?>>(client, $"lookup/id/shop/{shop.Id}/v1", products.Values.Distinct(), token);
+            var idsByProduct = await Post<Dictionary<string, Guid?>>(client, $"lookup/id/shop/{shop.Id}/v1", products.Values.Distinct(), token);
             foreach (var (game, product) in products)
             {
-                if (map.GetValueOrDefault(product) is not Guid id || id == Guid.Empty) continue;
+                if (idsByProduct.GetValueOrDefault(product) is not Guid id || id == Guid.Empty) continue;
                 if (resolved.TryGetValue(game, out var previous) && previous != id) conflicts.Add(game);
                 resolved[game] = id;
             }
@@ -259,24 +260,24 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
     }
 
     internal async Task<Dictionary<GameDetails, StoreOffer[]>> Fetch(HttpClient client,
-        Dictionary<GameDetails, Guid> resolved, CancellationToken token)
+        Dictionary<GameDetails, Guid> resolved, PlatformMap map, CancellationToken token)
     {
         var quotes = resolved.Count == 0 ? [] : await Post<Quotes[]>(client,
             "games/prices/v3?country=US&vouchers=false", resolved.Values.Distinct().Select(id => id.ToString()), token);
-        var offers = quotes.ToDictionary(q => q.Id, q => Parse(q.Deals ?? throw new JsonException(), clock.GetUtcNow()));
+        var offers = quotes.ToDictionary(q => q.Id, q => Parse(q.Deals ?? throw new JsonException(), clock.GetUtcNow(), map));
         return resolved.ToDictionary(pair => pair.Key, pair => offers.GetValueOrDefault(pair.Value) ?? []);
     }
 
-    internal static StoreOffer[] Parse(Deal[] deals, DateTimeOffset now)
+    internal static StoreOffer[] Parse(Deal[] deals, DateTimeOffset now, PlatformMap map)
     {
         var offers = new List<StoreOffer>();
         foreach (var deal in deals)
         {
             if (deal.Expiry <= now || deal.Price is not { Currency: "USD", AmountInt: >= 0 } price ||
                 deal.Regular is not { Currency: "USD", AmountInt: >= 0 } regular || deal.Cut is < 0 or > 100 ||
-                deal.Platforms?.Any(p => p.Name is "Windows" or "Mac" or "Linux" or "macOS" or "PC") != true) continue;
-            var store = Storefront.Create(deal.Shop?.Name, "PC", null, deal.Url, true);
-            if (store is null || store.Group == "Console") continue;
+                deal.Platforms?.Select(p => map.PricePlatform(p.Name)).FirstOrDefault(p => p != null) is not { } supported) continue;
+            var store = Storefront.Create(map, deal.Shop?.Name, supported.Name, null, deal.Url, true);
+            if (store is null) continue;
             offers.Add(new(store, new PriceOverview
             {
                 Currency = "USD", Initial = regular.AmountInt.Value, Final = price.AmountInt.Value, DiscountPercent = deal.Cut,
@@ -284,7 +285,7 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
             }, deal.Expiry?.UtcDateTime));
         }
         return offers.OrderBy(o => o.Price.Final).ThenBy(o => o.Store.Priority).ThenBy(o => o.Store.Name)
-            .DistinctBy(o => o.Store.Name).ToArray();
+            .DistinctBy(o => o.Store.StoreId ?? o.Store.Name).ToArray();
     }
 }
 

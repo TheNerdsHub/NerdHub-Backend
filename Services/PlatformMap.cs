@@ -9,7 +9,7 @@ public sealed class PlatformMap
     private readonly Dictionary<(string Role, string Key, string? Platform), PlatformEntry> _aliases = [];
     private readonly Dictionary<string, PlatformEntry> _byId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PlatformEntry> _domains = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _pricePlatforms = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PlatformEntry> _pricePlatforms = new(StringComparer.OrdinalIgnoreCase);
 
     internal long Revision { get; }
     internal PlatformEntry[] Entries { get; }
@@ -46,7 +46,7 @@ public sealed class PlatformMap
             foreach (var value in entry.PricePlatforms)
             {
                 CheckLabel(value, 80);
-                if (!entry.Retired && !_pricePlatforms.Add(Key(value)))
+                if (!entry.Retired && !_pricePlatforms.TryAdd(Key(value), entry))
                     throw new ArgumentException($"Duplicate price platform “{value}”.");
             }
             foreach (var domain in entry.Domains)
@@ -120,6 +120,18 @@ public sealed class PlatformMap
     internal string Id(string? name, string? platform = null) => Resolve(name, "copy", platform) is { } entry
         ? "id:" + entry.Id : string.IsNullOrWhiteSpace(name) ? "" : "raw:" + name.Trim();
 
+    internal string StoreKey(string? value, string? id = null)
+    {
+        var store = ById(id) ?? Resolve(value, "store");
+        return store != null ? "id:" + store.Id : Id(value);
+    }
+
+    internal string StoreName(string? value, string? id = null)
+    {
+        var store = ById(id) ?? Resolve(value, "store");
+        return store?.StoreLabel ?? store?.Name ?? value?.Trim() ?? "";
+    }
+
     internal string FromId(string key) => key.StartsWith("id:", StringComparison.Ordinal)
         ? ById(key[3..])?.Name ?? key[3..] : key.StartsWith("raw:", StringComparison.Ordinal) ? key[4..] : key;
 
@@ -129,7 +141,8 @@ public sealed class PlatformMap
     internal string[]? Distinct(string[]? names) => names?.DistinctBy(name => Id(name), StringComparer.OrdinalIgnoreCase)
         .Select(name => Label(name)).ToArray();
 
-    internal bool AllowsPrice(string? value) => _pricePlatforms.Contains(Key(value));
+    internal bool AllowsPrice(string? value) => _pricePlatforms.ContainsKey(Key(value));
+    internal PlatformEntry? PricePlatform(string? value) => _pricePlatforms.GetValueOrDefault(Key(value));
 
     internal PlatformEntry? ByHost(string? host)
     {

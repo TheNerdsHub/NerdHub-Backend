@@ -3,7 +3,7 @@ using NerdHub.Models;
 
 namespace NerdHub.Services;
 
-public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamStoreRegion region, TimeProvider clock)
+public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamStoreRegion region, TimeProvider clock, PlatformRegistry platforms)
 {
     private readonly IMongoCollection<PriceWatch> _watches =
         mongo.GetDatabase("NH-Games").GetCollection<PriceWatch>("priceWatches");
@@ -24,7 +24,7 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
                 item.Country == edit.Country && item.Currency == edit.Currency).ToArray()
         };
         if (edit.Enabled && targets.Count != 0)
-            updated = Evaluate(updated, await deals.Load(targets, token), clock.GetUtcNow().UtcDateTime, region);
+            updated = Evaluate(updated, await deals.Load(targets, token), clock.GetUtcNow().UtcDateTime, region, platforms.Current);
 
         if (previous.Version == 0)
         {
@@ -60,12 +60,12 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
         var now = clock.GetUtcNow().UtcDateTime;
         foreach (var watch in watches)
         {
-            var next = Evaluate(watch, current, now, region);
+            var next = Evaluate(watch, current, now, region, platforms.Current);
             if (next != watch) await Replace(next, token);
         }
     }
 
-    internal static PriceWatch Evaluate(PriceWatch watch, Dictionary<int, WishlistDeal> current, DateTime now, SteamStoreRegion region)
+    internal static PriceWatch Evaluate(PriceWatch watch, Dictionary<int, WishlistDeal> current, DateTime now, SteamStoreRegion region, PlatformMap map)
     {
         var edit = watch.Settings;
         if (!edit.Enabled || edit.Currency != region.Currency || edit.Country != region.Country || Quiet(edit, now)) return watch;
@@ -87,11 +87,12 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
                 continue;
             }
             if (last.TryGetValue(game.AppId, out var alert) && alert.Country == region.Country &&
-                alert.Currency == region.Currency && StringComparer.OrdinalIgnoreCase.Equals(StoreNames.Canonical(alert.Store), offer.Store) &&
+                alert.Currency == region.Currency && StringComparer.OrdinalIgnoreCase.Equals(
+                    map.StoreKey(alert.Store, alert.StoreId), map.StoreKey(offer.Store, offer.StoreId)) &&
                 alert.Amount == amount &&
                 alert.Expiry == offer.Expiry) continue;
             last[game.AppId] = new(game.AppId, game.Name, offer.Store, region.Country, region.Currency, amount,
-                observed, offer.Expiry, createdAt);
+                observed, offer.Expiry, createdAt) { StoreId = offer.StoreId };
             alerts.Add(last[game.AppId]);
         }
         return !changed && alerts.Count == 0 ? watch : watch with

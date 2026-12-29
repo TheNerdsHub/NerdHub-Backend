@@ -136,7 +136,7 @@ public sealed class PlatformUsage(IMongoClient client)
             var watches = await _db.GetCollection<PriceWatch>("priceWatches")
                 .Find(FilterDefinition<PriceWatch>.Empty).ToListAsync(token);
             foreach (var alert in watches.SelectMany(w => w.Inbox.Concat(w.LastDeals ?? [])))
-                if (before.Resolve(alert.Store, "store") is { } store) used.Add(store.Id);
+                if ((before.ById(alert.StoreId) ?? before.Resolve(alert.Store, "store")) is { } store) used.Add(store.Id);
             foreach (var id in used)
                 if (before.ById(id) is { } entry && after.ById(id) == null)
                     throw new ArgumentException($"Retire {entry.Name} to preserve existing references.");

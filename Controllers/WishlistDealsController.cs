@@ -10,21 +10,25 @@ namespace NerdHub.Controllers;
 [ApiController, Route("api/wishlist-deals")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts alerts, SteamStoreRegion region,
-    IConfiguration settings) : ControllerBase
+    IConfiguration settings, PlatformRegistry platforms) : ControllerBase
 {
     [HttpGet, Authorize(Policy = Access.Member)]
     public async Task<WishlistDealsPage> Read(CancellationToken token, [StringLength(120)] string? search = null,
         bool shared = false, bool sales = false, [StringLength(80)] string? store = null, [Range(1, 100000)] int page = 1)
     {
         const int pageSize = 24;
-        store = StoreNames.Canonical(store);
+        var map = platforms.Current;
+        store = map.StoreKey(store);
         var rows = (await deals.Load(null, token)).Values;
-        var stores = rows.SelectMany(game => game.Offers.Select(item => item.Offer.Store))
-            .Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
+        var stores = rows.SelectMany(game => game.Offers.Select(item => item.Offer))
+            .Select(offer => map.ById(offer.StoreId) ?? map.Resolve(offer.Store, "store"))
+            .OfType<PlatformEntry>().Where(entry => entry.Store && !entry.Hidden && !entry.Retired)
+            .DistinctBy(entry => entry.Id).OrderBy(entry => entry.Order).ThenBy(entry => entry.Name)
+            .Select(entry => entry.StoreLabel ?? entry.Name).ToArray();
         var matches = rows.Where(game => (!shared || game.Interested.Length > 1) &&
                 (string.IsNullOrWhiteSpace(search) || game.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)) &&
                 (!sales && string.IsNullOrEmpty(store) || game.Offers.Any(item =>
-                    (string.IsNullOrEmpty(store) || item.Offer.Store.Equals(store, StringComparison.OrdinalIgnoreCase)) &&
+                    (string.IsNullOrEmpty(store) || map.StoreKey(item.Offer.Store, item.Offer.StoreId).Equals(store, StringComparison.OrdinalIgnoreCase)) &&
                     (!sales || item.Fresh && (item.Offer.Price?.DiscountPercent > 0 || item.Offer.Status == PriceObservation.Free)))))
             .OrderByDescending(game => game.Interested.Length).ThenBy(game => game.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(game => game.AppId).ToArray();
@@ -34,7 +38,10 @@ public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts ale
 
     public sealed record WatchResponse(PriceWatchEdit Settings, PriceAlert[] Inbox, string CurrentCountry, string CurrentCurrency);
     private WatchResponse ResponseFor(PriceWatch watch) =>
-        new(watch.Settings, watch.Inbox, region.Country, region.Currency);
+        new(watch.Settings, watch.Inbox.Select(alert => alert with
+        {
+            Store = platforms.Current.StoreName(alert.Store, alert.StoreId)
+        }).ToArray(), region.Country, region.Currency);
 
     [HttpGet("alerts"), Authorize]
     public async Task<WatchResponse> ReadAlerts(CancellationToken token) =>

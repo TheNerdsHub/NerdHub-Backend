@@ -13,7 +13,11 @@ public sealed record WishlistDealsPage(WishlistDeal[] Items, int Total, int Page
 // All amounts use Steam hundredths, including currencies with no fractional display.
 public sealed record PriceTarget(int AppId, int Amount, [param: MaxLength(200)] string? Name = null);
 public sealed record PriceAlert(int AppId, string Name, string Store, string Country, string Currency, decimal Amount,
-    DateTime ObservedAt, DateTime? Expiry, DateTime CreatedAt);
+    DateTime ObservedAt, DateTime? Expiry, DateTime CreatedAt)
+{
+    [BsonIgnoreIfNull, JsonIgnore]
+    public string? StoreId { get; init; }
+}
 public sealed record PriceWatchEdit(long Revision, bool Enabled, string Currency, string Country, string TimeZoneId,
     int? QuietFrom, int? QuietUntil, PriceTarget[] Targets) : IValidatableObject
 {

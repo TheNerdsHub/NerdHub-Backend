@@ -6,6 +6,7 @@ namespace NerdHub.Tests;
 
 public class WishlistDealsTests
 {
+    private static readonly PlatformMap Platforms = new(PlatformSeed.Create());
     private static readonly DateTime Now = new(2026, 1, 2, 1, 0, 0, DateTimeKind.Utc);
     private static readonly SteamStoreRegion Region = new(new ConfigurationBuilder().Build());
     private static readonly PriceWatch Watch = new("member", new(1, true, "USD", "us", "UTC", null, null, [new(42, 500)]), []);
@@ -21,7 +22,7 @@ public class WishlistDealsTests
     {
         var now = time ?? Now;
         return PriceAlerts.Evaluate(watch,
-            new() { [42] = new(42, "Test", true, ["Player"], Now, WishlistDeals.Offers(game, Region, now)) }, now, Region);
+            new() { [42] = new(42, "Test", true, ["Player"], Now, WishlistDeals.Offers(game, Region, now, Platforms)) }, now, Region, Platforms);
     }
 
     [Fact]
@@ -47,7 +48,7 @@ public class WishlistDealsTests
             Stores = ["Steam", "gog.com", "itch.io"],
             FreeVersions = [new("itch")]
         };
-        var offers = WishlistDeals.Offers(game, Region, Now);
+        var offers = WishlistDeals.Offers(game, Region, Now, Platforms);
         Assert.Equal(2, offers.Length);
         Assert.Equal("GOG", Assert.Single(Check(Watch, game).Inbox).Store);
     }
@@ -91,5 +92,22 @@ public class WishlistDealsTests
         var watch = Watch with { Settings = Watch.Settings with { TimeZoneId = zone, QuietFrom = start, QuietUntil = end } };
         Assert.Same(watch, Check(watch, Game()));
         Assert.Single(Check(watch, Game(), Now.AddHours(hours)).Inbox);
+    }
+
+    [Fact]
+    public void StoreRenameDoesNotSendAnExistingDealAgain()
+    {
+        var game = Game();
+        game.PartyPlay = game.PartyPlay! with { Stores = ["GOG", "Steam"] };
+        var original = Check(Watch, game);
+        var renamed = new PlatformMap(Platforms.Entries.Select(e => e.Id == "gog"
+            ? e with { Name = "Galaxy", Aliases = [.. e.Aliases, "GOG"] } : e).ToArray());
+        var offers = WishlistDeals.Offers(game, Region, Now, renamed);
+        Assert.Equal("Galaxy", offers[0].Offer.Store);
+        Assert.True(offers[0].Compatible);
+        var repeated = PriceAlerts.Evaluate(original,
+            new() { [42] = new(42, "Test", true, ["Player"], Now, offers) }, Now, Region, renamed);
+        Assert.Same(original, repeated);
+        Assert.Single(repeated.Inbox);
     }
 }

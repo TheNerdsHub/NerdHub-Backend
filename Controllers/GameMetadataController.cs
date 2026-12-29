@@ -15,7 +15,7 @@ namespace NerdHub.Controllers;
 [Route("api/Games/metadata")]
 public sealed class GameMetadataController(IMongoClient client, GameMerges merges, IgdbClient igdb,
     CatalogChanges changes, TimeProvider clock, UpdateJobs jobs, SteamService steam, ManualGameBlacklist blacklist,
-    SteamMatchReview steamReview) : ControllerBase
+    SteamMatchReview steamReview, PlatformRegistry platforms) : ControllerBase
 {
     private const int PageSize = 20;
     private readonly IMongoCollection<GameDetails> _games =
@@ -332,7 +332,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         {
             state = await merges.Read(token);
             var filter = identity & state.Roots & !HasSteamId & WithoutIgdb;
-            var fields = MetadataFields(match, clock.GetUtcNow());
+            var fields = MetadataFields(match, clock.GetUtcNow(), platforms.Current);
             var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
             var result = await _games.UpdateOneAsync(filter, update, cancellationToken: token);
             if (result.MatchedCount == 0)
@@ -348,11 +348,11 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         finally { blacklist.Mutations.Release(); }
     }
 
-    internal static BsonDocument MetadataFields(IgdbGame match, DateTimeOffset now)
+    internal static BsonDocument MetadataFields(IgdbGame match, DateTimeOffset now, PlatformMap map)
     {
         var fields = new BsonDocument { { "igdbId", match.Id }, { "LastModifiedTime", now.UtcDateTime.ToString("o") } };
 
-        fields["storefronts"] = LibraryGame.Literal(new BsonArray(match.Listings().Select(store => store.ToBsonDocument())));
+        fields["storefronts"] = LibraryGame.Literal(new BsonArray(match.Listings(map).Select(store => store.ToBsonDocument())));
 
         void FillText(string field, string? value)
         {

@@ -16,6 +16,8 @@ namespace NerdHub.Tests;
 
 public class StorePricesTests
 {
+    private static readonly PlatformMap Platforms = new(PlatformSeed.Create());
+
     [Fact]
     public async Task KeylessBackfillWritesOnlyExactMatchesAndGuardsExistingIds()
     {
@@ -33,7 +35,7 @@ public class StorePricesTests
         var config = new ConfigurationBuilder().Build();
         var service = new StorePrices(host.Services.GetRequiredService<IMongoClient>(),
             new IgdbClient(clients.Object, config, TimeProvider.System), config,
-            clients.Object, TimeProvider.System, NullLogger<StorePrices>.Instance);
+            clients.Object, TimeProvider.System, NullLogger<StorePrices>.Instance, host.Services.GetRequiredService<PlatformRegistry>());
         var result = await service.Backfill("job", [42], Mock.Of<IProgressTracker>(), default);
         Assert.Equal(new ItadBackfillResult(4, 1, 2, 1, 0), result);
         var bulk = Assert.Single(host.Games.Invocations, call => call.Method.Name == "BulkWriteAsync");
@@ -53,14 +55,15 @@ public class StorePricesTests
         var config = new ConfigurationBuilder().Build();
         var clients = Mock.Of<IHttpClientFactory>();
         var clock = TimeProvider.System;
+        using var host = new EndpointHost();
         var mongo = new Mock<IMongoClient> { DefaultValue = DefaultValue.Mock };
         var service = new StorePrices(mongo.Object, new IgdbClient(clients, config, clock), config,
-            clients, clock, NullLogger<StorePrices>.Instance);
+            clients, clock, NullLogger<StorePrices>.Instance, host.Services.GetRequiredService<PlatformRegistry>());
         using var client = new HttpClient(new PriceFixture()) { BaseAddress = new Uri("https://api.isthereanydeal.com/") };
         var steam = new GameDetails { Appid = 220 };
         var gog = new GameDetails { Storefronts = [new("GOG", "123", null, 2)] };
-        var resolved = await StorePrices.Resolve(client, [steam, gog], [new(61, "Steam"), new(35, "GOG")], [], default);
-        var result = await service.Fetch(client, resolved, default);
+        var resolved = await StorePrices.Resolve(client, [steam, gog], [new(61, "Steam"), new(35, "GOG")], [], Platforms, default);
+        var result = await service.Fetch(client, resolved, Platforms, default);
         Assert.Equal("$9.99", Assert.Single(result[steam]).Price.FinalFormatted);
         Assert.Equal("$9.99", Assert.Single(result[gog]).Price.FinalFormatted);
     }
@@ -105,7 +108,7 @@ public class StorePricesTests
               {"external_game_source":{"name":"Twitch"},"uid":"30"}
             ],"websites":[{"url":"https://www.nintendo.com/us/store/products/game/"}]}
             """, JsonSerializerOptions.Web)!;
-        Assert.Equal(["GOG", "Microsoft Store", "Xbox", "Nintendo"], match.Listings().Select(s => s.Name));
+        Assert.Equal(["GOG", "Microsoft Store", "Xbox", "Nintendo"], match.Listings(Platforms).Select(s => s.Name));
     }
 
     [Fact]
@@ -118,7 +121,7 @@ public class StorePricesTests
             Deal("Xbox", 0, "Xbox Series X"), Deal("PlayStation", 0), Deal("GOG", 0, currency: "CAD"),
             Deal("Steam", 0) with { Expiry = now }, Deal("Green Man Gaming", 500), Deal("Humble Store", 500),
             Deal("GOG", 1000), Deal("Epic Game Store", 1000), Deal("Steam", 1000)
-        ], now);
+        ], now, Platforms);
         Assert.Equal(["Humble Bundle", "Green Man Gaming", "Steam", "Epic Games Store", "GOG"],
             offers.Select(o => o.Store.Name));
         Assert.Equal("$5.00", offers[0].Price.FinalFormatted);
@@ -126,5 +129,36 @@ public class StorePricesTests
         var document = new UsPrices(now.UtcDateTime, false, offers).ToBsonDocument();
         Assert.Equal(500, document["offers"][0]["price"]["final"].ToInt32());
         Assert.Equal(offers[0].Store, BsonSerializer.Deserialize<UsPrices>(document).Offers[0].Store);
+    }
+
+    [Fact]
+    public void VerifiedListingsKeepTheProductIdentityWhileLabelsAndPriorityChange()
+    {
+        var pc = Storefront.Create(Platforms, "Xbox", "PC (Windows)", "pc-sku", "https://www.xbox.com/games/test");
+        var console = Storefront.Create(Platforms, "Microsoft", "Xbox One", "console-sku", null);
+        Assert.Equal("microsoft", pc?.StoreId);
+        Assert.Equal("xbox", console?.StoreId);
+        Assert.Null(Storefront.Create(Platforms, "Xbox", "PC (Windows)", null, null));
+        Assert.Null(Storefront.Create(Platforms, "GOG", null, null, "http://www.gog.com/test"));
+        Assert.Null(Storefront.Create(Platforms, null, null, null, "https://gog.com.example.test/test"));
+        var other = new PlatformMap(Platforms.Entries.Select(entry => entry.Id == "microsoft"
+            ? entry with { Group = "Web", Order = 42, StoreLabel = "PC Store" } : entry).ToArray());
+        Assert.Equal(("PC Store", "Web", 42, "pc-sku"),
+            (pc!.Resolved(other).Name, pc.Resolved(other).Group, pc.Resolved(other).Priority, pc.Resolved(other).ProductId));
+        Assert.Equal("Xbox", console!.Resolved(other, "PC (Windows)").Name);
+        var generic = new Storefront("Xbox", null, "https://www.xbox.com/games/test", 101);
+        Assert.Equal("PC Store", generic.Resolved(other, "PC (Windows)").Name);
+    }
+
+    [Fact]
+    public void ChangedPricePlatformMappingsApplyToNewOffersOnly()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var offer = new StorePrices.Deal(new("GOG"), new(100, "USD"), new(200, "USD"), 50,
+            [new("Custom Desktop")], null, "https://example.com/shop");
+        Assert.Empty(StorePrices.Parse([offer], now, Platforms));
+        var other = new PlatformMap(Platforms.Entries.Select(entry => entry.Id == "windows"
+            ? entry with { PricePlatforms = ["Custom Desktop"] } : entry).ToArray());
+        Assert.Equal("gog", Assert.Single(StorePrices.Parse([offer], now, other)).Store.StoreId);
     }
 }

@@ -294,7 +294,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         };
         if (steamFields is not null) stages.Add(new("$set", steamFields));
         stages.Add(new("$set", fields));
-        if (igdbMatch is not null) stages.Add(new("$set", GameMetadataController.MetadataFields(igdbMatch, clock.GetUtcNow())));
+        if (igdbMatch is not null) stages.Add(new("$set", GameMetadataController.MetadataFields(igdbMatch, clock.GetUtcNow(), platforms.Current)));
         var update = new PipelineUpdateDefinition<GameDetails>(stages.ToArray());
         return await _games.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<GameDetails>
         {

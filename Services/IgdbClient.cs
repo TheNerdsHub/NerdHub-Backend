@@ -150,14 +150,14 @@ internal sealed record IgdbGame(long Id, string Name, string? Slug, string? Summ
     [property: JsonPropertyName("involved_companies")] IgdbCompany[]? InvolvedCompanies,
     [property: JsonPropertyName("external_games")] IgdbListing[]? ExternalGames = null, IgdbWebsite[]? Websites = null)
 {
-    internal Storefront[] Listings()
+    internal Storefront[] Listings(PlatformMap map)
     {
         var products = (ExternalGames ?? []).Where(item => item.Countries is not { Length: > 0 } || item.Countries.Contains(840))
-            .Select(item => Storefront.Create(item.Source?.Name, item.Platform?.Name, item.Uid, item.Url))
-            .OfType<Storefront>().DistinctBy(store => (store.Name, store.ProductId ?? store.Url)).ToArray();
-        var links = (Websites ?? []).Select(item => Storefront.Create(null, null, null, item.Url))
-            .OfType<Storefront>().Where(link => !products.Any(product => product.Name == link.Name));
-        return products.Concat(links).DistinctBy(store => (store.Name, store.Url, store.ProductId))
+            .Select(item => Storefront.Create(map, item.Source?.Name, item.Platform?.Name, item.Uid, item.Url))
+            .OfType<Storefront>().DistinctBy(store => (store.StoreId ?? store.Name, store.ProductId ?? store.Url)).ToArray();
+        var links = (Websites ?? []).Select(item => Storefront.Create(map, null, null, null, item.Url))
+            .OfType<Storefront>().Where(link => !products.Any(product => product.StoreId == link.StoreId));
+        return products.Concat(links).DistinctBy(store => (store.StoreId ?? store.Name, store.Url, store.ProductId))
             .OrderBy(store => store.Priority).ToArray();
     }
 

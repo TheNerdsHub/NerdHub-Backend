@@ -5,7 +5,7 @@ using NerdHub.Models;
 
 namespace NerdHub.Services;
 
-public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion region, TimeProvider clock)
+public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion region, TimeProvider clock, PlatformRegistry platforms)
 {
     private readonly IMongoCollection<GameDetails> _games =
         client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
@@ -255,7 +255,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
         if (aliases.Length == 0)
         {
             requested.OwnerPlatforms = GameOwnershipMerge.Platforms([requested]);
-            return GameOffers.Describe(requested, region, clock.GetUtcNow().UtcDateTime);
+            return GameOffers.Describe(requested, region, clock.GetUtcNow().UtcDateTime, platforms.Current);
         }
 
         var ids = aliases.Append(root).Where(id => id != requested.Id);
@@ -265,7 +265,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
         var canonical = games.FirstOrDefault(game => game.Id == root) ?? requested;
         if (canonical != requested && requested.Appid is > 0) canonical.MatchedEdition = requested;
         ApplyVariants(canonical, games.Where(game => game != canonical).OrderBy(game => game.Id).ToArray());
-        return GameOffers.Describe(canonical, region, clock.GetUtcNow().UtcDateTime);
+        return GameOffers.Describe(canonical, region, clock.GetUtcNow().UtcDateTime, platforms.Current);
     }
 
     internal async Task CombinePage(List<GameDetails> page, GameMergeState state, CancellationToken token)

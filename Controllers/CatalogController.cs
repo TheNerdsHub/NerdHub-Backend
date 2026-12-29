@@ -232,6 +232,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         foreach (var card in cards)
         {
             card.PartyPlay = card.PartyPlay?.Normalized(platforms.Current);
+            if (card.PriceStore != null) card.PriceStore = platforms.Current.StoreName(card.PriceStore);
             var observation = card.PriceObservation;
             if (observation?.Status == PriceObservation.Free || observation == null && card.IsFree == true) continue;
             if (card.PriceOverview is not { } price || price.Currency == region.Currency &&
