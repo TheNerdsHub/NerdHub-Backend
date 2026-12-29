@@ -99,6 +99,37 @@ public class WishlistDealsTests
     }
 
     [Fact]
+    public void DeliveryRechecksExpiryAndFreshnessBeforeSelectingTheBestStore()
+    {
+        var game = Game();
+        game.PartyPlay = game.PartyPlay! with { Stores = ["Steam", "GOG"] };
+        var offers = WishlistDeals.Offers(game, Region, Now, Platforms);
+        Assert.All(offers, item => Assert.True(item.Fresh));
+        var loaded = new Dictionary<int, WishlistDeal> { [42] = new(42, "Test", true, ["Player"], Now, offers) };
+        PriceAlert[] Deliver(DateTime time) => PriceAlerts.Evaluate(Watch, loaded, time, Region, Platforms).Inbox;
+        Assert.Equal("GOG", Assert.Single(Deliver(Now.AddHours(2).AddTicks(-1))).Store);
+        Assert.Equal("Steam", Assert.Single(Deliver(Now.AddHours(2))).Store);
+        Assert.Equal("Steam", Assert.Single(Deliver(Now.AddHours(48))).Store);
+        Assert.Empty(Deliver(Now.AddHours(48).AddTicks(1)));
+        Assert.Empty(Deliver(Now.AddTicks(-1)));
+    }
+
+    [Fact]
+    public void DeliveryRejectsMismatchedCurrenciesAndMalformedPricesEvenOnAPreviouslyFreshOffer()
+    {
+        var offers = WishlistDeals.Offers(Game(), Region, Now, Platforms);
+        var store = offers.Single(item => item.Offer.Store == "Steam");
+        foreach (var price in new PriceOverview?[] { null, new() { Currency = "CAD", Final = 50 },
+                     new() { Currency = "USD", Final = -1 } })
+        {
+            var item = store with { Offer = store.Offer with { Price = price } };
+            var result = PriceAlerts.Evaluate(Watch,
+                new() { [42] = new(42, "Test", true, ["Player"], Now, [item]) }, Now, Region, Platforms);
+            Assert.Same(Watch, result);
+        }
+    }
+
+    [Fact]
     public void RepeatedSteamSaleCanNotifyAfterAConfirmedHigherPrice()
     {
         var game = Game();

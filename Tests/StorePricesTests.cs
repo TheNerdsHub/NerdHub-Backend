@@ -29,9 +29,54 @@ public class StorePricesTests
             (row.Store.Name, row.Store.Group, row.Store.Url, row.Offer!.Status));
         Assert.Same(game.BestOffer, row.Offer);
         game.PriceObservation = new(PriceObservation.Failed, "us", now);
-        Assert.Null(Assert.Single(GameOffers.Describe(game, Region, now, Platforms).Listings!).Offer!.Price);
+        var failed = Assert.Single(GameOffers.Describe(game, Region, now, Platforms).Listings!).Offer!;
+        Assert.Equal(PriceObservation.Failed, failed.Status);
+        Assert.Null(failed.Price);
         Assert.Null(game.BestOffer);
         Assert.Empty(GameOffers.Describe(new() { LibrarySource = "Steam", IsFree = true }, Region, now, Platforms).Listings!);
+    }
+
+    [Theory]
+    [InlineData("free", "ca", null)]
+    [InlineData("free", null, null)]
+    [InlineData("priced", "us", -1)]
+    [InlineData("priced", "us", null)]
+    [InlineData("priced", "ca", 75)]
+    public void InvalidOrForeignSteamPricesCannotDisplaceARegionalOffer(string status, string? country, int? amount)
+    {
+        var now = DateTime.UtcNow;
+        var game = new GameDetails
+        {
+            Appid = 42, IsFree = true, PriceObservation = new(status, country, now),
+            PriceOverview = amount is int final ? new() { Currency = "USD", Final = final } : null,
+            UsPrices = new(now, false, [new(new("GOG", null, "https://www.gog.com/game/test", 0),
+                new() { Currency = "USD", Final = 200 }, null)])
+        };
+        GameOffers.Describe(game, Region, now, Platforms);
+        Assert.Equal(PriceObservation.Unavailable, game.SteamOffer!.Status);
+        Assert.Null(game.SteamOffer.Price);
+        Assert.Equal("GOG", game.BestOffer!.Store);
+        var wishlist = WishlistDeals.Offers(game, Region, now, Platforms);
+        Assert.Equal(game.BestOffer, wishlist[0].Offer);
+        Assert.Equal(game.SteamOffer, wishlist[1].Offer);
+        Assert.False(wishlist[1].Fresh);
+    }
+
+    [Fact]
+    public void DuplicateStoresShowTheSameLastKnownPriceAcrossDetailsAndWishlists()
+    {
+        var now = DateTime.UtcNow;
+        var game = new GameDetails
+        {
+            Appid = 42, PriceObservation = new(PriceObservation.Stale, "us", now, now.AddDays(-1)),
+            PriceOverview = new() { Currency = "USD", Final = 300 },
+            UsPrices = new(now, false, [new(new("Steam", null, "https://store.steampowered.com/app/42", 0),
+                new() { Currency = "USD", Final = 100 }, now)])
+        };
+        var row = Assert.Single(GameOffers.Describe(game, Region, now, Platforms).Listings!);
+        Assert.Null(game.BestOffer);
+        Assert.Equal(PriceObservation.Stale, row.Offer!.Status);
+        Assert.Equal(row.Offer, Assert.Single(WishlistDeals.Offers(game, Region, now, Platforms)).Offer);
     }
 
     [Fact]

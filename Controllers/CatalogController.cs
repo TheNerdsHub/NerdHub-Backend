@@ -123,15 +123,17 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
                 filter &= filters.And(groups.Select(group => filters.AnyIn("ownedBy.steamId", group)));
         }
         var priced = filters.And(filters.Eq("priceObservation.status", PriceObservation.Priced),
-            filters.Eq("priceObservation.country", region.Country), filters.Eq("priceOverview.currency", region.Currency));
+            filters.Eq("priceObservation.country", region.Country), filters.Eq("priceOverview.currency", region.Currency),
+            filters.Gte("priceOverview.final", 0m));
         if (query.HideNoPrice)
         {
             var legacyPrice = filters.And(filters.Eq(game => game.PriceObservation, null),
-                filters.Eq("priceOverview.currency", region.Currency),
+                filters.Eq("priceOverview.currency", region.Currency), filters.Gte("priceOverview.final", 0m),
                 filters.Exists("priceOverview.finalFormatted"),
                 filters.Nin<string?>("priceOverview.finalFormatted", [null, ""]));
             filter &= filters.Or(filters.Eq(game => game.Appid, null), priced, legacyPrice,
-                filters.Eq("priceObservation.status", PriceObservation.Free),
+                filters.And(filters.Eq("priceObservation.status", PriceObservation.Free),
+                    filters.Eq("priceObservation.country", region.Country)),
                 filters.And(filters.Eq(game => game.PriceObservation, null), filters.Eq(game => game.IsFree, true)));
         }
 
@@ -234,13 +236,10 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
             card.PartyPlay = card.PartyPlay?.Normalized(platforms.Current);
             if (card.PriceStore != null) card.PriceStore = platforms.Current.StoreName(card.PriceStore);
             var observation = card.PriceObservation;
-            if (observation?.Status == PriceObservation.Free || observation == null && card.IsFree == true) continue;
-            if (card.PriceOverview is not { } price || price.Currency == region.Currency &&
-                (observation?.Country == region.Country || observation?.Country == null && observation?.Status != PriceObservation.Priced))
-                continue;
-            card.PriceOverview = null;
-            if (observation != null)
-                card.PriceObservation = observation with { Status = PriceObservation.Unavailable };
+            var (status, price) = GameOffers.DisplayPrice(observation, card.PriceOverview, card.IsFree, region);
+            card.PriceOverview = price;
+            if (observation != null && observation.Status != status)
+                card.PriceObservation = observation with { Status = status };
         }
     }
 
@@ -254,11 +253,15 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
             { "$filter": { "input": "$usPrices.offers", "as": "item", "cond": { "$and": [
                 { "$eq": ["$usPrices.stale", false] },
                 { "$eq": ["$$item.price.currency", "USD"] },
+                { "$gte": ["$$item.price.final", 0] },
                 { "$or": [
                     { "$eq": [{ "$ifNull": ["$$item.expiry", null] }, null] },
                     { "$gt": ["$$item.expiry", "$$NOW"] }
                 ] },
-                { "$ne": ["$priceObservation.status", "free"] },
+                { "$or": [
+                    { "$ne": ["$priceObservation.status", "free"] },
+                    { "$ne": ["$priceObservation.country", "us"] }
+                ] },
                 { "$or": [
                     { "$ne": ["$isFree", true] },
                     { "$ne": [{ "$ifNull": ["$priceObservation", null] }, null] }
@@ -267,6 +270,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
                     { "$ne": ["$priceObservation.status", "priced"] },
                     { "$ne": ["$priceObservation.country", "us"] },
                     { "$ne": ["$priceOverview.currency", "USD"] },
+                    { "$lt": ["$priceOverview.final", 0] },
                     { "$lt": ["$$item.price.final", "$priceOverview.final"] }
                 ] }
             ] } } }, 0
@@ -362,9 +366,14 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         {
             new BsonDocument("$eq", new BsonArray { "$priceObservation.status", PriceObservation.Priced }),
             new BsonDocument("$eq", new BsonArray { "$priceObservation.country", region.Country }),
-            new BsonDocument("$eq", new BsonArray { "$priceOverview.currency", region.Currency })
+            new BsonDocument("$eq", new BsonArray { "$priceOverview.currency", region.Currency }),
+            new BsonDocument("$gte", new BsonArray { "$priceOverview.final", 0 })
         });
-        var free = new BsonDocument("$eq", new BsonArray { "$priceObservation.status", PriceObservation.Free });
+        var free = new BsonDocument("$and", new BsonArray
+        {
+            new BsonDocument("$eq", new BsonArray { "$priceObservation.status", PriceObservation.Free }),
+            new BsonDocument("$eq", new BsonArray { "$priceObservation.country", region.Country })
+        });
         var discount = new BsonDocument("$cond", new BsonArray { priced, "$priceOverview.discountPercent", 0 });
         var fields = new BsonDocument
         {

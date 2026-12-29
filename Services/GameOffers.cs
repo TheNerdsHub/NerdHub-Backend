@@ -4,22 +4,28 @@ namespace NerdHub.Services;
 
 internal static class GameOffers
 {
+    // Apply the same validation to the catalog's chosen price and the native
+    // Steam row. A failed check without an older amount is distinct from a
+    // successful check that found no price.
+    internal static (string Status, PriceOverview? Price) DisplayPrice(PriceObservation? observation,
+        PriceOverview? price, bool? isFree, SteamStoreRegion region)
+    {
+        var status = observation?.Status ?? (isFree == true ? PriceObservation.Free : "unverified");
+        if (observation is { Country: not null } && observation.Country != region.Country ||
+            observation is { Country: null, Status: PriceObservation.Priced or PriceObservation.Free })
+            return (PriceObservation.Unavailable, null);
+        if (status is PriceObservation.Free or PriceObservation.Unavailable or PriceObservation.Failed)
+            return (status, null);
+        return price?.Currency == region.Currency && price.Final >= 0
+            ? (status, price) : (PriceObservation.Unavailable, null);
+    }
+
     public static GameOffer? Steam(GameDetails game, SteamStoreRegion region, PlatformMap? map = null)
     {
         if (game.Appid is not > 0) return null;
         var observation = game.PriceObservation;
-        var free = observation?.Status == PriceObservation.Free || observation is null && game.IsFree == true;
-        var price = game.PriceOverview;
-        var status = free ? PriceObservation.Free : observation?.Status ?? "unverified";
-        if (!free && (price?.Currency != region.Currency ||
-            observation is { Country: not null } && observation.Country != region.Country ||
-            status == PriceObservation.Priced && observation?.Country != region.Country))
-        {
-            price = null;
-            status = PriceObservation.Unavailable;
-        }
-        if (status is PriceObservation.Failed or PriceObservation.Unavailable) price = null;
-        return new(map?.StoreName("Steam", "steam") ?? "Steam", free ? null : price, status, observation?.Country ?? region.Country,
+        var (status, price) = DisplayPrice(observation, game.PriceOverview, game.IsFree, region);
+        return new(map?.StoreName("Steam", "steam") ?? "Steam", price, status, observation?.Country ?? region.Country,
             observation?.ObservedAt ?? (status is PriceObservation.Priced or PriceObservation.Free ? observation?.CheckedAt : null), null, $"https://store.steampowered.com/app/{game.Appid}")
             { StoreId = "steam" };
     }
@@ -42,6 +48,12 @@ internal static class GameOffers
 
     public static IEnumerable<GameOffer> Current(GameDetails game, SteamStoreRegion region, DateTime now, PlatformMap? map = null) =>
         Observations(game, region, now, map).Where(offer => offer.Current);
+
+    internal static IEnumerable<GameOffer> ByStore(IEnumerable<GameOffer> observations, PlatformMap map) =>
+        observations.OrderByDescending(item => item.Current)
+            .ThenByDescending(item => item.Status == PriceObservation.Stale)
+            .ThenBy(item => item.Status == PriceObservation.Free ? 0 : item.Price?.Final ?? decimal.MaxValue)
+            .DistinctBy(item => map.StoreKey(item.Store, item.StoreId), StringComparer.OrdinalIgnoreCase);
 
     // Product listings are edition-specific. Never infer purchase links from
     // ownership, the library source or the name of a sibling edition.
@@ -68,10 +80,7 @@ internal static class GameOffers
         var stores = (game.UsPrices?.Offers ?? []).Select(item => item.Store)
             .DistinctBy(item => map.StoreKey(item.Name, item.StoreId))
             .ToDictionary(item => map.StoreKey(item.Name, item.StoreId));
-        foreach (var offer in observations.OrderByDescending(item => item.Current)
-            .ThenByDescending(item => item.Status == PriceObservation.Stale)
-            .ThenBy(item => item.Price?.Final ?? 0)
-            .DistinctBy(item => map.StoreKey(item.Store, item.StoreId)))
+        foreach (var offer in ByStore(observations, map))
         {
             if (offer.StoreId == "steam" && game.Appid > 0 && map.ById("steam") is { Store: true } steam)
                 Add(new Storefront(offer.Store, game.Appid.ToString(), $"https://store.steampowered.com/app/{game.Appid}", steam.Order)

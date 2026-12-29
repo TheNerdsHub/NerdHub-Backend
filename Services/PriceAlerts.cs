@@ -77,9 +77,12 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
         {
             if (!current.TryGetValue(target.AppId, out var game)) continue;
             // Surface one best verified offer per game. A new fetch time alone is never a new deal.
-            var offer = game.Offers.FirstOrDefault(item => item.Offer.Current && item.Compatible && item.Fresh)?.Offer;
-            if (offer?.ObservedAt is not DateTime observed || offer.Expiry <= now || offer.Country != region.Country) continue;
-            var amount = offer.Price?.Final ?? 0;
+            // Loading a large wishlist can cross an expiry or the 48-hour boundary.
+            // Recheck before choosing so another eligible store can still deliver.
+            var offer = game.Offers.FirstOrDefault(item => item.Compatible && item.Fresh &&
+                WishlistDeals.Fresh(item.Offer, region, now))?.Offer;
+            if (offer?.ObservedAt is not DateTime observed) continue;
+            var amount = offer.Status == PriceObservation.Free ? 0 : offer.Price!.Final;
             if (amount > target.Amount)
             {
                 // A later sale at the same price is a new deal, even without an expiry on Steam.

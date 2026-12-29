@@ -52,12 +52,12 @@ public sealed class WishlistDeals(IMongoClient mongo, UserMappingService users, 
         string Store(GameOffer offer) => map.StoreKey(offer.Store, offer.StoreId);
         bool Compatible(GameOffer offer) => Store(offer) == "id:steam" ||
             stores?.Contains("id:steam") == true && stores.Contains(Store(offer));
-        return GameOffers.Observations(game, region, now, map)
-            .Where(offer => offer.Price?.Final is not < 0)
-            .Select(offer => new WishlistOffer(offer, Compatible(offer),
-                offer.Current && offer.ObservedAt is { } observed && observed >= now.AddHours(-48) && observed <= now))
-            .OrderByDescending(item => item.Offer.Current)
-            .ThenBy(item => item.Offer.Status == PriceObservation.Free ? 0 : item.Offer.Price?.Final ?? decimal.MaxValue)
-            .DistinctBy(item => Store(item.Offer), StringComparer.OrdinalIgnoreCase).ToArray();
+        return GameOffers.ByStore(GameOffers.Observations(game, region, now, map), map)
+            .Select(offer => new WishlistOffer(offer, Compatible(offer), Fresh(offer, region, now))).ToArray();
     }
+
+    internal static bool Fresh(GameOffer offer, SteamStoreRegion region, DateTime now) =>
+        offer.Current && offer.Country == region.Country && (offer.Expiry is null || offer.Expiry > now) &&
+        (offer.Status == PriceObservation.Free || offer.Price is { Final: >= 0 } price && price.Currency == region.Currency) &&
+        offer.ObservedAt is { } observed && observed >= now.AddHours(-48) && observed <= now;
 }
