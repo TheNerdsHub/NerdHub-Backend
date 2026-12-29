@@ -20,13 +20,16 @@ public sealed class GameMergeSuggestionsController(IMongoClient client, GameMerg
         client.GetDatabase("NH-Games").GetCollection<GameMergeDismissal>("gameMergeDismissals");
 
     [HttpGet]
-    public async Task<object> Get([FromQuery] int page, [FromQuery] int? pageSize, CancellationToken token)
+    public async Task<object> Get([FromQuery] int page, [FromQuery] int? pageSize, CancellationToken token,
+        [FromQuery] bool modsOnly = false)
     {
         var matches = await review.Matches(token);
+        var modCount = matches.Count(item => item.Mod != null);
+        if (modsOnly) matches = matches.Where(item => item.Mod != null).ToArray();
         var size = Math.Clamp(pageSize ?? DefaultPageSize, 1, MaxPageSize);
         var lastPage = Math.Max(1, (matches.Count - 1) / size + 1);
         page = Math.Clamp(page, 1, lastPage);
-        return new { items = matches.Skip((page - 1) * size).Take(size), total = matches.Count, page, lastPage, pageSize = size };
+        return new { items = matches.Skip((page - 1) * size).Take(size), total = matches.Count, modCount, page, lastPage, pageSize = size };
     }
 
     [HttpPost("dismiss")]

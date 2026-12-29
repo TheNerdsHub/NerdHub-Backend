@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
@@ -11,7 +12,7 @@ internal static partial class GameMergeSuggestions
     private static readonly HashSet<string> VersionWords = new(StringComparer.Ordinal)
     {
         "ALPHA", "BETA", "DEMO", "DLC", "PACK", "PROLOGUE", "PLAYTEST", "REMASTERED", "REMAKE",
-        "SOUNDTRACK", "TEST", "TRIAL", "VR"
+        "MOD", "MODIFICATION", "SOUNDTRACK", "TEST", "TRIAL", "VR"
     };
 
     [GeneratedRegex(@"[^\p{L}\p{M}\p{Nd}]+")]
@@ -26,12 +27,14 @@ internal static partial class GameMergeSuggestions
         var ignored = dismissals.Select(item => GameMergeDismissal.Key(state.Root(item.First), state.Root(item.Second)))
             .ToHashSet(StringComparer.Ordinal);
         var titles = new Dictionary<string, Dictionary<ObjectId, TitleMatch>>(StringComparer.Ordinal);
+        var editions = new List<ReviewEdition>(games.Count);
         foreach (var game in games)
         {
             if (!roots.TryGetValue(state.Root(game.Id), out var root) || string.IsNullOrWhiteSpace(game.Name)) continue;
             var title = Normalize(game.Name);
             if (title.Length == 0) continue;
             var basic = WithoutPlatform(title, platforms.MergeSuffixes);
+            editions.Add(new(game, root, basic));
             if (!titles.TryGetValue(basic, out var group))
                 titles[basic] = group = [];
             var match = new TitleMatch(root, title, platforms.Id(Source(game), game.PlatformName));
@@ -39,6 +42,7 @@ internal static partial class GameMergeSuggestions
                 group[root.Game.Id] = match;
         }
 
+        var mods = FindMods(editions, ignored, platforms);
         var results = new Dictionary<ObjectId, GameMergeSuggestion>();
         foreach (var (title, group) in titles)
         {
@@ -73,7 +77,7 @@ internal static partial class GameMergeSuggestions
             }
         }
 
-        return results.Values.OrderBy(item => item.Reason)
+        return results.Values.Concat(mods.Values).OrderBy(item => item.Reason)
             .ThenBy(item => item.Target.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(item => item.Source.Name, StringComparer.OrdinalIgnoreCase).ThenBy(item => item.Source.Id).ToArray();
 
@@ -81,7 +85,8 @@ internal static partial class GameMergeSuggestions
         {
             var keep = one.Rank < two.Rank ? one : two;
             var merge = one.Rank < two.Rank ? two : one;
-            if (ignored.Contains(GameMergeDismissal.Key(keep.Game.Id, merge.Game.Id))) return false;
+            var pair = GameMergeDismissal.Key(keep.Game.Id, merge.Game.Id);
+            if (ignored.Contains(pair) || mods.ContainsKey(pair)) return false;
             if (!results.TryGetValue(merge.Game.Id, out var existing) || reason < existing.Reason ||
                 (reason == existing.Reason && keep.Rank < roots[existing.Target.Id].Rank))
                 results[merge.Game.Id] = new GameMergeSuggestion(ToEntry(merge.Game), ToEntry(keep.Game), reason);
@@ -113,7 +118,7 @@ internal static partial class GameMergeSuggestions
 
     private static string Source(GameDetails game) => game.Appid is > 0 ? "Steam" : game.LibrarySource ?? "";
     private static GameEdition ToEntry(GameDetails game) =>
-        new(game.Id, game.Appid, game.Name, game.PlatformName, game.LibrarySource);
+        new(game.Id, game.Appid, game.Name, game.PlatformName, game.LibrarySource) { IgdbId = game.IgdbId };
 
     private sealed record Candidate(GameDetails Game, int Rank);
     private sealed record TitleMatch(Candidate Root, string Title, string Source);
@@ -124,7 +129,12 @@ public sealed record GameMergeSuggestion(GameEdition Source, GameEdition Target,
     internal const int Exact = 0;
     internal const int Platform = 1;
     internal const int Similar = 2;
+    internal const int ModMatch = 3;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GameModMatch? Mod { get; init; }
 }
+
+public sealed record GameModMatch(GameEdition Edition, GameEdition BaseEdition, string Evidence);
 
 public sealed record GameMergeDismissal([property: BsonId] string Id, ObjectId First, ObjectId Second)
 {

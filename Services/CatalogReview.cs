@@ -14,6 +14,8 @@ public sealed class CatalogReview(IMongoClient client, CatalogChanges changes, G
             .Find(Builders<GameDetails>.Filter.Empty).SortBy(game => game.Id)
             .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Name)
                 .Include(game => game.Appid).Include(game => game.PlatformName).Include(game => game.LibrarySource)
+                .Include(game => game.Type).Include(game => game.FullGame).Include(game => game.IgdbId)
+                .Include(game => game.IgdbType).Include(game => game.IgdbParentId).Include(game => game.PartyPlay!.Mod!.Name)
                 .Include(game => game.LibraryGameKey).Include(game => game.ManualFields)
                 .Include(game => game.IsPlayniteImport).Include(game => game.NeedsSteamMetadata))
             .ToListAsync(token));
