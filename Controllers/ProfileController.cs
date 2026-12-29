@@ -11,7 +11,7 @@ namespace NerdHub.Controllers;
 
 [ApiController, Authorize, Route("api/profile")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class ProfileController(IMongoClient mongo, IConfiguration settings, UserMappingService users) : ControllerBase
+public sealed class ProfileController(IMongoClient mongo, IConfiguration settings, UserMappingService users, PlatformRegistry registry) : ControllerBase
 {
     private readonly IMongoCollection<MemberProfile> _profiles =
         mongo.GetDatabase("NH-Games").GetCollection<MemberProfile>("memberProfiles");
@@ -30,6 +30,9 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
     // Never infer account ownership from an editable name, nickname or URL.
     private async Task<MemberProfile> WithAccounts(MemberProfile profile, CancellationToken token)
     {
+        var map = registry.Current;
+        profile = profile with { Platforms = profile.Platforms
+            .Where(pair => map.ById(pair.Key)?.HasRole("profile") == true).ToDictionary() };
         var steam = User.FindFirstValue("steam_id") ?? User.FindFirstValue("steamId");
         var discord = User.FindFirstValue("discord_id") ?? User.FindFirstValue("discordId");
         if (string.IsNullOrEmpty(steam) && string.IsNullOrEmpty(discord)) return profile;
@@ -49,11 +52,17 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
         if (change.Revision < 0 || change.Revision == long.MaxValue ||
             change.DisplayName.Trim().Length is < 1 or > 80 || change.DisplayName.Any(char.IsControl))
             return BadRequest("Enter a display name with 1 to 80 characters.");
-        Dictionary<string, PlatformHandle> platforms = [];
+        var map = registry.Current;
+        var previous = change.Revision == 0 ? null :
+            await _profiles.Find(p => p.Id == MemberId).FirstOrDefaultAsync(token);
+        // Existing clients replace all enabled fields. Preserve hidden values, and any fields
+        // enabled after the editor opened, without accepting changes to disabled platforms.
+        var platforms = PreservedHandles(previous, change, map);
         foreach (var (platform, link) in change.Platforms)
         {
-            if (platform is not ("steam" or "discord" or "xbox" or "gog" or "playstation" or "plex") || link is null)
+            if (link is null || map.ById(platform) is not { } entry)
                 return BadRequest("Unknown platform.");
+            if (!entry.HasRole("profile")) continue;
             var username = Clean(link.Username);
             var url = Clean(link.Url);
             if (username is { Length: > 80 } || username?.Any(char.IsControl) == true)
@@ -83,6 +92,12 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
         }
         return await WithAccounts(next, token);
     }
+
+    internal static Dictionary<string, PlatformHandle> PreservedHandles(
+        MemberProfile? previous, ProfileEdit change, PlatformMap map) =>
+        previous?.Platforms.Where(pair => map.ById(pair.Key)?.HasRole("profile") != true ||
+            change.PlatformRevision is { } revision && revision != map.Revision && !change.Platforms.ContainsKey(pair.Key))
+            .ToDictionary() ?? [];
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

@@ -14,7 +14,10 @@ public sealed record PlatformHandle(
 public sealed record ProfileEdit(
     [property: JsonRequired] long Revision,
     string DisplayName,
-    Dictionary<string, PlatformHandle> Platforms);
+    Dictionary<string, PlatformHandle> Platforms)
+{
+    public long? PlatformRevision { get; init; }
+}
 
 public sealed record MemberProfile(
     [property: BsonId] string Id,
