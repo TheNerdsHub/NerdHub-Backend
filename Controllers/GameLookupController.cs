@@ -20,7 +20,8 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
     private static readonly FilterDefinitionBuilder<GameDetails> Games = Builders<GameDetails>.Filter;
     private static readonly ProjectionDefinition<GameDetails> DetailProjection =
         Builders<GameDetails>.Projection.Combine(SteamService.ListProjection,
-            Builders<GameDetails>.Projection.Include(game => game.Storefronts).Include(game => game.UsPrices));
+            Builders<GameDetails>.Projection.Include(game => game.Storefronts).Include(game => game.UsPrices)
+                .Include(game => game.ManualFields));
     private static readonly SortDefinition<GameDetails> SortByName = Builders<GameDetails>.Sort.Ascending(game => game.Name)
         .Ascending(game => game.Id);
 
