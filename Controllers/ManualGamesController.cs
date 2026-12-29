@@ -325,14 +325,14 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         return owners.Values.ToList();
     }
 
-    private static FilterDefinition<GameDetails> Revision(long value)
+    internal static FilterDefinition<GameDetails> Revision(long value)
     {
         var filters = Builders<GameDetails>.Filter;
         var exact = filters.Eq(item => item.EditRevision, value);
         return value == 0 ? exact | filters.Exists(item => item.EditRevision, false) : exact;
     }
 
-    private static BsonDocument NextRevision() =>
+    internal static BsonDocument NextRevision() =>
         new("$add", new BsonArray { LibraryGame.IfMissing("editRevision", 0L), 1L });
 
     private async Task<IActionResult> Commit(ObjectId id, long revision, UpdateDefinition<GameDetails> update,

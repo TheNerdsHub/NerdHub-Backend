@@ -1,5 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
+using System.Security.Claims;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Bson;
@@ -15,7 +17,7 @@ namespace NerdHub.Controllers;
 [Route("api/Games/metadata")]
 public sealed class GameMetadataController(IMongoClient client, GameMerges merges, IgdbClient igdb,
     CatalogChanges changes, TimeProvider clock, UpdateJobs jobs, SteamService steam, ManualGameBlacklist blacklist,
-    SteamMatchReview steamReview, PlatformRegistry platforms) : ControllerBase
+    SteamMatchReview steamReview, PlatformRegistry platforms, IMemoryCache cache) : ControllerBase
 {
     private const int PageSize = 20;
     private readonly IMongoCollection<GameDetails> _games =
@@ -254,6 +256,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
                 if (state.Root(gameId) != gameId) return Conflict("This game was merged. Refresh the list.");
                 var fields = SteamService.MetadataFields(details);
                 fields["appid"] = request.AppId;
+                fields["editRevision"] = ManualGamesController.NextRevision();
                 var filter = identity & state.Roots & !HasSteamId & Games.Eq(item => item.IgdbId, game.IgdbId);
                 try
                 {
@@ -347,6 +350,76 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         }
     }
 
+    private string Actor => User.FindFirstValue("sub") ?? "local";
+    private sealed record PendingLink(string Actor, ObjectId Edition, ObjectId Root, long Revision,
+        long? Before, IgdbGame Match, long PlatformRevision);
+
+    [HttpPost("by-id/{id}/igdb-preview")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> Preview(string id, [FromBody] IgdbPreview request, CancellationToken token)
+    {
+        if (!ObjectId.TryParse(id, out var gameId) || request.IgdbId <= 0)
+            return BadRequest("Choose an edition and a positive IGDB result.");
+        if (!igdb.Enabled) return Problem("IGDB is not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
+        var game = await _games.Find(row => row.Id == gameId).Project<GameDetails>(Fields
+            .Include(row => row.Appid).Include(row => row.IgdbId).Include(row => row.EditRevision)
+            .Include(row => row.Name).Include(row => row.ManualFields)).FirstOrDefaultAsync(token);
+        if (game == null) return NotFound("This game is no longer in the catalog.");
+        if (game.Appid is > 0) return Conflict("This edition uses Steam metadata.");
+        var root = (await merges.Read(token)).Root(gameId);
+        if (root.ToString() != request.ExpectedRootId || game.EditRevision != request.ExpectedRevision)
+            return Conflict("The edition changed. Reload it before reviewing the match.");
+        IgdbGame? match;
+        try { match = await igdb.Get(request.IgdbId, token); }
+        catch (IgdbUnavailableException error) { return Problem(error.Message, statusCode: StatusCodes.Status502BadGateway); }
+        if (match == null) return NotFound("This IGDB game could not be found.");
+        var key = Guid.NewGuid().ToString("N");
+        var map = platforms.Current;
+        cache.Set("game-link:" + key, new PendingLink(Actor, gameId, root, game.EditRevision, game.IgdbId,
+            match, map.Revision), TimeSpan.FromMinutes(10));
+        var images = GameArtwork.Candidates(match);
+        return Ok(new
+        {
+            previewToken = key, previousId = game.IgdbId, currentName = game.Name, manualFields = game.ManualFields ?? [],
+            match.Id, match.Name, match.Summary, match.ReleaseDate, genres = match.Genres?.Select(item => item.Name),
+            systems = match.Platforms?.Select(item => item.Name),
+            developers = match.InvolvedCompanies?.Where(item => item.Developer).Select(item => item.Company?.Name),
+            publishers = match.InvolvedCompanies?.Where(item => item.Publisher).Select(item => item.Company?.Name),
+            stores = match.Listings(map).Select(item => item.Name).Distinct(),
+            header = GameArtwork.Header(images), portrait = images.FirstOrDefault(item => item.Source == GameArtwork.Cover)
+        });
+    }
+
+    private async Task<IActionResult> Confirm(ObjectId id, IgdbLink request, CancellationToken token)
+    {
+        var key = "game-link:" + request.PreviewToken;
+        if (!cache.TryGetValue<PendingLink>(key, out var preview) || preview == null || preview.Actor != Actor ||
+            preview.Edition != id || preview.Match.Id != request.IgdbId || preview.PlatformRevision != platforms.Current.Revision)
+            return Conflict("Preview this match again before saving.");
+        var relink = preview.Before.HasValue;
+        var fields = MetadataFields(preview.Match, clock.GetUtcNow(), platforms.Current, relink);
+        fields["editRevision"] = ManualGamesController.NextRevision();
+        if (relink && preview.Before != preview.Match.Id)
+        {
+            fields["itadId"] = "$$REMOVE";
+            fields["usPrices"] = "$$REMOVE";
+            fields["storefrontsCheckedAt"] = "$$REMOVE";
+        }
+        var filter = ManualGamesController.Revision(preview.Revision) & !HasSteamId
+            & Games.Eq(game => game.IgdbId, preview.Before);
+        var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
+        await blacklist.Mutations.WaitAsync(token);
+        try
+        {
+            if (await merges.Edit(id, filter, update, token, preview.Root) != GameMerges.MergeResult.Saved)
+                return Conflict("The edition changed. Reload and review the match again.");
+            cache.Remove(key);
+            changes.Publish();
+            return NoContent();
+        }
+        finally { blacklist.Mutations.Release(); }
+    }
+
     [HttpPost("by-id/{id}/igdb")]
     public async Task<IActionResult> Link(string id, [FromBody] IgdbLink request, CancellationToken token)
     {
@@ -354,6 +427,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
             return BadRequest("Choose a NerdHub game and an IGDB result.");
         if (!igdb.Enabled) return Problem("IGDB is not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
 
+        if (request.PreviewToken != null) return await Confirm(gameId, request, token);
         var identity = Games.Eq(game => game.Id, gameId);
         var state = await merges.Read(token);
         var game = await _games.Find(identity & state.Roots)
@@ -377,6 +451,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
             state = await merges.Read(token);
             var filter = identity & state.Roots & !HasSteamId & WithoutIgdb;
             var fields = MetadataFields(match, clock.GetUtcNow(), platforms.Current);
+            fields["editRevision"] = ManualGamesController.NextRevision();
             var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
             var result = await _games.UpdateOneAsync(filter, update, cancellationToken: token);
             if (result.MatchedCount == 0)
@@ -401,7 +476,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
 
         GameFieldSync.Provider(fields, "storefronts", LibraryGame.Literal(new BsonArray(
             match.Listings(map).Select(store => store.ToBsonDocument()))), "IGDB");
-        if (relink && !string.IsNullOrWhiteSpace(match.Name)) Set("name", match.Name);
+        if (!string.IsNullOrWhiteSpace(match.Name)) Set("name", match.Name);
         if (!string.IsNullOrWhiteSpace(match.Summary) || relink) Set("shortDescription", (BsonValue?)match.Summary ?? BsonNull.Value);
         if (match.ReleaseDate is string releaseDate)
             Set("releaseDate", new BsonDocument
@@ -439,5 +514,6 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
     }
 }
 
-public sealed record IgdbLink(long IgdbId);
+public sealed record IgdbPreview(long IgdbId, long ExpectedRevision, string ExpectedRootId);
+public sealed record IgdbLink(long IgdbId, [StringLength(32)] string? PreviewToken = null);
 public sealed record SteamLink(int AppId, bool MergeExisting);

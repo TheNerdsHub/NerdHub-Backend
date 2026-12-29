@@ -336,8 +336,48 @@ public sealed class GameMetadataTests
         Assert.Equal("$shortDescription", fields["shortDescription"]["$cond"][2].AsString);
         Assert.Equal("$headerImage", fields["headerImage"]["$cond"][2].AsString);
         Assert.Equal("2000-01-01", fields["releaseDate"]["$cond"][1]["$literal"]["date"].AsString);
-        Assert.False(fields.Contains("name"));
+        Assert.Equal("$name", fields["name"]["$cond"][2].AsString);
         Assert.False(fields.Contains("ownedBy"));
+    }
+
+    [Fact]
+    public async Task ReplacingIgdbRequiresPreviewForThisEditionAndUsesTheReviewedResultExactlyOnce()
+    {
+        using var igdb = new FixtureIgdb();
+        using var host = new EndpointHost(igdb: igdb);
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var game = new GameDetails { IgdbId = 41, EditRevision = 3, ManualFields = ["shortDescription", "headerImage"] };
+        EndpointHost.Find(host.Games, game);
+        host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+                It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        var target = $"/api/Games/metadata/by-id/{game.Id}/igdb";
+        var preview = target + "-preview";
+        var input = new { igdbId = 42, expectedRevision = 3, expectedRootId = game.Id.ToString() };
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync(target, input)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync(preview, input with { expectedRevision = 2 })).StatusCode);
+        using var response = await admin.PostAsJsonAsync(preview, input);
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(41, body.GetProperty("previousId").GetInt64());
+        Assert.Equal("Offline Racer", body.GetProperty("name").GetString());
+        Assert.Equal(2, body.GetProperty("manualFields").GetArrayLength());
+        var previewToken = body.GetProperty("previewToken").GetString();
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync(target, new { igdbId = 43, previewToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.PostAsJsonAsync(target, new { igdbId = 42, previewToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync(target, new { igdbId = 42, previewToken })).StatusCode);
+        Assert.Single(igdb.GameRequests);
+        var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
+        var args = EndpointHost.RenderArgs(host.Games);
+        var filter = ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(args);
+        Assert.Equal(3, filter["editRevision"].ToInt64());
+        Assert.Equal(41, filter["igdbId"].ToInt64());
+        var fields = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(args).AsBsonArray[0]["$set"];
+        Assert.Equal("$$REMOVE", fields["itadId"].AsString);
+        Assert.Equal("$$REMOVE", fields["usPrices"].AsString);
+        Assert.Equal("$shortDescription", fields["shortDescription"]["$cond"][2].AsString);
+        Assert.Equal("A racing game.", fields["providerDefaults.shortDescription"]["$cond"][1]["$literal"].AsString);
+        Assert.Equal("$headerImage", fields["headerImage"]["$cond"][2].AsString);
     }
 
     private sealed class FixtureIgdb : HttpMessageHandler
