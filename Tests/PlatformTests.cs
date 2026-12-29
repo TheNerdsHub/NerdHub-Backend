@@ -199,6 +199,26 @@ public class PlatformTests
     }
 
     [Fact]
+    public async Task CustomSystemIdsAreUsedForLookupAndCannotDisappearWhileReferenced()
+    {
+        using var host = new EndpointHost();
+        var system = new PlatformEntry("vintage-os", "Vintage") { System = true, SystemLabel = "Vintage OS" };
+        var registry = host.Services.GetRequiredService<PlatformRegistry>();
+        registry.Publish(new PlatformDocument("registry", 2, [system], Collected: true));
+        var game = new GameDetails { Appid = 10, Name = "Emulated", Platforms = new Platforms
+            { Extra = new() { [system.Id] = true } } };
+        EndpointHost.Find(host.Games, game);
+        var usage = host.Services.GetRequiredService<PlatformUsage>();
+        await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(registry.Current, new PlatformMap([]), default));
+        var filter = await SteamService.BuildListFilter(new GameListQuery { Platform = "Vintage OS" },
+            host.Games.Object, registry.Current, new GameMergeState(), default);
+        Assert.True(filter.Render(EndpointHost.RenderArgs(host.Games))["platforms.vintage-os"].AsBoolean);
+        using var client = await host.ClientAsync(Actor.Bot);
+        var result = await client.GetFromJsonAsync<JsonElement>("/api/game-lookup?appId=10");
+        Assert.Equal(["Vintage OS"], result.GetProperty("platformLabels").Deserialize<string[]>()!);
+    }
+
+    [Fact]
     public void AnEmptyCollectionAndRemovedAliasSurviveRoundTrips()
     {
         MongoMapping.Register();
