@@ -29,6 +29,7 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/platforms/preview", "admin", 409, """{"revision":0,"entries":[]}""" },
         { "PUT", "/api/platforms", "admin", 409, """{"token":"invalid"}""" },
         { "GET", "/api/profile", "session", 200, null },
+        { "GET", "/api/profile/members", "session", 200, null },
         { "PUT", "/api/profile", "session", 200, """{"displayName":"New name","revision":0,"platforms":{}}""" },
         { "GET", "/api/session", "public", 200, null },
         { "GET", "/api/session/login", "public", 302, null },
@@ -201,7 +202,8 @@ public sealed class EndpointContractTests : IDisposable
             var expected = path switch
             {
                 "/api/session/login" or "/api/session/logout" => 404,
-                "/api/profile" or "/api/wishlist-deals/alerts" or "/api/Quotes/daily/poster" => 401,
+                _ when path.StartsWith("/api/profile", StringComparison.Ordinal) => 401,
+                "/api/wishlist-deals/alerts" or "/api/Quotes/daily/poster" => 401,
                 _ => (int)row[3]!
             };
             using var response = await Send(client, (string)row[0]!, path, (string?)row[4]);

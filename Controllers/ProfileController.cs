@@ -1,8 +1,10 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using NerdHub.Models;
 using NerdHub.Services;
@@ -17,6 +19,35 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
         mongo.GetDatabase("NH-Games").GetCollection<MemberProfile>("memberProfiles");
 
     private string MemberId => MemberKey.For(User, settings);
+
+    [HttpGet("members")]
+    public async Task<ActionResult<MemberSearch>> Members(string? name, CancellationToken token, int page = 1)
+    {
+        const int size = 25;
+        if (page is < 1 or > int.MaxValue / size) return BadRequest("Select a valid page.");
+        if (name is { Length: > 80 } || name?.Any(char.IsControl) == true)
+            return BadRequest("Search by up to 80 characters of a display name.");
+        var map = registry.Current;
+        var enabled = map.Entries.Where(entry => entry.HasRole("profile")).ToArray();
+        if (enabled.Length == 0) return new MemberSearch([], false);
+        var filter = Builders<MemberProfile>.Filter;
+        // Use only validated platform IDs. Never search unshared handles or logins.
+        var visible = filter.Or(enabled.Select(entry => filter.Eq($"platforms.{entry.Id}.shared", true)));
+        if (!string.IsNullOrWhiteSpace(name))
+            visible &= filter.Regex(profile => profile.DisplayName, new BsonRegularExpression(Regex.Escape(name.Trim()), "i"));
+        var results = await _profiles.Find(visible).SortBy(p => p.DisplayName).ThenBy(p => p.Id)
+            .Skip((page - 1) * size).Limit(size + 1).ToListAsync(token);
+        var cards = results.Take(size).Select(profile => SharedCard(profile, map)).OfType<MemberCard>().ToArray();
+        return new MemberSearch(cards, results.Count > size);
+    }
+
+    internal static MemberCard? SharedCard(MemberProfile profile, PlatformMap map)
+    {
+        var handles = profile.Platforms
+            .Where(pair => pair.Value.Shared && map.ById(pair.Key)?.HasRole("profile") == true)
+            .ToDictionary(pair => pair.Key, pair => new SharedHandle(pair.Value.Username, pair.Value.Url));
+        return handles.Count == 0 ? null : new MemberCard(profile.DisplayName, handles);
+    }
 
     [HttpGet]
     public async Task<MemberProfile> Read(CancellationToken token)
@@ -71,8 +102,11 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
                 || uri.Scheme is not ("https" or "http") || uri.UserInfo.Length > 0 || uri.Host.Length == 0
                 || !uri.IsWellFormedOriginalString()))
                 return BadRequest($"Enter an HTTP or HTTPS profile link for {platform}.");
-            if (username != null || url != null) platforms[platform] = new(username, url);
+            if (username != null || url != null) platforms[platform] = new(username, url) { Shared = link.Shared };
         }
+        // Include temporarily disabled fields so they stay private if re-enabled later.
+        if (change.MakeAllPrivate)
+            platforms = platforms.ToDictionary(pair => pair.Key, pair => pair.Value with { Shared = false });
 
         var next = new MemberProfile(MemberId, change.Revision + 1, change.DisplayName.Trim(), platforms);
         const string conflict = "This profile changed in another tab. Reload before saving.";

@@ -8,7 +8,16 @@ namespace NerdHub.Models;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PlatformHandle(
     [param: MaxLength(80)] string? Username,
-    [param: MaxLength(2048)] string? Url);
+    [param: MaxLength(2048)] string? Url)
+{
+    [BsonIgnoreIfDefault, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Shared { get; init; }
+}
+
+// Keep an explicit allowlist for the member directory. A profile contains owner-only data.
+public sealed record SharedHandle(string? Username, string? Url);
+public sealed record MemberCard(string DisplayName, Dictionary<string, SharedHandle> Platforms);
+public sealed record MemberSearch(MemberCard[] Members, bool HasMore);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ProfileEdit(
@@ -17,6 +26,7 @@ public sealed record ProfileEdit(
     Dictionary<string, PlatformHandle> Platforms)
 {
     public long? PlatformRevision { get; init; }
+    public bool MakeAllPrivate { get; init; }
 }
 
 public sealed record MemberProfile(
