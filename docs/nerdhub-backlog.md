@@ -1,6 +1,6 @@
 # NerdHub product backlog
 
-These 28 work items cover the original requests, Quote of the Day rotation, walkthrough findings and follow-ups. Items 17–22 came from isolated test data. The signed-out review of the live site on December 29, 2026 informed items 19 and 23–26.
+These 28 work items cover the original requests, Quote of the Day rotation, walkthrough findings and follow-ups. The [member and admin changes](#member-and-admin-follow-ups) extend the original checklist. Items 17–22 came from isolated test data. The signed-out review of the live site on December 29, 2026 informed items 19 and 23–26.
 
 ## Delivery record
 
@@ -8,7 +8,17 @@ On 29 December 2026, all 28 items were reviewed across the API, frontend, Docker
 
 - **Rollout** — deploy the matching components together after reviewing the [platform migration](platforms-and-stores.md) and [account recovery guide](account-linking.md). Re-register the bot commands once in their existing scope to enable autocomplete for `/randomgame platform` and `/sharedgame store`. No push, deployment, live database change or provider configuration change was made during this work.
 - **Access** — OIDC-enabled installations require membership for owner identities, Game Night and quotes. Trusted-network mode retains the existing browser member and admin policies. Personal profiles, member sharing, provider links and price subscriptions always require individual sign-in.
-- **External follow-up** — compare alternative images for the [20 public editions](wide-artwork.md#public-sample-on-29-december-2026) with an authorized IGDB client. Check the deployed Authentik settings and confirm SteamGridDB usage and delivery terms before enabling that optional source. No external renderer or scheduled Discord posting was enabled.
+- **External follow-up** — compare alternative images for the [20 public editions](wide-artwork.md#public-sample-on-29-december-2026) with an authorized IGDB client. Check the deployed Authentik settings and avatar flow. Permission for SteamGridDB was confirmed by the operator. No live SteamGridDB key was present in the checkout. The live bot sent no test messages.
+
+### Member and admin follow-ups
+
+| Workflow | What changed |
+| --- | --- |
+| **Games → Add Game** | All signed-in members can open `/games/add`. **Did you mean?** checks titles, aliases, spelling, merged editions and Steam or IGDB IDs. The [member route](../Controllers/GameSubmissions.cs) creates new records only. It rechecks exact matches on save. **Add me as an owner** starts checked and shows the verified primary Steam account or the named owner. Clear it to submit without an owner. Only admins can assign others or update existing records. |
+| **Edit Game → Artwork** | [SteamGridDB](wide-artwork.md#optional-steamgriddb-source) offers separate headers and portraits using the linked Steam app or a confirmed search match. The website and bot credit the selected image. Set `STEAMGRIDDB_API_KEY` in the private Compose environment and recreate the app to enable the picker. |
+| **Admin → Games → Merge Suggestions** | **Likely Duplicate Games** includes a **Mods Only** filter. [Mod suggestions](../Services/GameMergeSuggestions.Mods.cs) show the evidence and base edition. **Configure Party Play** edits that edition while keeping the entries separate. **Review Merge** combines them after confirmation. **Keep Separate** remembers exceptions. Ambiguous parents are skipped. Older IGDB links gain parent information on the next eligible storefront refresh. |
+| **Edit Quotes → Reassign Selected** | Select a run of active or archived quotes, preview a [speaker replacement](#14-reassignment) and confirm. Only the exact stored speaker changes. |
+| **Wishlists → Price Alerts** | **My Price Alerts** is the private, on-site history. [Optional Discord DMs](#22-edit-price-targets) send new matches to the verified account. Both delivery settings start off. |
 
 ### Local verification
 
@@ -16,12 +26,12 @@ The [Docker suite](https://github.com/TheNerdsHub/NerdHub-Docker/tree/main/tests
 
 | Scope | Verified result |
 | --- | --- |
-| Release build | All 649 backend tests passed on .NET 10. Frontend checks, the production build and all 47 tests passed. Discord compiled and passed type checking, lint and 72 tests. |
-| Browser and API | All 201 default Chromium and API checks passed. The ten opt-in checks passed separately for artwork, catalog performance, prices and the database outage. All 158 browser cases passed in both Firefox and WebKit. |
+| Release build | All 747 backend tests passed on .NET 10. Frontend checks, the production build and all 51 tests passed. Discord compiled and passed type checking, lint and 92 tests. |
+| Browser and API | All 214 default Chromium and API checks passed, covering 145 OpenAPI operations. All 13 opt-in checks passed separately for provider integration, catalog performance, prices and the database outage. All 174 browser cases passed in both Firefox and WebKit. |
 | Mobile | With a throttled Pixel 7 profile, all nine runs restored scroll within 32 pixels. After Back, the median time to filtered cards was 65 ms and the median to scroll restoration was 98 ms. |
-| Deployment and data | Setup and release preflight tests passed. Both TypeScript clients matched the API responses. The restore drill checked both databases, indexes and repeated profile rollback. Raw quote documents retained speaker changes after an alias undo and Discord reimport. The readiness probe failed as expected with MongoDB stopped and liveness remained healthy. |
+| Deployment and data | Setup and release preflight tests passed. Both TypeScript clients matched the API responses. The restore drill checked both databases, a pending Discord digest, indexes and repeated profile rollback. Raw quote documents retained speaker changes after an alias undo and Discord reimport. The readiness probe failed as expected with MongoDB stopped and liveness remained healthy. |
 | Upgrade | The [platform rehearsal](platforms-and-stores.md#deployment-notes) started with the December 23 release. Initial collection, restart, interrupted migration recovery, repeat CSV scans and an explicitly empty registry all passed. |
-| Provider fixtures | Seven IGDB scenarios passed in Chromium, Firefox and WebKit, including the [20-title sample](wide-artwork.md#isolated-sample), offline export, outage, relinking and restore. |
+| Provider fixtures | Ten IGDB and SteamGridDB scenarios passed in Chromium, Firefox and WebKit, including a member-submitted mod matched by its IGDB parent, the [20-title sample](wide-artwork.md#isolated-sample), paging, preview failures, Discord credits, offline export, relinking and restore. |
 | Catalog and prices | Repeated queries agreed on 5,057 records with 0, 1 and 100 merges. Price refresh confirmed 5,005 writes for each source. Only the mismatched item was retried. |
 
 ## Suggested delivery order
@@ -87,7 +97,7 @@ limit 1;
 
 **Feature · Frontend, Backend and Docker · Uses 02**
 
-**Implemented.** [Field inventory, validation and restoration](game-editor.md) maps all 72 public response properties. The editor works on one underlying edition and preserves individual overrides. A pending save cannot replace a draft on another edition. Existing library copies survive source edits, restores and first-time Steam links. Legacy uploads without override flags remain visible and protected. Header and portrait slots have current layouts. Hero, logo and icon slots have no current consumer. [SteamGridDB findings](wide-artwork.md#optional-steamgriddb-source) cover the offline prototype, authentication, filters, credits, image proxy and remaining terms checks. It is disabled. No new third-party credential is required.
+**Implemented.** [Field inventory, validation and restoration](game-editor.md) maps all 74 public response properties. The editor works on one underlying edition and preserves individual overrides. A pending save cannot replace a draft on another edition. Existing library copies survive source edits, restores and first-time Steam links. Legacy uploads without override flags remain visible and protected. Header and portrait slots have current layouts. Hero, logo and icon slots have no current consumer. [SteamGridDB](wide-artwork.md#optional-steamgriddb-source) is an optional server-side image source. Manual uploads and IGDB work independently. Without a key, the picker stays hidden and saved images remain available.
 
 Give an admin one place to correct a game, see where each value came from and restore individual provider defaults. [Edit Game][editor] handles title, platform, summary, notes and some owner changes. [Manual Games](../Controllers/ManualGamesController.cs) accepts a cover at creation. [Steam refresh](../Services/SteamService.cs) explicitly protects just three metadata fields in its manual override loop.
 
@@ -260,13 +270,17 @@ Members need to manage the accounts NerdHub uses and find friends on other platf
 
 **Data correction · Backend, Frontend and Discord**
 
-**Implemented for one quote at a time.** Confirming the preview updates speakers, selected dialogue prefixes and audit history together. Removing the final speaker shows Unknown on Home, in the archive, on the poster and in Discord. The saved dialogue stays intact. The storage drill checks the actual MongoDB documents after duplicate Discord capture and alias undo. Bulk reassignment remains a separate decision.
+**Implemented for single quotes and selections.** Each correction saves speakers, confirmed dialogue prefixes and audit history together. Removing the final speaker shows Unknown on Home, in the archive, on the poster and in Discord. The saved dialogue stays intact.
+
+For a run of quotes, use **Edit Quotes → Reassign Selected**. The [selection](../Controllers/BulkQuoteReassignmentController.cs) spans pages and honors individual exceptions. Choose the exact, case-sensitive stored name. Replacing `Me` with `Bailey` keeps `Charlie` on a shared quote and leaves the submitter, aliases, unselected quotes and later additions alone. The preview counts skipped quotes and combined names, and flags ambiguous dialogue. Updating exact dialogue labels is optional. Confirm within ten minutes. A stale selection needs a new review. If a quote changes during the save, NerdHub reports the conflict.
+
+The MongoDB storage drill verified 3,301 shared replacements, their audit entries, a case mismatch and an archived exception. It also checked a single correction after duplicate Discord capture and alias undo.
 
 An admin should be able to fix one attribution without renaming a speaker everywhere. [Merge Speakers](../Services/QuoteNames.cs) resolves aliases when reading. **Reassign Speakers must write the selected [quote document](../Models/Quote.cs) in MongoDB.** Treat “people” as the speakers. The person who logged the quote stays unchanged.
 
 **Example.** Two quotes list Alex. An admin changes Alex to Sam in the first quote, which also includes Jo. The stored list becomes `["Sam", "Jo"]` for that quote alone. The second quote and future captures still use Alex.
 
-- [x] Offer Reassign Speakers from Edit Quotes for active and archived entries. Show original and alias-resolved names. Support replacing, adding and removing speakers with a before/after preview and confirmation. Decide separately whether to allow bulk replacement.
+- [x] Offer Reassign Speakers from Edit Quotes for active and archived entries. Show original and alias-resolved names. Support replacing, adding and removing speakers with a before/after preview and confirmation. Allow replacement on selected quotes with a separate preview and confirmation.
 - [x] Add an admin-only write such as `PATCH /api/Quotes/{id}/speakers` with an expected revision. Validate and deduplicate names, reject stale edits and record the actor, time and previous values. Preserve the quote ID, submitter, Discord IDs, timestamp, archive state and unrelated aliases.
 - [x] [Discord dialogue][dialogue] also embeds speaker labels in `quoteText`. Preview changes to exact line prefixes such as `Alex: "…"` and save confirmed label changes atomically with `quotedPersons`. Preserve spoken words, including names inside speech. Flag ambiguous lines for review.
 - [x] Inspect the raw MongoDB record after saving and reloading. Undo an unrelated alias merge and reimport the same Discord message. The correction must persist. Verify grouping, counts, filters, permalinks, archived results, random quotes and the next daily response. Reject unauthorized edits.
@@ -363,6 +377,10 @@ In the test library, Games listed a discounted price observed in 2024. Wishlists
 **Medium priority · Frontend and Backend**
 
 **Implemented.** Both views use the same amount editor. The tests cover a full 50-target list, invalid amounts, Cancel, failed and delayed saves, conflicting changes, reloads and a region change. Quiet hours and unrelated entries remain intact. The wishlist tabs wait for pending saves so a second view cannot load a stale target mid-save.
+
+**Delivery.** “NerdHub Inbox” meant the member’s private list on the Price Alerts page. The heading is now **My Price Alerts**. Enable alerts and save to collect up to 100 recent matches. The worker checks prices every ten minutes and on save. Delivery requires a compatible, current offer at or below the target observed within 48 hours. Quiet hours apply to the website and the bot.
+
+For private Discord messages, [verify Discord](account-linking.md) in **My Profile**. Under **Wishlists → Price Alerts**, check **Enable Price Alerts** and **Send Discord DMs**, then **Save Preferences**. The [delivery service](../Services/DiscordPriceAlerts.cs) rechecks the account and current price before dispatch. The bot groups new matches in a private digest and never posts them in a channel. Existing website alerts are not replayed. Opting out, blocking delivery, disconnecting or revoking the link stops DMs while preserving web alerts and targets. Reconnecting requires fresh consent. A message already handed to Discord may still arrive.
 
 After setting a target under Deals & Overlap, I could only remove it under Price Alerts. Allow editing an existing amount directly in [Price Alerts][alerts] using the same validation and save behavior as [Deals & Overlap][deals].
 
