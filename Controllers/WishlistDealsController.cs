@@ -47,7 +47,7 @@ public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts ale
     public async Task<WatchResponse> ReadAlerts(CancellationToken token) =>
         ResponseFor(await alerts.Get(MemberKey.For(User, settings), token));
 
-    [HttpPut("alerts"), Authorize, RequestSizeLimit(16 * 1024)]
+    [HttpPut("alerts"), Authorize, RequestSizeLimit(80 * 1024)]
     public async Task<ActionResult<WatchResponse>> Save(PriceWatchEdit edit, CancellationToken token)
     {
         if (edit.Currency != region.Currency || edit.Country != region.Country)
