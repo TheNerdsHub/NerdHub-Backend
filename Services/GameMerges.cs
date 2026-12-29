@@ -189,9 +189,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
                 { "manualOwnerNames", UnionNames() },
                 { "genres", UnionVariants("genres") },
                 { "categories", UnionVariants("categories") },
-                { "platforms.windows", AnyEdition("platforms.windows") },
-                { "platforms.mac", AnyEdition("platforms.mac") },
-                { "platforms.linux", AnyEdition("platforms.linux") }
+                { "platforms", UnionSystems() }
             })
         };
         // An exact alias App ID has one matching group. Keep its price, links and
@@ -214,11 +212,20 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
         return merged;
     }
 
-    private static BsonDocument AnyEdition(string field) => new("$or", new BsonArray
-    {
-        "$" + field, new BsonDocument("$in", new BsonArray
-            { true, LibraryGame.IfMissing("variants." + field, new BsonArray()) })
-    });
+    // Combine registry-defined system IDs as well as the Steam flags. Filtering
+    // first prevents a false flag on a later edition from erasing a true one.
+    private static BsonDocument UnionSystems() => BsonDocument.Parse("""
+        { "$arrayToObject": { "$filter": {
+            "input": { "$reduce": {
+                "input": "$variants",
+                "initialValue": { "$objectToArray": { "$ifNull": ["$platforms", {}] } },
+                "in": { "$concatArrays": [
+                    "$$value", { "$objectToArray": { "$ifNull": ["$$this.platforms", {}] } }
+                ] }
+            } },
+            "cond": { "$eq": ["$$this.v", true] }
+        } } }
+        """);
 
     // Keep the same spelling as game detail. Visit the title first and its
     // editions in ID order before collapsing case-insensitive duplicates.
