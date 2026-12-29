@@ -29,6 +29,10 @@ public class CatalogCard
     public string? LibrarySource { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? ManualOwnerNames { get; set; }
+    // Only the resolved seller label belongs in the public card response.
+    [JsonIgnore]
+    public Storefront? PriceSource { get; set; }
+    [BsonIgnore]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PriceStore { get; set; }
     public PriceOverview? PriceOverview { get; set; }

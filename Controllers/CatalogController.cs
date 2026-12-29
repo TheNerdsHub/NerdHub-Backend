@@ -232,10 +232,11 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
 
     private void EnforceRegion(List<CatalogCard> cards)
     {
+        var map = platforms.Current;
         foreach (var card in cards)
         {
-            card.PartyPlay = card.PartyPlay?.Normalized(platforms.Current);
-            if (card.PriceStore != null) card.PriceStore = platforms.Current.StoreName(card.PriceStore);
+            card.PartyPlay = card.PartyPlay?.Normalized(map);
+            card.PriceStore = card.PriceSource?.Resolved(map).Name;
             var observation = card.PriceObservation;
             var (status, price) = GameOffers.DisplayPrice(observation, card.PriceOverview, card.IsFree, region);
             card.PriceOverview = price;
@@ -278,7 +279,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         ] } } }
         """)).AppendStage<GameDetails>(BsonDocument.Parse("""
         { "$set": {
-            "priceStore": "$offer.store.name", "priceExpiry": "$offer.expiry",
+            "priceExpiry": "$offer.expiry",
             "priceOverview": { "$ifNull": ["$offer.price", "$priceOverview"] },
             "priceObservation": { "$cond": ["$offer",
                 { "status": "priced", "country": "us", "checkedAt": "$usPrices.checkedAt", "observedAt": "$usPrices.checkedAt" },
@@ -381,7 +382,8 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
             { "appid", 1 }, { "name", 1 }, { "shortDescription", 1 }, { "headerImage", GameFieldSync.HeaderUrl },
             { "platformName", 1 }, { "librarySource", 1 },
             { "mergedAppIds", "$variants.appid" }, { "editionCount", ArraySize("$variants") },
-            { "matchedAppId", 1 }, { "priceExpiry", 1 }, { "priceStore", 1 }, { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 },
+            { "matchedAppId", 1 }, { "priceExpiry", 1 }, { "priceSource", "$offer.store" },
+            { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 },
             { "partyPlay", 1 }, { "editRevision", 1 },
             { "ownerCount", ownerCount },
             { "priceMissing", new BsonDocument("$cond", new BsonArray
