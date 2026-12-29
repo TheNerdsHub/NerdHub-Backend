@@ -17,7 +17,7 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
         "screenshots.image_id,screenshots.width,screenshots.height,screenshots.animated";
     private const string StoreFields = "external_games.external_game_source.name,external_games.uid,external_games.url," +
         "external_games.platform.name,external_games.countries,websites.url";
-    private const string MetadataFields = SearchFields + "," + StoreFields + "," + ImageFields +
+    private const string MetadataFields = SearchFields + ",parent_game," + StoreFields + "," + ImageFields +
         ",summary,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher";
     // IGDB's game_type IDs retain the values of the former category enum.
     private const int MainGame = 0;
@@ -73,7 +73,7 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
     }
 
     internal Task<IgdbGame[]> Stores(IEnumerable<long> ids, CancellationToken token) =>
-        Query<IgdbGame>(GamesUrl, $"fields id,{StoreFields}; where id = ({string.Join(',', ids)}); limit 200;", token);
+        Query<IgdbGame>(GamesUrl, $"fields id,game_type.type,parent_game,{StoreFields}; where id = ({string.Join(',', ids)}); limit 200;", token);
 
     private async Task<IgdbGame?> Find(long id, string fields, CancellationToken token)
     {
@@ -165,8 +165,11 @@ internal sealed record IgdbGame(long Id, string Name, string? Slug, string? Summ
     [property: JsonPropertyName("game_type")] IgdbType? GameType,
     [property: JsonPropertyName("involved_companies")] IgdbCompany[]? InvolvedCompanies,
     [property: JsonPropertyName("external_games")] IgdbListing[]? ExternalGames = null, IgdbWebsite[]? Websites = null,
-    IgdbCover[]? Artworks = null, IgdbCover[]? Screenshots = null)
+    IgdbCover[]? Artworks = null, IgdbCover[]? Screenshots = null,
+    [property: JsonPropertyName("parent_game")] long? ParentGame = null)
 {
+    internal long? ParentId => ParentGame is > 0 && ParentGame != Id ? ParentGame : null;
+
     internal Storefront[] Listings(PlatformMap map)
     {
         var products = (ExternalGames ?? []).Where(item => item.Countries is not { Length: > 0 } || item.Countries.Contains(840))

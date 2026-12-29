@@ -86,6 +86,9 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
                     {
                         if (!matches.TryGetValue(game.IgdbId ?? 0, out var match)) continue;
                         game.Storefronts = match.Listings(map);
+                        // Backfill existing editions during the normal batched IGDB lookup.
+                        game.IgdbType = match.GameType?.Type;
+                        game.IgdbParentId = match.ParentId;
                         discovered.Add(game);
                     }
                 }
@@ -150,6 +153,10 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
                             ? "providerDefaults.storefronts" : "storefronts";
                         changes.Add(updates.Set(field, game.Storefronts).Set("fieldSources.storefronts", "IGDB")
                             .Set(g => g.StorefrontsCheckedAt, clock.GetUtcNow().UtcDateTime));
+                        changes.Add(game.IgdbType is { Length: > 0 } type
+                            ? updates.Set(g => g.IgdbType, type) : updates.Unset(g => g.IgdbType));
+                        changes.Add(game.IgdbParentId.HasValue
+                            ? updates.Set(g => g.IgdbParentId, game.IgdbParentId) : updates.Unset(g => g.IgdbParentId));
                     }
                     if (offers is not null && offers.TryGetValue(game, out var current))
                         changes.Add(updates.Set(g => g.UsPrices, new UsPrices(clock.GetUtcNow().UtcDateTime, false, current)));

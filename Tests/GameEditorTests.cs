@@ -63,7 +63,7 @@ public sealed class GameEditorTests
         {
             Name = "$Foo", HeaderImage = "https://cdn.steamstatic.com/app/foo.jpg",
             LibraryGameKey = "do-not-change", LibrarySource = "GOG", ManualCover = [0], ManualPortrait = [0],
-            Notes = "Do not replace the notes", EditRevision = 5, IgdbId = 99
+            Notes = "Do not replace the notes", EditRevision = 5, IgdbId = 99, IgdbType = "Mod", IgdbParentId = 45
         });
         foreach (var key in GameFieldSync.Editable.Except(["platformName", "librarySource", "storefronts", "portraitImage"]))
         {
@@ -72,7 +72,23 @@ public sealed class GameEditorTests
             Assert.Contains("manualFields", fields["providerDefaults." + key]["$cond"][0].ToString());
         }
         foreach (var field in new[] { "manualCover", "manualPortrait", "libraryGameKey", "librarySource",
-            "notes", "igdbId", "editRevision", "partyPlay", "searchAliases", "PlaytimeByUser" })
+            "notes", "igdbId", "igdbParentId", "igdbType", "editRevision", "partyPlay", "searchAliases", "PlaytimeByUser" })
             Assert.False(fields.Contains(field));
+    }
+
+    [Fact]
+    public void IgdbMetadataRemembersModRelationshipsAndDropsStaleEvidenceWhenRelinked()
+    {
+        MongoMapping.Register();
+        var match = JsonSerializer.Deserialize<IgdbGame>(
+            """{"id":42,"name":"Mountain","game_type":{"type":"Mod"},"parent_game":7}""",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var fields = GameMetadataController.MetadataFields(match, DateTimeOffset.UnixEpoch, Map);
+        Assert.Equal("Mod", fields["igdbType"]["$literal"].AsString);
+        Assert.Equal(7, fields["igdbParentId"].AsInt64);
+        var relink = GameMetadataController.MetadataFields(match with { Id = 7, GameType = null },
+            DateTimeOffset.UnixEpoch, Map, true);
+        Assert.Equal("$$REMOVE", relink["igdbType"].AsString);
+        Assert.Equal("$$REMOVE", relink["igdbParentId"].AsString);
     }
 }

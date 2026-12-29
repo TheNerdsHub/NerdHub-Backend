@@ -117,6 +117,14 @@ public class GameDetails
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? IgdbId { get; set; }
 
+    // Evidence for manual duplicate review. An IGDB parent can also mean DLC or
+    // an expansion, so keep its type alongside it and never merge on ID alone.
+    [BsonIgnoreIfNull, JsonIgnore]
+    public string? IgdbType { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public long? IgdbParentId { get; set; }
+
     [BsonIgnoreIfNull]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ItadId { get; set; }

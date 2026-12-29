@@ -478,6 +478,8 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
     internal static BsonDocument MetadataFields(IgdbGame match, DateTimeOffset now, PlatformMap map, bool relink = false)
     {
         var fields = new BsonDocument { { "igdbId", match.Id }, { "LastModifiedTime", now.UtcDateTime.ToString("o") } };
+        fields["igdbType"] = match.GameType?.Type is { Length: > 0 } type ? LibraryGame.Literal(type) : "$$REMOVE";
+        fields["igdbParentId"] = match.ParentId is long parent ? new BsonInt64(parent) : "$$REMOVE";
         BsonValue Fill(string field) => relink ? BsonBoolean.True : GameFieldSync.Empty(field);
         void Set(string field, BsonValue value) =>
             GameFieldSync.Provider(fields, field, LibraryGame.Literal(value), "IGDB", Fill(field));
