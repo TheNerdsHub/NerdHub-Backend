@@ -263,7 +263,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
             .Project<GameDetails>(WithoutCover).ToListAsync(token);
         games.Add(requested);
         var canonical = games.FirstOrDefault(game => game.Id == root) ?? requested;
-        if (canonical != requested && requested.Appid is > 0) canonical.MatchedEdition = requested;
+        if (canonical != requested) canonical.MatchedEdition = requested;
         ApplyVariants(canonical, games.Where(game => game != canonical).OrderBy(game => game.Id).ToArray());
         return GameOffers.Describe(canonical, region, clock.GetUtcNow().UtcDateTime, platforms.Current);
     }
