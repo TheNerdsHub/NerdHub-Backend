@@ -58,10 +58,10 @@ internal sealed class PlayniteDuplicateIndex
         return left.Length >= 8 && IsCloseTitle(left, right) ? 1 : 0;
     }
 
-    private static bool IsCloseTitle(string left, string right) =>
+    internal static bool IsCloseTitle(string left, string right) =>
         IsOneEditAway(left, right) && left.Where(char.IsDigit).SequenceEqual(right.Where(char.IsDigit));
 
-    private static string Normalize(string value)
+    internal static string Normalize(string value)
     {
         var result = new StringBuilder();
         foreach (var rune in value.Replace("™", "").Normalize(NormalizationForm.FormKD).EnumerateRunes())

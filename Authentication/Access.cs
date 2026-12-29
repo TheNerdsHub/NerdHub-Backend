@@ -186,7 +186,7 @@ public static class Access
         // Match real browser routes only. Never send a member to an API endpoint,
         // another login challenge or a path interpreted differently after decoding.
         var path = value.Split('?', '#')[0];
-        if (path is "/" or "/games" or "/quotes" or "/wishlists" or "/profile" or "/admin" or "/game-night" or "/brackets")
+        if (path is "/" or "/games" or "/games/add" or "/quotes" or "/wishlists" or "/profile" or "/admin" or "/game-night" or "/brackets")
             return value;
         // Both detail routes accept MongoDB IDs. Only games also support
         // numeric Steam app IDs, with the same bounds as the detail loader.

@@ -13,6 +13,7 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Route("api/Games")]
 public sealed partial class ManualGamesController(IMongoClient client, UserMappingService users, CatalogChanges changes, GameMerges merges,
+    AccountConnections connections, IConfiguration settings,
     ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock, PlatformRegistry platforms) : ControllerBase
 {
     [Authorize(Policy = Access.Admin)]
@@ -33,8 +34,13 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxRequestBytes)]
     [RequestFormLimits(MultipartBodyLengthLimit = MaxRequestBytes)]
-    public async Task<IActionResult> Create([FromForm] ManualGameForm form, CancellationToken token)
+    public Task<IActionResult> Create([FromForm] ManualGameForm form, CancellationToken token) => CreateGame(form, token);
+
+    private async Task<IActionResult> CreateGame(NewGameForm form, CancellationToken token)
     {
+        // Only the admin action binds import identities and other owners.
+        var admin = form as ManualGameForm;
+        var createOnly = admin is null;
         var name = form.Name?.Trim();
         var platform = form.Platform?.Trim();
         var hasProvider = form.AppId.HasValue || form.IgdbId.HasValue;
@@ -42,32 +48,32 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             return BadRequest("Enter one positive Steam app ID or IGDB ID.");
         if (!hasProvider && (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(platform)))
             return BadRequest("Enter a game title and platform.");
-        if (hasProvider && new[] { form.ExistingGameId, form.LibrarySource, form.LibraryGameId }
+        if (hasProvider && new[] { admin?.ExistingGameId, admin?.LibrarySource, admin?.LibraryGameId }
             .Any(value => !string.IsNullOrWhiteSpace(value)))
             return BadRequest("Choose a metadata provider or an imported game identity.");
 
         ObjectId? existingId = null;
-        if (!string.IsNullOrWhiteSpace(form.ExistingGameId))
+        if (!string.IsNullOrWhiteSpace(admin?.ExistingGameId))
         {
-            if (!ObjectId.TryParse(form.ExistingGameId.Trim(), out var parsed))
+            if (!ObjectId.TryParse(admin.ExistingGameId.Trim(), out var parsed))
                 return BadRequest("Enter a valid NerdHub game ID.");
             existingId = parsed;
         }
 
         LibraryGame? library = null;
-        if (!string.IsNullOrWhiteSpace(form.LibrarySource) || !string.IsNullOrWhiteSpace(form.LibraryGameId))
+        if (admin != null && (!string.IsNullOrWhiteSpace(admin.LibrarySource) || !string.IsNullOrWhiteSpace(admin.LibraryGameId)))
         {
-            try { library = LibraryGame.From(form.LibrarySource ?? "", form.LibraryGameId ?? ""); }
+            try { library = LibraryGame.From(admin.LibrarySource ?? "", admin.LibraryGameId ?? ""); }
             catch (ArgumentException ex) { return BadRequest(ex.Message); }
         }
 
-        if (form.Owners.Count > MaxOwners) return BadRequest($"Add up to {MaxOwners} owners.");
+        if (admin?.Owners.Count > MaxOwners) return BadRequest($"Add up to {MaxOwners} owners.");
 
         var steamIds = new HashSet<string>(StringComparer.Ordinal);
         var manualNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var manualOwners = new List<ManualGameOwner>();
         var playtime = new Dictionary<string, UserPlaytimeData>(StringComparer.Ordinal);
-        foreach (var owner in form.Owners)
+        foreach (var owner in admin?.Owners ?? [])
         {
             var steamId = owner.SteamId?.Trim();
             var ownerName = owner.Name?.Trim();
@@ -99,9 +105,7 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             Type = "game",
             PlatformName = platform,
             ShortDescription = form.Description?.Trim(),
-            OwnedBy = new OwnedBy { SteamId = steamIds.Count > 0 ? steamIds.ToList() : null },
-            PlaytimeByUser = playtime.Count > 0 ? playtime : null,
-            ManualOwners = manualOwners.Count > 0 ? manualOwners : null
+            PlaytimeByUser = playtime.Count > 0 ? playtime : null
         };
 
         if (form.Cover is not null)
@@ -119,6 +123,9 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
                 return BadRequest(exception.Message);
             }
         }
+
+        const string duplicate = "This game is already in the library. Open the existing entry instead.";
+        if (createOnly && hasProvider && await SubmissionExists(form, token)) return Conflict(duplicate);
 
         BsonDocument? steamFields = null;
         IgdbGame? igdbMatch = null;
@@ -152,23 +159,36 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
                     await manualBlacklist.Contains(ManualGameBlacklist.Key(library?.Key, name!, platform), token)))
                 return Conflict("This game is blacklisted. Remove it from the blacklist before adding it.");
 
-            return await Save(game, library, existingId, steamFields, igdbMatch, token);
+            // Recheck after any provider lookup, serialized with competing
+            // submissions and manual imports. Never turn a duplicate into an edit.
+            if (createOnly && await SubmissionExists(form, token)) return Conflict(duplicate);
+            if (form.AddMe ?? (createOnly && User.Identity?.IsAuthenticated == true))
+            {
+                var owner = await ResolveSubmitter(token);
+                if (owner == null) return BadRequest("Sign in to add yourself as an owner.");
+                if (owner.SteamId != null) steamIds.Add(owner.SteamId);
+                else if (manualNames.Add(owner.Name)) manualOwners.Add(new(owner.Name, null));
+                if (steamIds.Count + manualOwners.Count > MaxOwners) return BadRequest($"Add up to {MaxOwners} owners.");
+            }
+            game.OwnedBy = new OwnedBy { SteamId = steamIds.Count > 0 ? steamIds.ToList() : null };
+            game.ManualOwners = manualOwners.Count > 0 ? manualOwners : null;
+            return await Save(game, library, existingId, steamFields, igdbMatch, createOnly, token);
         }
         finally { manualBlacklist.Mutations.Release(); }
     }
 
     private async Task<IActionResult> Save(GameDetails game, LibraryGame? library, ObjectId? existingId,
-        BsonDocument? steamFields, IgdbGame? igdbMatch, CancellationToken token)
+        BsonDocument? steamFields, IgdbGame? igdbMatch, bool createOnly, CancellationToken token)
     {
         if (library is not null || existingId is not null || igdbMatch is not null)
         {
             try
             {
-                var saved = await SaveLinked(game, library, existingId, steamFields, igdbMatch, token);
+                var saved = await SaveLinked(game, library, existingId, steamFields, igdbMatch, createOnly, token);
                 if (saved is null)
                     return Conflict("The game changed, is missing or has a different library ID. Refresh and try again.");
                 changes.Publish();
-                return Ok(saved);
+                return createOnly ? CreatedAtAction(nameof(Get), new { id = saved.Id.ToString() }, saved) : Ok(saved);
             }
             catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
@@ -189,10 +209,13 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
     }
 
     private async Task<GameDetails?> SaveLinked(GameDetails game, LibraryGame? library, ObjectId? existingId,
-        BsonDocument? steamFields, IgdbGame? igdbMatch, CancellationToken token)
+        BsonDocument? steamFields, IgdbGame? igdbMatch, bool createOnly, CancellationToken token)
     {
         var filters = Builders<GameDetails>.Filter;
-        var filter = existingId is ObjectId id ? filters.Eq(item => item.Id, id)
+        // A persisted MongoDB document always has an _id. The submissions
+        // route can run the provider pipeline only on a fresh upsert.
+        var filter = createOnly ? filters.Exists(item => item.Id, false)
+            : existingId is ObjectId id ? filters.Eq(item => item.Id, id)
             : igdbMatch is not null ? filters.Eq(item => item.IgdbId, igdbMatch.Id) : library!.Filter;
         var allowInsert = existingId is null;
         var fields = new BsonDocument
@@ -262,7 +285,7 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         {
             // Compare using the same Unicode rules as the form and combined detail.
             // A concurrent edit must never be silently overwritten by this addition.
-            var stored = await _games.Find(filter).Project<GameDetails>(Builders<GameDetails>.Projection
+            var stored = createOnly ? null : await _games.Find(filter).Project<GameDetails>(Builders<GameDetails>.Projection
                 .Include(item => item.ManualOwners).Include(item => item.EditRevision)).FirstOrDefaultAsync(token);
             if (stored is null)
             {
@@ -545,18 +568,23 @@ public sealed class PartyPlayEdit : VersionedEdit
     [JsonRequired] public PartyPlay? PartyPlay { get; set; }
 }
 
-public sealed class ManualGameForm
+public class NewGameForm
 {
     public int? AppId { get; set; }
     public long? IgdbId { get; set; }
     [StringLength(200)] public string? Name { get; set; }
     [StringLength(80)] public string? Platform { get; set; }
     [StringLength(4000)] public string? Description { get; set; }
+    public IFormFile? Cover { get; set; }
+    public bool? AddMe { get; set; }
+}
+
+public sealed class ManualGameForm : NewGameForm
+{
     [StringLength(24)] public string? ExistingGameId { get; set; }
     [StringLength(80)] public string? LibrarySource { get; set; }
     [StringLength(250)] public string? LibraryGameId { get; set; }
     public List<ManualOwnerForm> Owners { get; set; } = [];
-    public IFormFile? Cover { get; set; }
 }
 
 public sealed class ManualOwnerForm

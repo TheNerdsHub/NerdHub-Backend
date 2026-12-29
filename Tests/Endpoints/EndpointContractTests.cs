@@ -63,6 +63,10 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/catalog/filters", "public", 200, null },
         { "GET", "/api/Games", "admin-bot", 200, null },
         { "POST", "/api/Games/manual", "admin", 201, null },
+        { "GET", "/api/Games/submissions", "session", 200, null },
+        { "GET", "/api/Games/submissions/suggestions", "session", 200, null },
+        { "GET", "/api/Games/submissions/search", "session", 400, null },
+        { "POST", "/api/Games/submissions", "session", 201, null },
         { "POST", "/api/Games/merge", "admin", 400, "{}" },
         { "POST", "/api/Games/merge-preview", "admin", 400, "[]" },
         { "GET", "/api/Games/merge-history", "admin", 200, null },
@@ -283,6 +287,7 @@ public sealed class EndpointContractTests : IDisposable
     [InlineData("DELETE", "/api/brackets/0123456789abcdef01234567", null)]
     [InlineData("POST", "/api/Games/get-usernames", "[]")]
     [InlineData("POST", "/api/Games/manual", null)]
+    [InlineData("POST", "/api/Games/submissions", null)]
     public async Task CookieAuthenticatedWritesRequireCsrf(string method, string path, string? body)
     {
         using var client = await _host.ClientAsync(Actor.Admin, csrf: false);
@@ -297,7 +302,7 @@ public sealed class EndpointContractTests : IDisposable
         string mediaType = "application/json")
     {
         using var request = new HttpRequestMessage(new HttpMethod(method), path);
-        if (method == "POST" && path == "/api/Games/manual")
+        if (method == "POST" && path is "/api/Games/manual" or "/api/Games/submissions")
             request.Content = new MultipartFormDataContent
             {
                 { new StringContent("Fixture game"), "Name" },

@@ -8,6 +8,7 @@ public class SessionReturnTests
     [InlineData("/quotes?quote=123#card")]
     [InlineData("/games?owners=123&genres=Space%20Wars")]
     [InlineData("/games/550#achievements")]
+    [InlineData("/games/add")]
     [InlineData("/games/2147483647?tab=details#content")]
     [InlineData("/games/abcdefABCDEF012345678912")]
     [InlineData("/admin?section=games")]
