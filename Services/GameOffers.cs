@@ -121,9 +121,12 @@ internal static class GameOffers
             .ToDictionary(item => map.StoreKey(item.Name, item.StoreId));
         foreach (var offer in ByStore(observations, map))
         {
-            if (offer.StoreId == "steam" && game.Appid > 0 && map.ById("steam") is { Store: true } steam)
-                Add(new Storefront(offer.Store, game.Appid.ToString(), offer.Url, steam.Order)
-                    { Group = steam.Group!, StoreId = steam.Id, Source = "Steam" }, offer);
+            if (offer.StoreId == "steam" && game.Appid > 0)
+            {
+                var steam = map.ById("steam");
+                Add(new Storefront(offer.Store, game.Appid.ToString(), SteamUrl(game.Appid.Value), steam?.Order ?? 0)
+                    { Group = steam?.Group ?? "", StoreId = "steam", Source = "Steam" }, offer);
+            }
             else if (stores.TryGetValue(map.StoreKey(offer.Store, offer.StoreId), out var store))
                 Add(store, offer);
         }

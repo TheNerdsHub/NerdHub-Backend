@@ -26,7 +26,10 @@ internal static class GameCover
         var height = codec.Info.Height;
         if (expectedMime != null && expectedMime != "image/" + codec.EncodedFormat.ToString().ToLowerInvariant())
             throw new InvalidDataException("The image format does not match its content type.");
-        if (allowedDimensions != null && !allowedDimensions.Contains(FormattableString.Invariant($"{width}x{height}")))
+        var swapsAxes = codec.EncodedOrigin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop
+            or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+        if (allowedDimensions != null && (swapsAxes ||
+            !allowedDimensions.Contains(FormattableString.Invariant($"{width}x{height}"))))
             throw new InvalidDataException("The image has the wrong dimensions for this slot.");
         if (width is < 1 or > MaxInputSide || height is < 1 or > MaxInputSide || (long)width * height > MaxPixels)
             throw new InvalidDataException("Cover images must be under 8,193 pixels per side and at most 24 megapixels.");
@@ -39,8 +42,6 @@ internal static class GameCover
             throw new InvalidDataException("The cover image could not be decoded.");
 
         token.ThrowIfCancellationRequested();
-        var swapsAxes = codec.EncodedOrigin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop
-            or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
         var orientedWidth = swapsAxes ? height : width;
         var orientedHeight = swapsAxes ? width : height;
         var scale = Math.Min(1f, (float)maxOutputSide / Math.Max(orientedWidth, orientedHeight));

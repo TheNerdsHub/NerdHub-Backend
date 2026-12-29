@@ -6,6 +6,15 @@ namespace NerdHub.Models;
 /// property to an edition never adds it to the public detail response.</summary>
 public sealed class GameDetailResponse(GameDetails game, bool includeOwners = false)
 {
+    // Discord joins the collapsed Steam IDs to the labels supplied by the
+    // lookup. Exclude unmapped IDs, manual names and activity from the bot even
+    // when the merge resolver has loaded every edition's owner information.
+    private OwnedBy? LinkedOwners { get; init; }
+    internal static GameDetailResponse ForBot(GameDetails game, IReadOnlyCollection<string> linkedIds) => new(game)
+    {
+        LinkedOwners = linkedIds.Count > 0 ? new OwnedBy { SteamId = [.. linkedIds] } : null
+    };
+
     public int OwnerCount => (game.OwnedBy?.SteamId?.Count ?? 0) + (game.ManualOwners?.Count ?? 0);
     private GameDetails Selected => game.MatchedEdition ?? game;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -102,7 +111,7 @@ public sealed class GameDetailResponse(GameDetails game, bool includeOwners = fa
     public Ratings? Ratings => Selected.Ratings;
     public string LastModifiedTime => Selected.LastModifiedTime;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public OwnedBy? OwnedBy => includeOwners ? game.OwnedBy : null;
+    public OwnedBy? OwnedBy => includeOwners ? game.OwnedBy : LinkedOwners;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, UserPlaytimeData>? PlaytimeByUser => includeOwners ? game.PlaytimeByUser : null;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

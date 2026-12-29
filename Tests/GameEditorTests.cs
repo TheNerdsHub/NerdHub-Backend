@@ -98,4 +98,44 @@ public sealed class GameEditorTests
         Assert.Equal("$$REMOVE", relink["igdbType"].AsString);
         Assert.Equal("$$REMOVE", relink["igdbParentId"].AsString);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IgdbArtworkRecordsTheSupplyingGameForBothSlotsAndTheirRestorableDefaults(bool relink)
+    {
+        var match = JsonSerializer.Deserialize<IgdbGame>("""
+            {"id":42,"name":"Sky","cover":{"image_id":"co123","width":600,"height":900},
+             "artworks":[{"image_id":"ar123","width":920,"height":430}]}
+            """, JsonSerializerOptions.Web)!;
+        var fields = GameMetadataController.MetadataFields(match, DateTimeOffset.UnixEpoch, Map, relink);
+        foreach (var (slot, imageId) in new[] { ("headerArt", "ar123"), ("portraitArt", "co123") })
+        {
+            var active = fields[slot]["$cond"][1]["$literal"].AsBsonDocument;
+            Assert.Equal(active, fields["providerDefaults." + slot]["$cond"][1]["$literal"].AsBsonDocument);
+            var credit = BsonSerializer.Deserialize<ImageCredit>(active);
+            Assert.Equal(imageId, credit.ImageId);
+            Assert.Equal(match.Id, credit.IgdbId);
+            Assert.Equal(match.Id, JsonSerializer.SerializeToElement(credit, JsonSerializerOptions.Web).GetProperty("igdbId").GetInt64());
+        }
+    }
+
+    [Fact]
+    public void AChangedMatchDoesNotSupplyAMissingArtworkOriginOrChangePublicCredits()
+    {
+        var stored = new BsonDocument
+        {
+            { "igdbId", 42L },
+            { "headerArt", new BsonDocument { { "source", "IGDB artwork" }, { "imageId", "ar123" }, { "width", 920 }, { "height", 430 } } },
+            { "portraitArt", new ImageCredit("IGDB cover", "co123", 600, 900) { IgdbId = 7 }.ToBsonDocument() }
+        };
+        var game = BsonSerializer.Deserialize<GameDetails>(stored);
+        Assert.Null(game.HeaderArt!.IgdbId);
+        Assert.False(game.HeaderArt.ToBsonDocument().Contains("igdbId"));
+        Assert.False(JsonSerializer.SerializeToElement(game.HeaderArt, JsonSerializerOptions.Web).TryGetProperty("igdbId", out _));
+        Assert.Equal(7, game.PortraitArt!.IgdbId);
+        var detail = new GameDetailResponse(game);
+        Assert.Null(detail.HeaderCredit);
+        Assert.Null(detail.PortraitCredit);
+    }
 }

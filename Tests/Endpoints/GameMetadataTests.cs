@@ -306,6 +306,8 @@ public sealed class GameMetadataTests
         var fields = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(EndpointHost.RenderArgs(host.Games))
             .AsBsonArray[0]["$set"].AsBsonDocument;
         Assert.Equal(81, fields["appid"].AsInt32);
+        Assert.Equal("$$REMOVE", fields["itadId"].AsString);
+        Assert.Equal("$$REMOVE", fields["usPrices"].AsString);
         Assert.Equal("Steam description", fields["shortDescription"]["$cond"][1]["$literal"].AsString);
         Assert.Contains("$ownedBy.libraryOwners", fields["ownedBy"].ToString());
         Assert.Contains("$platformName", fields["ownedBy"].ToString());
@@ -373,7 +375,52 @@ public sealed class GameMetadataTests
         Assert.Equal("$headerImage", fields["headerImage"]["$cond"][2].AsString);
         Assert.Equal("2000-01-01", fields["releaseDate"]["$cond"][1]["$literal"]["date"].AsString);
         Assert.Equal("$name", fields["name"]["$cond"][2].AsString);
+        foreach (var listField in new[] { "genres", "developers", "publishers" })
+        {
+            var conditions = fields[listField]["$cond"][0]["$and"];
+            Assert.Contains("$manualFields", conditions[1].ToString());
+            var empty = conditions[2]["$in"];
+            Assert.Equal("$" + listField, empty[0]["$ifNull"][0].AsString);
+            Assert.Empty(empty[1][1].AsBsonArray);
+        }
         Assert.False(fields.Contains("ownedBy"));
+    }
+
+    [Theory]
+    [InlineData("123", false)]
+    [InlineData("456", true)]
+    public async Task RefreshingTheSameIgdbIdDropsPricesOnlyForAReplacedProduct(string product, bool replaced)
+    {
+        using var igdb = new FixtureIgdb();
+        using var host = new EndpointHost(igdb: igdb);
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var game = new GameDetails
+        {
+            IgdbId = 42, EditRevision = 1, ItadId = "old-price-id",
+            Storefronts = [new("GOG", product, null, 2) { StoreId = "gog", ProviderSource = "GOG" }],
+            StorefrontsCheckedAt = DateTime.UnixEpoch, UsPrices = new(DateTime.UnixEpoch, false, [])
+        };
+        EndpointHost.Find(host.Games, game);
+        host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+                It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        var target = $"/api/Games/metadata/by-id/{game.Id}/igdb";
+        using var response = await admin.PostAsJsonAsync(target + "-preview",
+            new { igdbId = 42, expectedRevision = 1, expectedRootId = game.Id.ToString() });
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<JsonElement>();
+        using var saved = await admin.PostAsJsonAsync(target,
+            new { igdbId = 42, previewToken = preview.GetProperty("previewToken").GetString() });
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        var write = Assert.Single(host.Games.Invocations, call => call.Method.Name == "UpdateOneAsync");
+        var args = EndpointHost.RenderArgs(host.Games);
+        var filter = ((FilterDefinition<GameDetails>)write.Arguments[0]).Render(args);
+        Assert.Equal(game.ItadId, filter["itadId"].AsString);
+        Assert.Equal(DateTime.UnixEpoch, filter["storefrontsCheckedAt"].ToUniversalTime());
+        Assert.Equal(DateTime.UnixEpoch, filter["usPrices.checkedAt"].ToUniversalTime());
+        var fields = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(args).AsBsonArray[0]["$set"].AsBsonDocument;
+        Assert.Equal(replaced, fields.Contains("itadId"));
+        Assert.Equal(replaced, fields.Contains("usPrices"));
     }
 
     [Fact]
@@ -459,6 +506,8 @@ public sealed class GameMetadataTests
                 Content = new StringContent("""
                     [{"id":42,"name":"Offline Racer","slug":"offline-racer","summary":"A racing game.",
                       "first_release_date":946684800,"cover":{"image_id":"co123"},
+                      "external_games":[{"external_game_source":{"id":5,"name":"GOG"},"uid":"123"}],
+                      "involved_companies":[{"company":{"id":1,"name":"Studio"},"developer":true,"publisher":true}],
                       "genres":[{"id":10,"name":"Racing"}],"platforms":[{"id":6,"name":"PC"}]}]
                     """)
             };

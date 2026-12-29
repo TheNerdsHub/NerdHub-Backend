@@ -18,11 +18,14 @@ namespace NerdHub.Services
         private readonly SteamStoreRegion _region;
         private readonly GameMerges _merges;
         private readonly PlatformRegistry _platforms;
+        private readonly SteamIgdbQueue _igdbQueue;
+        private readonly SemaphoreSlim _mutations;
         private static readonly JsonSerializerOptions SteamJsonOptions = SteamJson.Options;
 
         public SteamService(IMongoClient client, ILogger<SteamService> logger,
             IProgressTracker progressTracker, IHttpClientFactory httpClientFactory, SteamHttp http,
-            SteamStoreRegion region, GameMerges merges, PlatformRegistry platforms)
+            SteamStoreRegion region, GameMerges merges, PlatformRegistry platforms, SteamIgdbQueue igdbQueue,
+            ManualGameBlacklist blacklist)
         {
             _logger = logger;
             _progressTracker = progressTracker;
@@ -31,6 +34,8 @@ namespace NerdHub.Services
             _region = region;
             _merges = merges;
             _platforms = platforms;
+            _igdbQueue = igdbQueue;
+            _mutations = blacklist.Mutations;
             var database = client.GetDatabase("NH-Games");
             _games = database.GetCollection<GameDetails>("games");
             _blacklistedAppIdsCollection = database.GetCollection<BlacklistedAppId>("appBlacklist");
@@ -43,14 +48,26 @@ namespace NerdHub.Services
                 Builders<BlacklistedAppId>.Filter.Eq(entry => entry.AppId, id),
                 Builders<BlacklistedAppId>.Update.SetOnInsert(entry => entry.LastModifiedTime, now))
                 { IsUpsert = true });
-            var result = await _blacklistedAppIdsCollection.BulkWriteAsync(writes,
-                new BulkWriteOptions { IsOrdered = false }, token);
-            return result.Upserts.Count;
+            // Keep a blacklist change from landing between a provider match's
+            // final eligibility check and its write in this process.
+            await _mutations.WaitAsync(token);
+            try
+            {
+                var result = await _blacklistedAppIdsCollection.BulkWriteAsync(writes,
+                    new BulkWriteOptions { IsOrdered = false }, token);
+                return result.Upserts.Count;
+            }
+            finally { _mutations.Release(); }
         }
 
-        public Task RemoveFromBlacklistAsync(int appId, CancellationToken token) =>
-            _blacklistedAppIdsCollection.DeleteOneAsync(entry => entry.AppId == appId, token);
+        public async Task RemoveFromBlacklistAsync(int appId, CancellationToken token)
+        {
+            await _mutations.WaitAsync(token);
+            try { await _blacklistedAppIdsCollection.DeleteOneAsync(entry => entry.AppId == appId, token); }
+            finally { _mutations.Release(); }
+        }
 
+        // The matcher and editor already hold this semaphore when rechecking.
         public async Task<HashSet<int>> GetBlacklistAsync(CancellationToken token) =>
             (await _blacklistedAppIdsCollection.Find(_ => true).Project(entry => entry.AppId).ToListAsync(token)).ToHashSet();
 
@@ -64,13 +81,22 @@ namespace NerdHub.Services
                 !json.RootElement.TryGetProperty(appId.ToString(System.Globalization.CultureInfo.InvariantCulture), out var raw))
                 return (null, false);
             if (SteamPrices.StoreLookupFailed(json.RootElement, appId)) return (null, true);
+            if (raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("data", out var data) ||
+                data.ValueKind != JsonValueKind.Object) return (null, false);
             var envelope = raw.Deserialize<SteamAppDetailsEnvelope>(SteamJsonOptions);
-            if (envelope?.Success != true || envelope.Data is null) return (null, false);
+            if (envelope?.Success != true || envelope.Data is not { } details || string.IsNullOrWhiteSpace(details.Name))
+                return (null, false);
+            var suppliedId = details.SteamAppId.HasValue || data.TryGetProperty("steam_appid", out _);
+            if (suppliedId && details.SteamAppId != appId) return (null, false);
 
-            var game = envelope.Data.ToGameDetails();
+            var game = details.ToGameDetails(data);
             game.Appid = appId;
+            // A title-only response says nothing about pricing. An explicit
+            // is_free flag distinguishes free from unavailable when no price is listed.
+            if (!game.IsFree.HasValue && !data.TryGetProperty("price_overview", out _)) return (game, false);
             var (price, status) = SteamPrices.Read(json.RootElement, appId, game.IsFree == true, _region.Currency);
             game.PriceOverview = price;
+            if (status == PriceObservation.Priced) game.IsFree ??= false;
             var observed = DateTime.UtcNow;
             game.PriceObservation = new PriceObservation(status, status == PriceObservation.Failed ? null : _region.Country,
                 observed, status == PriceObservation.Failed ? null : observed);
@@ -93,6 +119,7 @@ namespace NerdHub.Services
         {
             var blacklist = await GetBlacklistAsync(token);
             var result = new UpdateGamePricesResult { TotalGamesCount = ids.Count };
+            var saved = new List<int>();
             using var client = _httpClientFactory.CreateClient("steam");
             foreach (var id in ids)
             {
@@ -112,7 +139,11 @@ namespace NerdHub.Services
                     else
                     {
                         var (game, storeLookupFailed) = await UpdateGameInfoAsync(id, operationId, blacklist, client, token, pendingOnly);
-                        if (game is not null) result.UpdatedGamesCount++;
+                        if (game is not null)
+                        {
+                            result.UpdatedGamesCount++;
+                            saved.Add(id);
+                        }
                         else
                         {
                             result.FailedGamesCount++;
@@ -127,16 +158,27 @@ namespace NerdHub.Services
                     result.FailedGamesCount++;
                     result.FailedAppIds.Add(id);
                 }
+                if (saved.Count == SteamIgdbQueue.BatchSize)
+                {
+                    await _igdbQueue.AfterCommit(saved, token, blacklist);
+                    saved.Clear();
+                }
                 var processed = result.UpdatedGamesCount + result.FailedGamesCount + result.SkippedGamesCount;
                 _progressTracker.SetProgress(operationId, 99 * processed / ids.Count, "Updating game metadata",
                     $"Processed {processed} of {ids.Count} Steam games.");
             }
+            if (saved.Count > 0) await _igdbQueue.AfterCommit(saved, token, blacklist);
             return result;
         }
 
-        public async Task<GameDetails?> UpdateGameInfoAsync(int appId, CancellationToken token = default) =>
-            (await UpdateGameInfoAsync(appId, Guid.NewGuid().ToString(), await GetBlacklistAsync(token),
-                _httpClientFactory.CreateClient("steam"), token)).Game;
+        public async Task<GameDetails?> UpdateGameInfoAsync(int appId, CancellationToken token = default)
+        {
+            var blacklist = await GetBlacklistAsync(token);
+            using var client = _httpClientFactory.CreateClient("steam");
+            var (game, _) = await UpdateGameInfoAsync(appId, Guid.NewGuid().ToString(), blacklist, client, token);
+            if (game is not null) await _igdbQueue.AfterCommit([appId], token, blacklist);
+            return game;
+        }
 
         private async Task<(GameDetails? Game, bool StoreLookupFailed)> UpdateGameInfoAsync(int appId, string operationId, HashSet<int> blacklist,
             HttpClient client, CancellationToken token, bool pendingOnly = false)
@@ -184,31 +226,27 @@ namespace NerdHub.Services
         internal static BsonDocument MetadataFields(GameDetails game)
         {
             var document = game.ToBsonDocument();
-            document.Remove("_id");
-            document.Remove("appid");
-            document.Remove("ownedBy");
-            document.Remove("ownerLinks");
-            document.Remove("searchAliases");
-            document.Remove("PlaytimeByUser");
-            document.Remove("partyPlay");
-            if (game.PriceObservation?.Status == PriceObservation.Failed)
+            var supplied = game.SuppliedMetadataFields ?? SteamMapping.MetadataFields;
+            var fields = new BsonDocument(document.Elements
+                .Where(element => supplied.Contains(element.Name) && element.Name is not ("priceOverview" or "isFree"))
+                .Select(element => new BsonElement(element.Name, LibraryGame.Literal(element.Value))));
+            fields["LastModifiedTime"] = LibraryGame.Literal(game.LastModifiedTime);
+
+            // Ownership sync can buffer metadata while later price requests commit.
+            // Compare on the server so all three price fields move together.
+            if (game.PriceObservation is { Status: PriceObservation.Priced or PriceObservation.Free or
+                    PriceObservation.Unavailable } observation)
             {
-                document.Remove("priceOverview");
-                document.Remove("priceObservation");
+                var newer = new BsonDocument("$gt", new BsonArray
+                    { "$priceObservation.checkedAt", new BsonDateTime(observation.CheckedAt) });
+                foreach (var key in new[] { "priceObservation", "priceOverview", "isFree" })
+                    fields[key] = GameFieldSync.When(newer, "$" + key, LibraryGame.Literal(document[key]));
             }
 
-            var fields = new BsonDocument(document.Elements.Select(element =>
-                new BsonElement(element.Name, LibraryGame.Literal(element.Value))));
-            // Steam has no authority over independent library, upload, or override state.
-            foreach (var local in new[] { "librarySource", "libraryGameKey", "platformName", "notes", "manualFields",
-                "manualPlaytimeMinutes", "manualOwners", "manualCover", "manualPortrait", "portraitImage", "portraitArt",
-                "fieldSources", "providerDefaults", "headerArt", "storefronts", "storefrontsCheckedAt", "usPrices",
-                "igdbPlatforms", "excludedStoreIds",
-                "itadId", "igdbId", "igdbType", "igdbParentId", "editRevision", "ignoreSteamMatch", "steamMatchIgnoredAt" })
-                fields.Remove(local);
             // A missing header in a partial response must never erase working artwork.
             if (string.IsNullOrWhiteSpace(game.HeaderImage)) fields.Remove("headerImage");
             if (string.IsNullOrWhiteSpace(game.Name)) fields.Remove("name");
+            if (string.IsNullOrWhiteSpace(game.Type)) fields.Remove("type");
             foreach (var field in GameFieldSync.Editable)
                 if (fields.TryGetValue(field, out var value))
                     GameFieldSync.Provider(fields, field, value, "Steam");

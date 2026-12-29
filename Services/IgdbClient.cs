@@ -66,20 +66,28 @@ public sealed partial class IgdbClient(IHttpClientFactory clients, IConfiguratio
     internal Task<IgdbGame?> Art(long id, CancellationToken token) =>
         Find(id, "id,name,cover.image_id," + ImageFields, token);
 
-    internal Task<IgdbGame[]> ArtBatch(IEnumerable<long> ids, CancellationToken token)
-    {
-        var selected = ids.Distinct().Take(20).ToArray();
-        if (selected.Length == 0) return Task.FromResult(Array.Empty<IgdbGame>());
-        var filter = string.Join(',', selected.Select(id => id.ToString(CultureInfo.InvariantCulture)));
-        return Query<IgdbGame>(GamesUrl, $"fields id,name,cover.image_id,{ImageFields}; where id = ({filter}); limit 20;", token);
-    }
+    internal Task<IgdbGame[]> ArtBatch(IEnumerable<long> ids, CancellationToken token) =>
+        GameBatch(ids, $"id,name,cover.image_id,{ImageFields}", 20, token);
 
-    internal Task<IgdbGame[]> Stores(IEnumerable<long> ids, CancellationToken token)
+    internal Task<IgdbGame[]> Stores(IEnumerable<long> ids, CancellationToken token) =>
+        GameBatch(ids, $"id,game_type.type,parent_game,platforms.name,{StoreFields}", 200, token);
+
+    // Consumers index these results by edition. Missing games are left alone.
+    // A duplicate or foreign ID makes the response unsafe to apply.
+    private async Task<IgdbGame[]> GameBatch(IEnumerable<long> ids, string fields, int limit, CancellationToken token)
     {
-        var filter = string.Join(',', ids.Where(id => id > 0).Distinct().Select(id => id.ToString(CultureInfo.InvariantCulture)));
-        if (filter.Length == 0) return Task.FromResult(Array.Empty<IgdbGame>());
-        return Query<IgdbGame>(GamesUrl,
-            $"fields id,game_type.type,parent_game,platforms.name,{StoreFields}; where id = ({filter}); limit 200;", token);
+        var games = new List<IgdbGame>();
+        foreach (var batch in ids.Where(id => id > 0).Distinct().Chunk(limit))
+        {
+            var filter = string.Join(',', batch.Select(id => id.ToString(CultureInfo.InvariantCulture)));
+            var rows = await Query<IgdbGame>(GamesUrl,
+                FormattableString.Invariant($"fields {fields}; where id = ({filter}); limit {limit};"), token);
+            var expected = batch.ToHashSet();
+            if (rows.Any(game => !expected.Remove(game.Id)))
+                throw new IgdbUnavailableException("IGDB returned inconsistent game IDs. Try again shortly.", new JsonException());
+            games.AddRange(rows);
+        }
+        return [.. games];
     }
 
     private async Task<IgdbGame?> Find(long id, string fields, CancellationToken token)
@@ -143,8 +151,25 @@ public sealed partial class IgdbClient(IHttpClientFactory clients, IConfiguratio
         request.Content = new StringContent(query);
         using var result = await client.SendAsync(request, token);
         result.EnsureSuccessStatusCode();
-        return await result.Content.ReadFromJsonAsync<T[]>(token) ?? [];
+        var rows = await result.Content.ReadFromJsonAsync<T[]>(token);
+        if (rows == null || rows.Any(row => row switch
+        {
+            null => true,
+            IgdbGame game => InvalidGame(game),
+            IgdbSearchGroup group => group.Result?.Any(InvalidGame) == true,
+            _ => false
+        })) throw new JsonException("Invalid IGDB result array.");
+        return rows;
     }
+
+    private static bool InvalidGame(IgdbGame? game) => game == null ||
+        game.Genres?.Any(genre => genre == null || string.IsNullOrWhiteSpace(genre.Name)) == true ||
+        game.InvolvedCompanies?.Any(row => row == null) == true ||
+        game.Platforms?.Any(row => row == null) == true ||
+        game.ExternalGames?.Any(row => row == null) == true ||
+        game.Websites?.Any(row => row == null) == true ||
+        game.Artworks?.Any(row => row == null) == true ||
+        game.Screenshots?.Any(row => row == null) == true;
 
     private sealed record IgdbToken(
         [property: JsonPropertyName("access_token")] string AccessToken,

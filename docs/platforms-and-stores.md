@@ -4,6 +4,10 @@ Use **Admin → Platforms & Stores** to manage names, aliases and picker choices
 The same configuration drives the catalog, Party Play, Game Night, My Profile,
 Discord game filters, price matching and merge suggestions.
 
+## Populate games
+
+Run **Match Steam Games to IGDB** in this panel to fill missing associations by Steam App ID. Then choose **All IGDB matches → Refresh Platform & Storefront Availability** to cover older links. Both tasks support schedules. **Review Steam Games for IGDB** takes you to the [edition review queue](metadata-flow.md#steam-matching-and-review). Use **Needs Review** in this panel for unfamiliar platform labels and aliases.
+
 ## First upgrade
 
 On first start, NerdHub creates the `registry` document in

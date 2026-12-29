@@ -55,8 +55,8 @@ public sealed class UpdateJobsController(UpdateJobs jobs, IgdbClient igdb) : Con
         if (job is null) return NotFound();
         var plan = UpdateRecovery.Plan(job);
         if (plan.Count == 0) return Conflict("Only failed, partial or cancelled runs can be retried.");
-        if (job.Kind == UpdateJobKind.Availability && !igdb.Enabled)
-            return Problem(UpdateJobRequest.IgdbRequired, statusCode: StatusCodes.Status503ServiceUnavailable);
+        if (!igdb.Enabled && UpdateJobRequest.IgdbRequirement(job.Kind) is { } error)
+            return Problem(error, statusCode: StatusCodes.Status503ServiceUnavailable);
         var ids = new List<string>();
         foreach (var item in plan) ids.Add(await jobs.EnqueueAsync(item, token));
         return Accepted(new { operationIds = ids });

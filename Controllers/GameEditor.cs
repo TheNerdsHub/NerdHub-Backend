@@ -59,6 +59,7 @@ public sealed partial class ManualGamesController
         {
             rootId = state.Root(gameId).ToString(), edition = new GameDetailResponse(game, includeOwners: true),
             manualFields = game.ManualFields ?? [], sources = game.FieldSources ?? [], defaults, excludedStoreIds, storeLinksCleared,
+            steamIgdbStatus = game.SteamIgdbReviewStatus, game.SteamIgdbCandidates,
             game.HeaderArt, game.PortraitArt, igdbEnabled = igdb.Enabled, steamGridDbEnabled = steamGrid.Enabled
         });
     }
@@ -118,7 +119,8 @@ public sealed partial class ManualGamesController
                     if (item == null || slot == "portrait" && item.Source != GameArtwork.Cover && item.Width >= item.Height)
                         throw new InvalidDataException("This image is no longer available for the selected slot. Review the alternatives again.");
                     fields[field] = LibraryGame.Literal(item.Url);
-                    fields[credit] = LibraryGame.Literal(new ImageCredit(item.Source, item.ImageId, item.Width, item.Height).ToBsonDocument());
+                    var origin = new ImageCredit(item.Source, item.ImageId, item.Width, item.Height) { IgdbId = image.IgdbId };
+                    fields[credit] = LibraryGame.Literal(origin.ToBsonDocument());
                     break;
                 default: throw new InvalidDataException("Choose an upload, a provider image, or remove the image.");
             }

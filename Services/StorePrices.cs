@@ -34,6 +34,7 @@ internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, I
         }
         var projection = Builders<GameDetails>.Projection.Include(g => g.Appid).Include(g => g.IgdbId)
             .Include(g => g.Storefronts).Include(g => g.StorefrontsCheckedAt).Include(g => g.ItadId)
+            .Include(g => g.SteamIgdbStatus).Include(g => g.SteamIgdbConflictAt).Include(g => g.ItadProducts)
             .Include(g => g.ManualFields).Include("providerDefaults.storefronts");
         if (prices is not null) projection = projection.Include("usPrices.checkedAt").Include("usPrices.stale");
         var total = checked((int)await _games.CountDocumentsAsync(candidates, cancellationToken: token));
@@ -66,14 +67,17 @@ internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, I
             if (batch.Length == 0) continue;
             var writes = new List<WriteModel<GameDetails>>();
             var updates = Builders<GameDetails>.Update;
-            var discovered = new Dictionary<GameDetails, IgdbGame>();
+            var discovered = new Dictionary<GameDetails, (IgdbGame Match, IgdbDiscovery? Discovery)>();
+            var products = new Dictionary<GameDetails, PriceProductState>();
+            bool Replaced(GameDetails game) => products.GetValueOrDefault(game)?.Replaced == true;
             // Human-entered links never supply product IDs to automated price lookups.
             foreach (var game in batch) game.Storefronts = Storefront.ProviderLinks(game);
             var discoveryFailed = false;
             // Editions can share an IGDB ID but have independent refresh times.
             // Deduplicate the request without widening which editions it updates.
             var due = batch.Where(g => g.IgdbId > 0 && (prices is null ? g.Appid is not > 0 :
-                g.StorefrontsCheckedAt == null || g.StorefrontsCheckedAt < discoveryCutoff)).ToHashSet();
+                (g.StorefrontsCheckedAt == null || g.StorefrontsCheckedAt < discoveryCutoff) &&
+                (g.SteamIgdbConflictAt == null || g.SteamIgdbConflictAt < discoveryCutoff))).ToHashSet();
             if (igdb.Enabled && due.Count > 0)
             {
                 try
@@ -84,8 +88,11 @@ internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, I
                     foreach (var game in due)
                     {
                         if (!matches.TryGetValue(game.IgdbId ?? 0, out var match)) continue;
-                        game.Storefronts = match.Listings(map);
-                        discovered.Add(game, match);
+                        var discovery = Discover(game, match, map);
+                        discovered.Add(game, (match, discovery));
+                        if (discovery == null) continue;
+                        if (game.Appid is not > 0) products[game] = PriceProductState.Compare(game, discovery.Listings, map);
+                        game.Storefronts = discovery.Listings;
                     }
                 }
                 catch (IgdbUnavailableException error)
@@ -97,11 +104,11 @@ internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, I
             }
 
             Report("IsThereAnyDeal");
-            var pending = batch.Where(g => g.ItadId is null && (g.Appid > 0 ||
+            var pending = batch.Where(g => (g.ItadId is null || Replaced(g)) && (g.Appid > 0 ||
                 g.Storefronts?.Any(s => map.ById(s.Resolved(map).StoreId)?.PriceLookup == true && s.ProductId != null) == true)).ToArray();
             var resolved = new Dictionary<GameDetails, Guid>();
             foreach (var game in batch)
-                if (Guid.TryParse(game.ItadId, out var id)) resolved[game] = id;
+                if (!Replaced(game) && Guid.TryParse(game.ItadId, out var id)) resolved[game] = id;
             var lookupFailed = stopped;
             Dictionary<GameDetails, StoreOffer[]>? offers = null;
             if (!stopped)
@@ -112,7 +119,7 @@ internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, I
                     {
                         lookupFailed = true;
                         shops ??= await client.GetFromJsonAsync<Shop[]>("service/shops/v1?country=US", token);
-                        if (shops is not { Length: > 0 }) throw new JsonException();
+                        if (shops is not { Length: > 0 } || shops.Any(shop => shop is null)) throw new JsonException();
                         foreach (var pair in await Resolve(client, pending, shops, blocked, map, token))
                             resolved.Add(pair.Key, pair.Value);
                         lookupFailed = false;
@@ -134,28 +141,41 @@ internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, I
             foreach (var game in batch)
             {
                 var changes = new List<UpdateDefinition<GameDetails>>();
-                if (game.ItadId is null && resolved.TryGetValue(game, out var id))
+                var matchedId = resolved.TryGetValue(game, out var id);
+                var changedId = Replaced(game) &&
+                    (!matchedId || !Guid.TryParse(game.ItadId, out var previous) || previous != id);
+                if ((game.ItadId is null || changedId) && matchedId)
                     changes.Add(updates.Set(g => g.ItadId, id.ToString()));
+                else if (changedId)
+                    changes.Add(updates.Unset(g => g.ItadId).Unset(g => g.ItadProducts));
                 else if ((lookupFailed && pending.Contains(game)) || (discoveryFailed && due.Contains(game)))
                     failed++;
+                if (matchedId && game.Appid is not > 0 && (game.ItadId == null || products.ContainsKey(game)))
+                {
+                    var evidence = products.GetValueOrDefault(game) ?? PriceProductState.Compare(game, game.Storefronts ?? [], map);
+                    if (evidence.Products.Count > 0) changes.Add(updates.Set(g => g.ItadProducts, evidence.Products));
+                }
                 if ((lookupFailed && pending.Contains(game)) || (discoveryFailed && due.Contains(game)) ||
                     (getPrices && offers is null && resolved.ContainsKey(game))) failures.Add(game.Id.ToString());
 
                 if (prices is not null)
                 {
-                    if (discovered.TryGetValue(game, out var match))
-                        changes.Add(DiscoveryUpdate(game, match, game.Storefronts!, clock.GetUtcNow().UtcDateTime));
+                    if (discovered.TryGetValue(game, out var refresh))
+                        changes.Add(DiscoveryUpdate(game, refresh.Match, refresh.Discovery, clock.GetUtcNow().UtcDateTime));
                     if (offers is not null && offers.TryGetValue(game, out var current))
                         changes.Add(updates.Set(g => g.UsPrices, new UsPrices(clock.GetUtcNow().UtcDateTime, false, current)));
+                    else if (changedId)
+                        changes.Add(updates.Unset(g => g.UsPrices));
                     else if (game.UsPrices is { Stale: false })
                         changes.Add(updates.Set("usPrices.stale", true));
                 }
                 if (changes.Count == 0) continue;
                 var identity = Identity(game);
+                if (discovered.ContainsKey(game) || game.Appid is not > 0 && game.ItadId is null)
+                    identity &= DiscoveryGuard(game);
                 if (prices != null)
                 {
                     identity &= filters.Eq("usPrices.checkedAt", game.UsPrices?.CheckedAt);
-                    if (discovered.ContainsKey(game)) identity &= DiscoveryGuard(game);
                     changes.Add(updates.Set("storeWriteId", marker));
                 }
                 writes.Add(new UpdateOneModel<GameDetails>(identity, updates.Combine(changes)));
@@ -268,10 +288,22 @@ internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, I
     internal async Task<Dictionary<GameDetails, StoreOffer[]>> Fetch(HttpClient client,
         Dictionary<GameDetails, Guid> resolved, PlatformMap map, CancellationToken token)
     {
-        var quotes = resolved.Count == 0 ? [] : await Post<Quotes[]>(client,
-            "games/prices/v3?country=US&vouchers=false", resolved.Values.Distinct().Select(id => id.ToString()), token);
-        var offers = quotes.ToDictionary(q => q.Id, q => Parse(q.Deals ?? throw new JsonException(), clock.GetUtcNow(), map));
-        return resolved.ToDictionary(pair => pair.Key, pair => offers.GetValueOrDefault(pair.Value) ?? []);
+        if (resolved.Count == 0) return [];
+        var requested = resolved.Values.ToHashSet();
+        var quotes = await Post<Quotes[]>(client, "games/prices/v3?country=US&vouchers=false",
+            requested.Select(id => id.ToString()), token);
+        var offers = new Dictionary<Guid, StoreOffer[]>();
+        var now = clock.GetUtcNow();
+        foreach (var quote in quotes)
+        {
+            if (quote?.Deals is null || quote.Id == Guid.Empty || !requested.Remove(quote.Id))
+                throw new JsonException("Invalid or duplicate ITAD price result.");
+            offers.Add(quote.Id, Parse(quote.Deals, now, map));
+        }
+        // Only an explicit deals array confirms a fresh observation. An omitted
+        // ID leaves its previous prices stale without invalidating other games.
+        return resolved.Where(pair => offers.ContainsKey(pair.Value))
+            .ToDictionary(pair => pair.Key, pair => offers[pair.Value]);
     }
 
     internal static StoreOffer[] Parse(Deal[] deals, DateTimeOffset now, PlatformMap map)
@@ -279,6 +311,9 @@ internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, I
         var offers = new List<StoreOffer>();
         foreach (var deal in deals)
         {
+            if (deal is not { Shop.Name.Length: > 0, Price.AmountInt: not null, Regular.AmountInt: not null,
+                    Platforms: not null } || deal.Platforms.Any(platform => platform is null))
+                throw new JsonException("Incomplete ITAD deal.");
             if (deal.Expiry <= now || deal.Price is not { Currency: "USD", AmountInt: >= 0 } price ||
                 deal.Regular is not { Currency: "USD", AmountInt: >= 0 } regular || deal.Cut is < 0 or > 100 ||
                 deal.Platforms?.Select(p => map.PricePlatform(p.Name)).FirstOrDefault(p => p != null) is not { } supported) continue;

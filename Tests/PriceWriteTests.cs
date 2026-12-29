@@ -12,6 +12,48 @@ namespace NerdHub.Tests;
 public class PriceWriteTests
 {
     [Fact]
+    public async Task ValidRegionalPricesClearOldFreeFlagsIncludingDuringFullDiscounts()
+    {
+        using var host = new EndpointHost();
+        using var scope = host.Services.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<SteamPriceRefresh>();
+        host.Games.Setup(collection => collection.BulkWriteAsync(It.IsAny<IEnumerable<WriteModel<GameDetails>>>(),
+            It.IsAny<BulkWriteOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BulkWriteResult<GameDetails>.Acknowledged(4, 4, 0, 0, 4, [], []));
+        var result = new UpdateGamePricesResult();
+        using var page = JsonDocument.Parse("""
+            {
+              "101":{"success":true,"data":{"price_overview":{"currency":"USD","initial":999,"final":999}}},
+              "102":{"success":true,"data":{"price_overview":{"currency":"USD","initial":999,"final":0,"discount_percent":100}}},
+              "103":{"success":true,"data":{"price_overview":{"currency":"EUR","initial":999,"final":999}}},
+              "104":{"success":true,"data":[]}
+            }
+            """);
+        await service.SaveBatch([
+            new() { Appid = 101, IsFree = true, PriceObservation = new(PriceObservation.Priced, "us", DateTime.UnixEpoch),
+                PriceOverview = new() { Currency = "USD", Initial = 999, Final = 999 } },
+            new() { Appid = 102, IsFree = true }, new() { Appid = 103, IsFree = true }, new() { Appid = 104, IsFree = true }
+        ], page, result, default);
+
+        var bulk = Assert.Single(host.Games.Invocations, call => call.Method.Name == "BulkWriteAsync");
+        var writes = ((IEnumerable<WriteModel<GameDetails>>)bulk.Arguments[0]).Cast<UpdateOneModel<GameDetails>>()
+            .Select(write => write.Update.Render(EndpointHost.RenderArgs(host.Games)).AsBsonDocument["$set"].AsBsonDocument)
+            .ToArray();
+        Assert.False(writes[0]["isFree"].AsBoolean);
+        Assert.True(writes[0].Contains("LastModifiedTime"));
+        Assert.False(writes[1]["isFree"].AsBoolean);
+        Assert.Equal(PriceObservation.Priced, writes[1]["priceObservation"]["status"].AsString);
+        Assert.Equal(100, writes[1]["priceOverview"]["discountPercent"].AsInt32);
+        Assert.False(writes[2].Contains("isFree"));
+        Assert.False(writes[2].Contains("priceOverview"));
+        Assert.False(writes[3].Contains("isFree"));
+        Assert.Equal(PriceObservation.Free, writes[3]["priceObservation"]["status"].AsString);
+        Assert.Equal([101, 102, 104], result.UpdatedAppIds);
+        Assert.Equal([103], result.FailedAppIds);
+        Assert.Equal(1, result.FreeGamesCount);
+    }
+
+    [Fact]
     public async Task OnlyConfirmedWritesAreCountedWhenAnotherUpdateBeatsTheBatch()
     {
         using var host = new EndpointHost();

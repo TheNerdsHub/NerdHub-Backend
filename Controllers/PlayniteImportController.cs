@@ -17,7 +17,7 @@ namespace NerdHub.Controllers;
 public sealed class PlayniteImportController(
     IMongoClient mongo, UserMappingService users, SteamService steam, CatalogChanges changes,
     ManualGameBlacklist manualBlacklist, CatalogReview review, LibraryReconciliation reconciliation, TimeProvider clock,
-    PlatformUsage usage) : ControllerBase
+    PlatformUsage usage, SteamIgdbQueue igdbQueue) : ControllerBase
 {
     private const int MaxFileBytes = 4 * 1024 * 1024;
     private const int MaxRequestBytes = MaxFileBytes + 64 * 1024;
@@ -70,12 +70,16 @@ public sealed class PlayniteImportController(
         // Build without blocking administrative writes. Recheck the revision in
         // the gate and use exact identity upserts for concurrent imports.
         if (parsed.Games.Count > 0) await review.ImportIndex(token);
+        ImportResult result;
+        List<LibraryGame> imported;
         await manualBlacklist.Mutations.WaitAsync(token);
-        try { return Ok(await SaveImport(parsed, steamId, approvedRows, token)); }
+        try { (result, imported) = await SaveImport(parsed, steamId, approvedRows, token); }
         finally { manualBlacklist.Mutations.Release(); }
+        await igdbQueue.AfterCommit(imported.Select(game => game.AppId).OfType<int>(), token);
+        return Ok(result);
     }
 
-    private async Task<ImportResult> SaveImport(PlayniteCsv parsed, string steamId,
+    private async Task<(ImportResult, List<LibraryGame>)> SaveImport(PlayniteCsv parsed, string steamId,
         HashSet<int> approvedRows, CancellationToken token)
     {
         var entries = parsed.Games;
@@ -138,8 +142,8 @@ public sealed class PlayniteImportController(
         }
 
         var skipped = parsed.DuplicateRows + parsed.MissingIdentityRows + blockedSteamRows + blockedManualRows + reviewCount;
-        return new ImportResult(writes.Count, skipped, reviewCount, duplicates,
-            parsed.DuplicateRows, parsed.MissingIdentityRows, blockedSteamRows, blockedManualRows);
+        return (new ImportResult(writes.Count, skipped, reviewCount, duplicates,
+            parsed.DuplicateRows, parsed.MissingIdentityRows, blockedSteamRows, blockedManualRows), imported);
     }
 
     internal static PlayniteCsv ReadCsv(Stream stream, CancellationToken token = default, bool scanOnly = false)
@@ -230,7 +234,14 @@ public sealed class PlayniteImportController(
             { "ownedBy", LibraryGame.WithOwners([owner], game.Identity.Source) },
             { "LastModifiedTime", LibraryGame.Literal(now) }
         };
-        GameFieldSync.Provider(fields, "name", LibraryGame.Literal(game.Name), "Playnite", eligible: canRefresh);
+        // A reviewed IGDB title owns both the visible name and the restore
+        // value under a manual override. Other CSV fields still sync normally.
+        var canRefreshName = new BsonDocument("$and", new BsonArray
+        {
+            canRefresh,
+            new BsonDocument("$ne", new BsonArray { LibraryGame.IfMissing("fieldSources.name", ""), "IGDB" })
+        });
+        GameFieldSync.Provider(fields, "name", LibraryGame.Literal(game.Name), "Playnite", eligible: canRefreshName);
         if (game.Identity.AppId is not null)
             fields["needsSteamMetadata"] = LibraryGame.IfMissing("needsSteamMetadata", newGame);
         else

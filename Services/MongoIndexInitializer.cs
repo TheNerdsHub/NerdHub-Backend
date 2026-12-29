@@ -68,6 +68,9 @@ public class MongoIndexInitializer : IHostedService
             {
                 await games.Indexes.CreateManyAsync([
                     appIdIndex,
+                    // One IGDB release may be referenced by several distinct editions.
+                    new CreateIndexModel<GameDetails>(Builders<GameDetails>.IndexKeys.Ascending(g => g.IgdbId),
+                        new CreateIndexOptions { Name = "games_by_igdb", Sparse = true }),
                     new CreateIndexModel<GameDetails>(Builders<GameDetails>.IndexKeys.Ascending(g => g.LibraryGameKey),
                         new CreateIndexOptions { Name = "ux_library_game_key", Unique = true, Sparse = true }),
                     new CreateIndexModel<GameDetails>(Builders<GameDetails>.IndexKeys.Ascending("ownedBy.steamId"),

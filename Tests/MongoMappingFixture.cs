@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using NerdHub.Models;
 
 namespace NerdHub.Tests;
@@ -7,10 +8,13 @@ namespace NerdHub.Tests;
 /// serialize with default (PascalCase) element names and happily "pass" against a contract
 /// the running service never produces.
 /// </summary>
-public sealed class MongoMappingFixture
+internal static class MongoMappingFixture
 {
-    public MongoMappingFixture() => MongoMapping.Register();
+    // Collections can start in parallel. Install the conventions before any
+    // test (including a fixture that only renders a BSON update) freezes a map.
+    [ModuleInitializer]
+    internal static void Initialize() => MongoMapping.Register();
 }
 
 [CollectionDefinition("mongo-mapping")]
-public sealed class MongoMappingCollection : ICollectionFixture<MongoMappingFixture>;
+public sealed class MongoMappingCollection;

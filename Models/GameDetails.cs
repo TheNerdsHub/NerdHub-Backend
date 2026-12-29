@@ -30,6 +30,11 @@ public class GameDetails
     [BsonIgnore, JsonIgnore]
     internal GameDetails? MatchedEdition { get; set; }
 
+    // Transient metadata patch. An omitted property must leave both the saved
+    // value and any default behind a manual override untouched.
+    [BsonIgnore, JsonIgnore]
+    internal IReadOnlySet<string>? SuppliedMetadataFields { get; init; }
+
     [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? MatchedAppId => MatchedEdition?.Appid;
 
@@ -129,12 +134,34 @@ public class GameDetails
     [BsonIgnoreIfNull, JsonIgnore]
     public string[]? IgdbPlatforms { get; set; }
 
+    // Review evidence is private to admins. It is never an IGDB identity until
+    // an exact product match or an administrator actually links this edition.
+    [BsonIgnoreIfNull, JsonIgnore]
+    public string? SteamIgdbStatus { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public long[]? SteamIgdbCandidates { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public DateTime? SteamIgdbCheckedAt { get; set; }
+
+    // A provider can move a Steam product after it has been linked. Keep
+    // how we linked it separate from the latest need for admin review.
+    [BsonIgnoreIfNull, JsonIgnore]
+    public DateTime? SteamIgdbConflictAt { get; set; }
+
+    [BsonIgnore, JsonIgnore]
+    public string? SteamIgdbReviewStatus => SteamIgdbConflictAt.HasValue ? "conflict" : SteamIgdbStatus;
+
     [BsonIgnore, JsonIgnore]
     internal GameAvailability? Availability { get; set; }
 
     [BsonIgnoreIfNull]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ItadId { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public Dictionary<string, string>? ItadProducts { get; set; }
 
     [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Storefront[]? Storefronts { get; set; }
@@ -598,6 +625,14 @@ public record UserPlaytimeData
 
 public sealed record ImageCredit(string Source, string? ImageId, int Width, int Height)
 {
+    /// <summary>The IGDB game that supplied this image. A later relink can leave the image in place.</summary>
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? IgdbId { get; init; }
+
+    /// <summary>Older SteamGridDB selections are grids. Heroes use a separate ID space.</summary>
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SteamGridType { get; init; }
+
     [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Author { get; init; }
 }

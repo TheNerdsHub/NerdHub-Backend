@@ -8,6 +8,7 @@ namespace NerdHub.Services;
 /// labels survive the projection. Ownership is independent of the public labels.</summary>
 internal sealed class CatalogAvailability
 {
+    internal const string CacheKey = "catalog-availability";
     private static readonly StringComparer Labels = StringComparer.OrdinalIgnoreCase;
     private readonly PlatformMap _map;
     private readonly SteamStoreRegion _region;
@@ -15,6 +16,7 @@ internal sealed class CatalogAvailability
     private readonly Dictionary<string, int> _storeOrder = new(Labels);
     private readonly Dictionary<ObjectId, GameAvailability> _editions = [];
     private readonly Dictionary<string, List<ObjectId>> _platforms = new(Labels);
+    private readonly Dictionary<string, List<ObjectId>> _platformIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<ObjectId>> _stores = new(Labels);
     private readonly Dictionary<string, List<ObjectId>> _copies = new(Labels);
 
@@ -33,13 +35,21 @@ internal sealed class CatalogAvailability
         names.Distinct(Labels).OrderBy(name => order.GetValueOrDefault(name, int.MaxValue)).ThenBy(name => name, Labels).ToArray();
 
     // Older manual games can have a storefront in the platform field.
-    private string? Platform(string? name)
+    private string? Platform(string? name, HashSet<string>? ids = null)
     {
         var entry = _map.Resolve(name, "platform") ?? _map.Resolve(name, "system") ?? _map.Resolve(name);
-        return entry == null ? name?.Trim() : entry.AvailabilityLabel;
+        return entry == null ? name?.Trim() : Label(entry, ids);
     }
 
-    internal GameAvailability Describe(GameDetails game)
+    private static string? Label(PlatformEntry? entry, HashSet<string>? ids)
+    {
+        if (entry is { Platform: true } or { System: true }) ids?.Add(entry.Id);
+        return entry?.AvailabilityLabel;
+    }
+
+    internal GameAvailability Describe(GameDetails game) => Describe(game, null);
+
+    private GameAvailability Describe(GameDetails game, HashSet<string>? ids)
     {
         var platforms = new List<string>();
         var stores = new List<string>();
@@ -48,30 +58,30 @@ internal sealed class CatalogAvailability
             if (!string.IsNullOrWhiteSpace(label)) platforms.Add(label);
         }
 
-        Add(Platform(game.PlatformName));
-        foreach (var name in game.IgdbPlatforms ?? []) Add(Platform(name));
+        Add(Platform(game.PlatformName, ids));
+        foreach (var name in game.IgdbPlatforms ?? []) Add(Platform(name, ids));
         if (game.Platforms is { } systems)
         {
-            if (systems.Windows) Add(_map.ById("windows")?.AvailabilityLabel);
-            if (systems.Mac) Add(_map.ById("mac")?.AvailabilityLabel);
-            if (systems.Linux) Add(_map.ById("linux")?.AvailabilityLabel);
+            if (systems.Windows) Add(Label(_map.ById("windows"), ids));
+            if (systems.Mac) Add(Label(_map.ById("mac"), ids));
+            if (systems.Linux) Add(Label(_map.ById("linux"), ids));
             if (systems.Extra != null)
                 foreach (var (id, supported) in systems.Extra)
-                    if (supported is true) Add(_map.ById(id)?.AvailabilityLabel);
+                    if (supported is true) Add(Label(_map.ById(id), ids));
         }
 
         // Only product links and the native Steam app support platform inference.
         if (game.Appid > 0)
         {
             stores.Add(_map.StoreName("Steam", "steam"));
-            Add(_map.ById("steam")?.AvailabilityLabel);
+            Add(Label(_map.ById("steam"), ids));
         }
         foreach (var store in Storefront.ForEdition(game, _map) ?? [])
         {
             if (Storefront.ValidLink(store.Url) == null) continue;
             stores.Add(store.Name);
-            Add((_map.ById(store.StoreId) ?? _map.Resolve(store.Name, "store"))?.AvailabilityLabel);
-            Add(Platform(store.ProviderPlatform));
+            Add(Label(_map.ById(store.StoreId) ?? _map.Resolve(store.Name, "store"), ids));
+            Add(Platform(store.ProviderPlatform, ids));
         }
         // An expired discount does not invalidate a product link. A retailer
         // listing alone is never additional evidence of hardware support.
@@ -133,12 +143,15 @@ internal sealed class CatalogAvailability
         }
         var filter = page == null ? Builders<GameDetails>.Filter.Empty : Builders<GameDetails>.Filter.In(g => g.Id, page);
         var index = new CatalogAvailability(map, region);
+        var platformIds = page == null ? new HashSet<string>(StringComparer.Ordinal) : null;
         await games.Find(filter).Project<GameDetails>(fields).ForEachAsync(game =>
         {
-            var labels = index.Describe(game);
+            platformIds?.Clear();
+            var labels = index.Describe(game, platformIds);
             index._editions[game.Id] = labels;
-            if (page != null) return;
+            if (platformIds == null) return;
             Index(index._platforms, labels.Platforms, game.Id);
+            Index(index._platformIds, platformIds, game.Id);
             Index(index._stores, labels.Stores, game.Id);
             Index(index._copies, index.Copies(game), game.Id);
         }, token);
@@ -148,6 +161,20 @@ internal sealed class CatalogAvailability
     internal string[] AvailableOn => Sorted(_platforms.Keys, _platformOrder);
     internal string[] AvailableFrom => Sorted(_stores.Keys, _storeOrder);
     internal string[] OwnedOn => Sorted(_copies.Keys, _platformOrder);
+
+    // Discord accepts configured families and individual platforms. A PlayStation
+    // product link is evidence for the family, but it cannot establish PS5 support.
+    internal IReadOnlyList<ObjectId> PlatformEditions(string value)
+    {
+        var name = value.Trim();
+        if (_platforms.TryGetValue(name, out var group)) return group;
+        var entry = _map.Resolve(name, "platform") ?? _map.Resolve(name, "system");
+        if (entry == null) return [];
+        if (entry.AvailabilityLabel is { } family &&
+            (Labels.Equals(entry.Name, family) || PlatformMap.Key(name) == PlatformMap.Key(family)))
+            return _platforms.GetValueOrDefault(family) ?? [];
+        return _platformIds.GetValueOrDefault(entry.Id) ?? [];
+    }
 
     internal void Apply(List<CatalogCard> cards, GameMergeState state)
     {

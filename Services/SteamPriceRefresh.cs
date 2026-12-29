@@ -86,11 +86,15 @@ internal sealed class SteamPriceRefresh(IMongoClient mongo, SteamService steam, 
             var checkedAt = clock.GetUtcNow().UtcDateTime;
             var observation = new PriceObservation(status, failed ? existing.PriceObservation?.Country : region.Country,
                 checkedAt, failed ? existing.PriceObservation?.ObservedAt : checkedAt);
-            var changed = existing.PriceObservation?.Status != status || existing.PriceObservation?.Country != observation.Country
+            // A validated price (even at 100% off) supersedes a previous free-to-play
+            // flag. Otherwise a later empty reply would resurrect the old free status.
+            var markPaid = status == PriceObservation.Priced && existing.IsFree != false;
+            var changed = markPaid || existing.PriceObservation?.Status != status || existing.PriceObservation?.Country != observation.Country
                 || (!failed && !SamePrice(existing.PriceOverview, price));
             var update = Builders<GameDetails>.Update.Set(game => game.PriceObservation, observation)
                 .Set("priceWriteId", marker);
             if (!failed) update = update.Set(game => game.PriceOverview, price);
+            if (markPaid) update = update.Set(game => game.IsFree, false);
             if (changed) update = update.Set(game => game.LastModifiedTime, checkedAt.ToString("o"));
             var match = Filter.Eq(game => game.Id, existing.Id) & Filter.Eq(game => game.Appid, id) &
                 (existing.PriceObservation == null ? Filter.Eq(game => game.PriceObservation, null)

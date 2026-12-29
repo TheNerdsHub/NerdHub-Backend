@@ -7,6 +7,18 @@ namespace NerdHub.Services;
 
 internal sealed partial class StorePrices
 {
+    // Identity changes through Add Game and Metadata Review must check the
+    // same saved products, including defaults behind an admin's corrected URL.
+    internal static readonly ProjectionDefinition<GameDetails> ProductFields =
+        Builders<GameDetails>.Projection.Include(item => item.Appid).Include(item => item.IgdbId)
+            .Include(item => item.EditRevision).Include(item => item.Storefronts).Include(item => item.ManualFields)
+            .Include(item => item.StorefrontsCheckedAt).Include(item => item.SteamIgdbConflictAt)
+            .Include(item => item.ItadId).Include(item => item.ItadProducts).Include("usPrices.checkedAt").Include("providerDefaults.storefronts");
+
+    internal static FilterDefinition<GameDetails> ProductGuard(GameDetails game) =>
+        DiscoveryGuard(game) & Builders<GameDetails>.Filter.Eq(row => row.ItadId, game.ItadId) &
+            Builders<GameDetails>.Filter.Eq("usPrices.checkedAt", game.UsPrices?.CheckedAt);
+
     // The regular price job and the on-demand job can run on separate replicas.
     // Never let an older response overwrite a newer discovery or a manual edit.
     internal static FilterDefinition<GameDetails> DiscoveryGuard(GameDetails game)
@@ -14,23 +26,37 @@ internal sealed partial class StorePrices
         var filter = Builders<GameDetails>.Filter;
         var manual = filter.AnyEq(g => g.ManualFields, "storefronts");
         return filter.Eq(g => g.StorefrontsCheckedAt, game.StorefrontsCheckedAt) &
+            filter.Eq(g => g.SteamIgdbConflictAt, game.SteamIgdbConflictAt) &
             (game.ManualFields?.Contains("storefronts") == true ? manual : !manual);
     }
 
-    internal static UpdateDefinition<GameDetails> DiscoveryUpdate(GameDetails game, IgdbGame match,
-        Storefront[] links, DateTime checkedAt)
+    // A null discovery is a conflicting edition. A verified empty result is
+    // different and may legitimately remove old automatic store listings.
+    private static IgdbDiscovery? Discover(GameDetails game, IgdbGame match, PlatformMap map) =>
+        SteamIgdbMatcher.RequiresReview(game, match) ? null : match.Discover(map);
+
+    private static UpdateDefinition<GameDetails> DiscoveryUpdate(GameDetails game, IgdbGame match,
+        IgdbDiscovery? discovery, DateTime checkedAt)
     {
         var update = Builders<GameDetails>.Update;
+        if (discovery == null) return update.Set(g => g.SteamIgdbConflictAt, checkedAt);
         var field = game.ManualFields?.Contains("storefronts") == true ? "providerDefaults.storefronts" : "storefronts";
         return update.Combine(
-            update.Set(field, links).Set("fieldSources.storefronts", "IGDB")
+            update.Set(field, discovery.Listings).Set("fieldSources.storefronts", "IGDB")
+                .Unset(g => g.SteamIgdbConflictAt)
                 .Set(g => g.StorefrontsCheckedAt, checkedAt).Set(g => g.IgdbPlatforms, match.PlatformNames()),
             match.GameType?.Type is { Length: > 0 } type ? update.Set(g => g.IgdbType, type) : update.Unset(g => g.IgdbType),
             match.ParentId.HasValue ? update.Set(g => g.IgdbParentId, match.ParentId) : update.Unset(g => g.IgdbParentId));
     }
 
-    internal static bool MissingLinks(GameDetails game) =>
-        Storefront.ProviderLinks(game)?.Any(row => Storefront.ValidLink(row.Url) != null) != true;
+    // Steam already provides a fixed destination from the app ID. Finding the
+    // same URL again on IGDB does not mean we have found any additional seller.
+    private static bool AdditionalLink(GameDetails game, PlatformMap map, Storefront row) =>
+        Storefront.ValidLink(row.Url) != null &&
+            !(game.Appid > 0 && row.Resolved(map, game.PlatformName).StoreId == "steam");
+
+    internal static bool MissingLinks(GameDetails game, PlatformMap map) =>
+        Storefront.ProviderLinks(game)?.Any(row => AdditionalLink(game, map, row)) != true;
 
     internal static string[] AddedStores(GameDetails game, PlatformMap map, Storefront[] discovered)
     {
@@ -64,9 +90,11 @@ internal sealed partial class StorePrices
         if (blocked.Count > 0) candidates &= filter.Nin(g => g.Appid, blocked.Select(id => (int?)id));
         var total = checked((int)await _games.CountDocumentsAsync(candidates, cancellationToken: token));
         var query = _games.Find(candidates).SortBy(g => g.Id).Project<GameDetails>(Builders<GameDetails>.Projection
-            .Include(g => g.Name).Include(g => g.Appid).Include(g => g.IgdbId).Include(g => g.ItadId)
+            .Include(g => g.Name).Include(g => g.Appid).Include(g => g.IgdbId).Include(g => g.ItadId).Include(g => g.ItadProducts)
             .Include(g => g.PlatformName).Include(g => g.Storefronts).Include(g => g.StorefrontsCheckedAt)
-            .Include(g => g.ExcludedStoreIds).Include(g => g.ManualFields).Include("providerDefaults.storefronts"));
+            .Include(g => g.SteamIgdbStatus).Include(g => g.SteamIgdbConflictAt)
+            .Include(g => g.ExcludedStoreIds).Include(g => g.ManualFields).Include("providerDefaults.storefronts")
+            .Include("usPrices.checkedAt"));
         var changes = new List<AvailabilityChange>();
         var failures = new List<string>();
         int scanned = 0, count = 0, updated = 0, added = 0, ambiguous = 0, unmatched = 0;
@@ -89,7 +117,7 @@ internal sealed partial class StorePrices
         {
             foreach (var game in rows) targets?.Remove(game.Id);
             scanned += rows.Length;
-            var batch = job.MissingOnly ? rows.Where(MissingLinks).ToArray() : rows;
+            var batch = job.MissingOnly ? rows.Where(game => MissingLinks(game, map)).ToArray() : rows;
             count += batch.Length;
             if (batch.Length == 0) { Report(); continue; }
             Dictionary<long, IgdbGame> matches;
@@ -108,7 +136,7 @@ internal sealed partial class StorePrices
 
             var marker = Guid.NewGuid().ToString("N");
             var writes = new List<WriteModel<GameDetails>>();
-            var planned = new Dictionary<GameDetails, IgdbDiscovery>();
+            var planned = new Dictionary<GameDetails, IgdbDiscovery?>();
             var checkedAt = clock.GetUtcNow().UtcDateTime;
             foreach (var game in batch)
             {
@@ -118,11 +146,22 @@ internal sealed partial class StorePrices
                     Note(game, [], "IGDB did not return this edition. Existing links were kept.");
                     continue;
                 }
-                var discovery = match.Discover(map);
+                var discovery = Discover(game, match, map);
                 planned.Add(game, discovery);
-                var update = DiscoveryUpdate(game, match, discovery.Listings, checkedAt)
+                var update = DiscoveryUpdate(game, match, discovery, checkedAt)
                     .Set("availabilityWriteId", marker);
-                writes.Add(new UpdateOneModel<GameDetails>(Identity(game) & DiscoveryGuard(game), update));
+                var identity = Identity(game) & DiscoveryGuard(game);
+                var prices = discovery != null && game.ItadId != null && game.Appid is not > 0
+                    ? PriceProductState.Compare(game, discovery.Listings, map) : null;
+                if (prices?.Replaced == true)
+                {
+                    // This job makes no ITAD calls. The next price run will
+                    // resolve the replacement before publishing any offers.
+                    identity &= filter.Eq("usPrices.checkedAt", game.UsPrices?.CheckedAt);
+                    update = update.Unset(g => g.ItadId).Unset(g => g.ItadProducts).Unset(g => g.UsPrices);
+                }
+                else if (prices is { Products.Count: > 0 }) update = update.Set(g => g.ItadProducts, prices.Products);
+                writes.Add(new UpdateOneModel<GameDetails>(identity, update));
             }
             if (writes.Count == 0) { Report(); continue; }
             HashSet<ObjectId>? confirmed = null;
@@ -150,6 +189,12 @@ internal sealed partial class StorePrices
                     Fail(game, "This edition changed during the refresh. Retry it.");
                     continue;
                 }
+                if (discovery == null)
+                {
+                    ambiguous++;
+                    Note(game, [], "Steam and IGDB no longer agree. Existing links were kept. Review Provider Match.");
+                    continue;
+                }
                 updated++;
                 var stores = AddedStores(game, map, discovery.Listings);
                 added += stores.Length;
@@ -160,10 +205,11 @@ internal sealed partial class StorePrices
                     ambiguous++;
                     issue = "Review competing links for " + string.Join(", ", review) + ".";
                 }
-                else if (!discovery.Ambiguous.Any(row => row.Url != null) && !discovery.Listings.Any(row => row.Url != null))
+                else if (!discovery.Ambiguous.Any(row => AdditionalLink(game, map, row)) &&
+                         !discovery.Listings.Any(row => AdditionalLink(game, map, row)))
                 {
                     unmatched++;
-                    issue = "No automatic store links found.";
+                    issue = game.Appid > 0 ? "No additional automatic store links found." : "No automatic store links found.";
                 }
                 Note(game, stores, issue);
             }

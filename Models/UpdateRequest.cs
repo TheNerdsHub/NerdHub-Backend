@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using MongoDB.Bson.Serialization.Attributes;
 
@@ -14,4 +15,8 @@ public sealed class UpdateRequest
     public string? GameId { get; set; }
     [BsonIgnoreIfDefault, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool MissingOnly { get; set; }
+    // Inspect misspelled targets at the API boundary. Normalized schedules
+    // discard these fields, including optional caller tracing information.
+    [BsonIgnore, JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extensions { get; set; }
 }

@@ -11,7 +11,8 @@ public enum UpdateJobKind
     PendingMetadata,
     SteamMatchReview,
     ItadBackfill,
-    Availability
+    Availability,
+    SteamIgdb
 }
 
 public class UpdateJob

@@ -10,6 +10,10 @@ The API accepts repeated `availableOn`, `availableFrom` and `ownedOn` labels fro
 
 ## Refresh store data
 
+For an existing Steam library, first run **Admin → Platforms & Stores → Match Steam Games to IGDB**. The [matching job](../metadata-flow.md#steam-matching-and-review) can attach IGDB evidence to a Steam game without replacing the Steam title, artwork or price. If a later response contradicts the saved Steam product, both availability and price jobs preserve the last good discovery. Check **Review Steam Games for IGDB**.
+
+The **Missing IGDB links only** scope checks the saved automatic listings. An edition’s fixed Steam link and manually entered URLs do not count as additional automatic stores. Use **All IGDB matches** for a full refresh.
+
 Confirming a match reads the exact IGDB game’s [external products](https://api-docs.igdb.com/#external-game), platform names and websites. The API accepts unscoped or US products. It can construct a direct URL for recognized Steam, Microsoft, Xbox, US PlayStation, App Store, Google Play or Meta product IDs. A recognized product page can supply a missing link. Competing products require review. Matching a title alone cannot create a link. Only provider product IDs feed automatic price matching.
 
 Use **Admin → Platforms & Stores → Refresh Platform & Storefront Availability** or submit `{"kind":"availability"}` to `POST /api/update-jobs` to check all IGDB matches. Add `"missingOnly":true` to check those with no usable automatic product URL, or `"gameId":"…"` to check one edition. A manual link can exist in the missing-only scope. Blacklisted Steam games are skipped. The dedicated task can be scheduled. Regular price runs also check IGDB links over seven days old.

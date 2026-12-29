@@ -21,11 +21,21 @@ public sealed class UpdateJobs(
 
     public async Task<string> EnqueueAsync(UpdateJob job, CancellationToken cancellationToken)
     {
+        // Automatic imports target App IDs. Manual checks and retries use edition IDs.
+        // Only an explicitly unscoped backfill may process the entire library.
+        if (job.Kind == UpdateJobKind.SteamIgdb &&
+            (job.AppIds is { Count: 0 } || job.GameIds is { Length: 0 } || job.AppIds != null && job.GameIds != null))
+            throw new ArgumentException("Choose Steam App IDs or NerdHub edition IDs for a targeted match.", nameof(job));
+
         // Keep existing deduplication keys stable across upgrades. Limiting a run
         // to games without links must leave an all-games refresh independent.
         var payload = job.Kind switch
         {
             UpdateJobKind.Availability => JsonSerializer.SerializeToUtf8Bytes(new { job.Kind, job.MissingOnly, job.GameIds }),
+            UpdateJobKind.SteamIgdb => JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                job.Kind, AppIds = job.AppIds?.Distinct().Order(), GameIds = job.GameIds?.Distinct().Order(StringComparer.Ordinal)
+            }),
             _ when job.GameIds is null => JsonSerializer.SerializeToUtf8Bytes(new
                 { job.Kind, job.SteamIds, job.OverrideExisting, job.AppIds, job.BatchSize }),
             _ => JsonSerializer.SerializeToUtf8Bytes(new
@@ -142,9 +152,10 @@ public sealed class UpdateJobs(
 
         await using var scope = scopes.CreateAsyncScope();
         // Credentials may have been removed since the schedule was saved.
-        if (job.Kind == UpdateJobKind.Availability && !scope.ServiceProvider.GetRequiredService<IgdbClient>().Enabled)
+        if (UpdateJobRequest.IgdbRequirement(job.Kind) is { } reason &&
+            !scope.ServiceProvider.GetRequiredService<IgdbClient>().Enabled)
         {
-            var unavailable = new ProgressInfo { Progress = 100, Phase = "Failed", Message = UpdateJobRequest.IgdbRequired };
+            var unavailable = new ProgressInfo { Progress = 100, Phase = "Failed", Message = reason };
             await FinishAsync(unavailable, JsonSerializer.Serialize(new { error = unavailable.Message }));
             return;
         }
@@ -204,20 +215,25 @@ public sealed class UpdateJobs(
                 wishlists.Synced > 0 ? "Partial" : "Failed",
             ItadBackfillResult { Failed: > 0 } backfill => backfill.Failed == backfill.Checked ? "Failed" : "Partial",
             AvailabilityResult { Failed: > 0 } refresh => refresh.Failed >= refresh.Checked ? "Failed" : "Partial",
+            SteamIgdbResult { Failed: > 0 } matches => matches.Failed >= matches.Checked ? "Failed" : "Partial",
             SteamMatchReviewResult review when review.Failed > 0 =>
                 review.Failed == review.Checked ? "Failed" : "Partial",
             _ => "Completed"
         };
-        var message = result is AvailabilityResult availability
-            ? $"{availability.Checked} checked · {availability.Updated} updated · {availability.NewStores} new store " +
+        var message = result switch
+        {
+            AvailabilityResult availability =>
+                $"{availability.Checked} checked · {availability.Updated} updated · {availability.NewStores} new store " +
                 $"{(availability.NewStores == 1 ? "link" : "links")} · {availability.Unmatched} unmatched · " +
-                $"{availability.Ambiguous} ambiguous · {availability.Failed} failed"
-            : phase switch
-            {
-                "Failed" => "The update could not refresh any of the affected records.",
-                "Partial" => "Update completed with some failed or inaccessible records.",
-                _ => "Update completed."
-            };
+                $"{availability.Ambiguous} ambiguous · {availability.Failed} failed",
+            SteamIgdbResult matches =>
+                $"{matches.Checked} checked · {matches.Linked} linked · {matches.Ambiguous} ambiguous · " +
+                $"{matches.Duplicates} {(matches.Duplicates == 1 ? "duplicate" : "duplicates")} · " +
+                $"{matches.Unmatched} unmatched · {matches.Failed} failed",
+            _ when phase == "Failed" => "The update could not refresh any of the affected records.",
+            _ when phase == "Partial" => "Update completed with some failed or inaccessible records.",
+            _ => "Update completed."
+        };
         return new ProgressInfo { Progress = 100, Phase = phase, Message = message };
     }
 
@@ -229,6 +245,9 @@ public sealed class UpdateJobs(
             return await services.GetRequiredService<SteamMatchReview>().Scan(job.Id, token, job.GameIds);
 
         var steam = services.GetRequiredService<SteamService>();
+        if (job.Kind == UpdateJobKind.SteamIgdb)
+            return await services.GetRequiredService<SteamIgdbMatcher>().Run(job, await steam.GetBlacklistAsync(token),
+                services.GetRequiredService<IProgressTracker>(), token);
         if (job.Kind == UpdateJobKind.Availability)
             return await services.GetRequiredService<StorePrices>().RefreshAvailability(job, await steam.GetBlacklistAsync(token),
                 services.GetRequiredService<IProgressTracker>(), token);

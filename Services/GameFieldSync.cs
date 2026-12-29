@@ -20,6 +20,16 @@ internal static class GameFieldSync
 
     internal static readonly ProjectionDefinition<GameDetails> PublicFields = DetailFields();
 
+    internal static FilterDefinition<GameDetails> Revision(long value)
+    {
+        var filters = Builders<GameDetails>.Filter;
+        var exact = filters.Eq(item => item.EditRevision, value);
+        return value == 0 ? exact | filters.Exists(item => item.EditRevision, false) : exact;
+    }
+
+    internal static BsonDocument NextRevision() =>
+        new("$add", new BsonArray { LibraryGame.IfMissing("editRevision", 0L), 1L });
+
     private static ProjectionDefinition<GameDetails> DetailFields()
     {
         // A computed URL needs an inclusion projection. Use mapped names (including
@@ -27,7 +37,9 @@ internal static class GameFieldSync
         MongoMapping.Register();
         var fields = BsonClassMap.LookupClassMap(typeof(GameDetails)).AllMemberMaps
             .Where(member => member.MemberName is not (nameof(GameDetails.ManualCover) or
-                nameof(GameDetails.ManualPortrait) or nameof(GameDetails.ProviderDefaults) or nameof(GameDetails.FieldSources)));
+                nameof(GameDetails.ManualPortrait) or nameof(GameDetails.ProviderDefaults) or nameof(GameDetails.FieldSources) or
+                nameof(GameDetails.ItadProducts) or nameof(GameDetails.SteamIgdbStatus) or nameof(GameDetails.SteamIgdbCandidates) or
+                nameof(GameDetails.SteamIgdbCheckedAt) or nameof(GameDetails.SteamIgdbConflictAt)));
         // A corrected seller overlays the automatic links. Load only those
         // provider rows, without any of the other saved defaults.
         return new BsonDocument(fields.Select(member => new BsonElement(member.ElementName, 1)))

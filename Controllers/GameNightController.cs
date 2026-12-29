@@ -30,7 +30,9 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
         public bool InPerson { get; init; }
     }
 
-    public sealed record Pick(string Id, string Name, string Reason, string[] Owners, string[] Buyers, string? Host,
+    // A draft selects one title. Its current match also identifies the edition
+    // whose play mode was evaluated, even when several editions share a name.
+    public sealed record Pick(string Id, string EditionId, string Name, string Reason, string[] Owners, string[] Buyers, string? Host,
         int BuyersNeeded, bool Free, bool Unknown, PlayMode Mode, GameOffer? Offer);
 
     private async Task<Pick[]?> Find(PlanRequest plan, CancellationToken token)
@@ -53,7 +55,7 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
         // Filter the ranked matches before paging and when revalidating a shared list.
         if (status == "unverified") matches = matches.Where(match => match.Mode.Unverified).ToArray();
         string Label(string id) => labels.GetValueOrDefault(id) ?? "Player";
-        return matches.Select(match => new Pick(match.Id.ToString(), match.Name ?? "Untitled game",
+        return matches.Select(match => new Pick(match.Id.ToString(), match.EditionId.ToString(), match.Name ?? "Untitled game",
             Reason(match, plan.Size), match.OwnerSteamIds.Select(Label).ToArray(),
             match.MissingSteamIds.Select(Label).ToArray(), match.HostSteamId is null ? null : Label(match.HostSteamId),
             match.BuyersNeeded, match.FreeToClaim, match.CompatibilityUnknown, match.Mode, match.BestOffer)).ToArray();
@@ -110,7 +112,9 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
             if (item.Mode.Stores.Length > 0) note += " · " + string.Join(" / ", item.Mode.Stores);
             if (item.Mode.Mod is { } mod)
                 note += $" · {mod.Name ?? "Mod"} {mod.Version} ({(mod.AllPlayers ? "everyone installs" : "host installs")})";
-            return new GameNightItem(item.Id, item.Name, note, item.Mode.Mod?.SetupUrl);
+            // Both clients already open GameId as a detail link. Old snapshots
+            // keep their title link and new snapshots open the verified edition.
+            return new GameNightItem(item.EditionId, item.Name, note, item.Mode.Mod?.SetupUrl);
         }).ToArray();
         var list = new GameNightList("group", null, request.Plan.Size, entries);
         await _lists.ReplaceOneAsync(row => row.Id == list.Id, list, new ReplaceOptions { IsUpsert = true }, token);

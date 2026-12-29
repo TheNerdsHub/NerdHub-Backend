@@ -1,3 +1,7 @@
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace NerdHub.Models.Steam;
 
 /// <summary>
@@ -7,8 +11,24 @@ namespace NerdHub.Models.Steam;
 /// </summary>
 public static class SteamMapping
 {
-    public static GameDetails ToGameDetails(this SteamAppDetails source) => new()
+    // Top-level mapped names match the DTO properties ignoring case. Use the
+    // declared wire names so an unknown Steam property cannot write local data.
+    private static readonly Dictionary<string, string> WireFields = typeof(SteamAppDetails).GetProperties()
+        .Where(property => property.Name != nameof(SteamAppDetails.SteamAppId))
+        .ToDictionary(property => property.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? property.Name,
+            property => property.Name, StringComparer.OrdinalIgnoreCase);
+
+    internal static readonly IReadOnlySet<string> MetadataFields =
+        WireFields.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    public static GameDetails ToGameDetails(this SteamAppDetails source, JsonElement? data = null) => new()
     {
+        // Empty objects carry no evidence. In particular, {} must not turn
+        // platform support into three false defaults or reset a release date.
+        SuppliedMetadataFields = data?.EnumerateObject()
+            .Where(property => property.Value.ValueKind != JsonValueKind.Object || property.Value.EnumerateObject().Any())
+            .Select(property => WireFields.GetValueOrDefault(property.Name))
+            .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase),
         Appid = source.SteamAppId,
         Type = source.Type,
         Name = source.Name,

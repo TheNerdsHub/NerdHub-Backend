@@ -304,7 +304,11 @@ public sealed class EndpointBehaviorTests : IDisposable
     [Theory, AutoData]
     public async Task ExactAndRandomGameLookupsIncludeGeneratedOwnerLabels(Guid seed, int appId)
     {
-        var game = new GameDetails { Appid = appId, Name = $"Game {seed}", OwnedBy = new() { SteamId = [SteamId] } };
+        var game = new GameDetails
+        {
+            Appid = appId, Name = $"Game {seed}", OwnedBy = new() { SteamId = [SteamId] },
+            Platforms = new() { Linux = true }
+        };
         EndpointHost.Find(_host.Games, game);
         EndpointHost.Aggregate(_host.Games, game);
         EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = SteamId, Username = "Public user", Nickname = seed.ToString() });
@@ -323,7 +327,7 @@ public sealed class EndpointBehaviorTests : IDisposable
         var random = Assert.Single(_host.Games.Invocations, call => call.Method.Name == "AggregateAsync");
         var pipeline = ((PipelineDefinition<GameDetails, GameDetails>)random.Arguments[0])
             .Render(EndpointHost.RenderArgs(_host.Games)).Documents;
-        Assert.True(pipeline.Single(stage => stage.Contains("$match"))["$match"]["platforms.linux"].AsBoolean);
+        Assert.Equal(game.Id, Assert.Single(pipeline.Single(stage => stage.Contains("$match"))["$match"]["_id"]["$in"].AsBsonArray).AsObjectId);
         Assert.Equal(1, pipeline.Single(stage => stage.Contains("$sample"))["$sample"]["size"].ToInt32());
     }
 
@@ -709,11 +713,14 @@ public sealed class EndpointBehaviorTests : IDisposable
         else
         {
             var finds = _host.Games.Invocations.Where(call => call.Method.Name == "FindAsync").ToArray();
-            Assert.Single(finds);
+            Assert.Equal(2, finds.Length);
             Assert.Single(_host.Games.Invocations, call => call.Method.Name == "AggregateAsync");
-            var filter = (FilterDefinition<GameDetails>)finds[0].Arguments[0];
-            Assert.Equal("^" + System.Text.RegularExpressions.Regex.Escape(search) + "$",
-                filter.Render(EndpointHost.RenderArgs(_host.Games))["name"].AsBsonRegularExpression.Pattern);
+            foreach (var (find, field) in finds.Zip(new[] { "name", "searchAliases" }))
+            {
+                var filter = (FilterDefinition<GameDetails>)find.Arguments[0];
+                Assert.Equal("^" + System.Text.RegularExpressions.Regex.Escape(search) + "$",
+                    filter.Render(EndpointHost.RenderArgs(_host.Games))[field].AsBsonRegularExpression.Pattern);
+            }
         }
     }
 

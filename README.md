@@ -132,6 +132,8 @@ failed and superseded writes. Store discovery can reuse a check for seven days.
 
 ### IGDB Metadata
 
+For existing Steam games, use **Admin → Platforms & Stores → Match Steam Games to IGDB**. This looks up each Steam App ID and verifies it on the exact IGDB game. A unique match adds platform and store information while retaining the Steam record and manual edits. **Review Steam Games for IGDB** opens decisions that need an admin. Future imports and Steam detail updates can queue this work automatically. See the [metadata flow and audit](docs/metadata-flow.md) and the [illustrated guide](https://github.com/TheNerdsHub/NerdHub-Docker/wiki/Steam-and-IGDB).
+
 The admin console lists catalog games without a metadata provider and flags entries waiting
 for a Steam metadata sync. For non-Steam games, search IGDB from the queue and choose a
 match. NerdHub stores the IGDB ID and fills available descriptions, covers, genres, release dates,

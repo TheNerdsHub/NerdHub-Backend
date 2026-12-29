@@ -44,6 +44,9 @@ public sealed class GameDetailsEdit : VersionedEdit
     internal bool HasRetiredLinks(PlatformMap map) => Storefronts is { Length: > 0 and <= MaxStoreLinks } &&
         Storefronts.Any(row => row?.Name is { Length: > 0 and <= 80 } name && map.Resolve(name, "store")?.Retired == true);
 
+    internal bool HasNonIsoDate => ReleaseDate?.Date?.Trim() is { Length: > 0 } value &&
+        !DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
     internal void Metadata(BsonDocument fields, List<string> manual, PlatformMap map, GameDetails? saved = null)
     {
         void Set(string field, BsonValue? value)
@@ -101,9 +104,15 @@ public sealed class GameDetailsEdit : VersionedEdit
         if (ReleaseDate != null)
         {
             var value = ReleaseDate.Date?.Trim();
-            if (!string.IsNullOrEmpty(value) && !DateOnly.TryParseExact(value, "yyyy-MM-dd",
-                CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
-                throw new InvalidDataException("Use a valid release date in YYYY-MM-DD format.");
+            if (HasNonIsoDate)
+            {
+                // Steam can supply a localized date or a release window. Keep its
+                // original text only when the administrator toggles Coming Soon.
+                if (saved?.ReleaseDate is not { Date: { } original } previous ||
+                    original.Trim() != value || previous.ComingSoon == ReleaseDate.ComingSoon)
+                    throw new InvalidDataException("Use a valid release date in YYYY-MM-DD format.");
+                value = original;
+            }
             ReleaseDate.Date = string.IsNullOrEmpty(value) ? null : value;
             Set("releaseDate", ReleaseDate.Date == null && !ReleaseDate.ComingSoon ? null : ReleaseDate.ToBsonDocument());
         }

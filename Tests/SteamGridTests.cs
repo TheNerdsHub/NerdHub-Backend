@@ -11,6 +11,7 @@ namespace NerdHub.Tests;
 public class SteamGridTests
 {
     private const string Cdn = "https://cdn2.steamgriddb.com/grid/00000000000000000000000000000001.png";
+    private const string HeroCdn = "https://cdn2.steamgriddb.com/hero/00000000000000000000000000000001.png";
     private sealed record Grid(int id, int width, int height, string mime, string[]? tags, object author,
         string url, string thumb, bool nsfw = false, bool humor = false, bool epilepsy = false,
         bool animated = false, string? type = null);
@@ -47,6 +48,50 @@ public class SteamGridTests
     }
 
     [Fact]
+    public async Task PeakHeroesUseTheHeroesEndpointAndCannotBeSubstitutedForPortraitsOrGrids()
+    {
+        var hero = Header with { url = HeroCdn, type = "hero", width = 1920, height = 620, mime = "image/png" };
+        using var transport = new Stub([hero, hero with { id = 2, url = Cdn }, hero with { id = 3, type = "grid" },
+            hero with { id = 4, tags = ["nsfw"] }, hero with { id = 5, animated = true }])
+            { Width = 1920, Height = 620 };
+        using var client = new HttpClient(transport, false);
+        var api = new SteamGrid(client, "fixture");
+        var result = await api.ForTitle([new(5492144, "PEAK", true, null)], 5492144, SteamGrid.Slot.Hero, default);
+        Assert.StartsWith("/api/v2/heroes/game/5492144?dimensions=1920x620,3840x1240,1600x650", Assert.Single(transport.Paths));
+        var image = Assert.Single(result.Items);
+        Assert.Equal(1, image.Id);
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.Download(image, SteamGrid.Slot.Header, default));
+        Assert.Equal(0, transport.Downloads);
+
+        using var service = new SteamGridArtwork(transport, new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["SteamGridDb:ApiKey"] = "fixture" }).Build());
+        var editor = new SteamGridArtwork.Context("editor", ObjectId.GenerateNewId(), 8, 3527290);
+        var option = Assert.Single((await service.Options(editor, SteamGrid.Slot.Hero, null, default)).Items);
+        Assert.StartsWith("/api/v2/heroes/steam/3527290?", transport.Paths[1]);
+        var preview = await service.Load(editor.Subject, editor.Edition, option.PreviewToken, default);
+        Assert.NotNull(preview);
+        Assert.Equal("hero", preview.Credit.SteamGridType);
+        Assert.Equal((1280, 413), (preview.Cover.Width, preview.Cover.Height));
+        Assert.Throws<InvalidDataException>(() => service.Select(editor.Subject, editor.Edition, 8, SteamGrid.Slot.Cover, option.PreviewToken));
+        Assert.Same(preview, service.Select(editor.Subject, editor.Edition, 8, SteamGrid.Slot.Header, option.PreviewToken).Result);
+    }
+
+    [Theory]
+    [InlineData(3840, 1240, 413)]
+    [InlineData(1600, 650, 520)]
+    public async Task HeroSizeIsCheckedBeforeResizing(int width, int height, int scaledHeight)
+    {
+        using var transport = new Stub([]) { Width = width, Height = height };
+        using var http = new HttpClient(transport);
+        var api = new SteamGrid(http, "fixture");
+        var image = new SteamGrid.Image(1, "Artist", null, null, null, HeroCdn);
+        var result = await api.Download(image, SteamGrid.Slot.Hero, default);
+        Assert.Equal((1280, scaledHeight), (result.Width, result.Height));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.Download(image with { Width = 1920, Height = 620 },
+            SteamGrid.Slot.Hero, default));
+    }
+
+    [Fact]
     public async Task MissingGameReturnsNoMatchesAndMissingImageIsAnError()
     {
         using var transport = new Stub([]) { Status = HttpStatusCode.NotFound };
@@ -69,6 +114,7 @@ public class SteamGridTests
         var api = new SteamGrid(client, "fixture");
         var first = await api.ForSteam(123, SteamGrid.Slot.Header, default);
         Assert.Empty(first.Items);
+        Assert.Equal("1 (content tags)", first.FilterInfo);
         Assert.True(first.HasMore);
         transport.Data = [Header];
         transport.Page = 1;
@@ -228,7 +274,7 @@ public class SteamGridTests
         internal HttpStatusCode Status = HttpStatusCode.OK;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
-            if (request.RequestUri?.AbsoluteUri == Cdn)
+            if (request.RequestUri?.AbsoluteUri is Cdn or HeroCdn)
             {
                 Downloads++;
                 Assert.Null(request.Headers.Authorization);

@@ -19,6 +19,22 @@ public sealed class StorefrontOverlayTests
     private static readonly PlatformMap Map = new(PlatformSeed.Create());
     private static readonly SteamStoreRegion Region = new(new ConfigurationBuilder().Build());
 
+    [Fact]
+    public void TheNativeDestinationSurvivesAnEmptyRegistryAndDoesNotCountAsAnExtraStore()
+    {
+        var steam = new Storefront("Steam", "550", "https://store.steampowered.com/app/550", 10) { StoreId = "steam" };
+        var game = new GameDetails { Appid = 550, Storefronts = [steam] };
+        Assert.True(StorePrices.MissingLinks(game, Map));
+        var detail = GameOffers.Describe(game, Region, DateTime.UnixEpoch, new PlatformMap([]));
+        var listing = Assert.Single(detail.Listings!);
+        Assert.Equal("Steam", listing.Store.Source);
+        Assert.Equal(steam.Url, listing.Store.Url);
+        Assert.Equal("steam", listing.Store.StoreId);
+        Assert.False(StorePrices.MissingLinks(new GameDetails { Storefronts = [steam] }, Map));
+        game.Storefronts = [steam, new Storefront("GOG", null, "https://www.gog.com/game/example", 20)];
+        Assert.False(StorePrices.MissingLinks(game, Map));
+    }
+
     private static BsonDocument Defaults(params Storefront[] links)
     {
         MongoMapping.Register();

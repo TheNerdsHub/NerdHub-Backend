@@ -9,7 +9,7 @@ namespace NerdHub.Services;
 
 public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, SteamService steam, SteamHttp http,
     IHttpClientFactory factory, IProgressTracker progress, LibraryReconciliation reconciliation,
-    TimeProvider clock, ILogger<SteamLibrarySync> logger)
+    TimeProvider clock, ILogger<SteamLibrarySync> logger, SteamIgdbQueue igdbQueue)
 {
     private readonly IMongoCollection<GameDetails> _games = mongo.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
 
@@ -96,6 +96,7 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
                     .Include(game => game.NeedsSteamMetadata).Include(game => game.ManualPlaytimeMinutes))
                 .ToListAsync(token)).ToDictionary(game => game.Appid!.Value);
             var writes = new List<WriteModel<GameDetails>>();
+            var importedApps = new List<int>();
             foreach (var (appId, playtime) in batch)
             {
                 if (blacklist.Contains(appId))
@@ -107,7 +108,8 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
 
                 var hasGame = existing.TryGetValue(appId, out var current);
                 GameDetails? metadata = null;
-                if (!hasGame || overrideExisting || current?.NeedsSteamMetadata == true)
+                var refreshMetadata = !hasGame || overrideExisting || current?.NeedsSteamMetadata == true;
+                if (refreshMetadata)
                 {
                     try
                     {
@@ -135,6 +137,9 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
                                 entry.Key, entry.Value.PlaytimeForever) ?? entry.Value.PlaytimeForever
                         }))))
                 {
+                    // An unchanged library copy can still need its first IGDB
+                    // check or a retry after the cooldown. Exclude failed reads.
+                    if (!refreshMetadata) importedApps.Add(appId);
                     result.SkippedGamesCount++;
                     continue;
                 }
@@ -149,6 +154,7 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
                 writes.Add(new UpdateOneModel<GameDetails>(filter.Eq(game => game.Appid, appId),
                     new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) }))
                 { IsUpsert = metadata is not null });
+                importedApps.Add(appId);
             }
 
             if (writes.Count > 0)
@@ -156,6 +162,7 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
                 var saved = await _games.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, token);
                 result.UpdatedGamesCount += checked((int)saved.ModifiedCount + saved.Upserts.Count);
             }
+            if (importedApps.Count > 0) await igdbQueue.AfterCommit(importedApps, token, blacklist);
             processed += batch.Length;
             progress.SetProgress(operationId, 10 + 89 * processed / owners.Count, "Processing Games",
                 $"Processed {processed} of {owners.Count} distinct games.");

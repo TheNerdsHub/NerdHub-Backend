@@ -15,7 +15,7 @@ namespace NerdHub.Controllers;
 public sealed partial class ManualGamesController(IMongoClient client, UserMappingService users, CatalogChanges changes, GameMerges merges,
     AccountConnections connections, IConfiguration settings,
     ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock, PlatformRegistry platforms,
-    SteamGridArtwork steamGrid) : ControllerBase
+    SteamGridArtwork steamGrid, SteamIgdbQueue igdbQueue) : ControllerBase
 {
     [Authorize(Policy = Access.Admin)]
     [HttpGet("providers")]
@@ -152,6 +152,7 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             if (igdbMatch is null) return NotFound("This IGDB game could not be found.");
         }
 
+        IActionResult result;
         await manualBlacklist.Mutations.WaitAsync(token);
         try
         {
@@ -186,9 +187,12 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             }
             game.OwnedBy = new OwnedBy { SteamId = steamIds.Count > 0 ? steamIds.ToList() : null };
             game.ManualOwners = manualOwners.Count > 0 ? manualOwners : null;
-            return await Save(game, library, existingId, steamFields, igdbMatch, createOnly, token);
+            result = await Save(game, library, existingId, steamFields, igdbMatch, createOnly, token);
         }
         finally { manualBlacklist.Mutations.Release(); }
+        if (library?.AppId is int savedApp && result is ObjectResult { Value: GameDetails })
+            await igdbQueue.AfterCommit([savedApp], token);
+        return result;
     }
 
     private async Task<IActionResult> Save(GameDetails game, LibraryGame? library, ObjectId? existingId,
@@ -198,7 +202,29 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         {
             try
             {
-                var saved = await SaveLinked(game, library, existingId, steamFields, igdbMatch, createOnly, token);
+                GameDetails? target = null;
+                if (!createOnly && igdbMatch != null)
+                {
+                    // An IGDB match is supplemental on Steam editions. Multiple editions can
+                    // share that ID, so never let an upsert pick one of them arbitrarily.
+                    var matches = await _games.Find(item => item.IgdbId == igdbMatch.Id)
+                        .Project<GameDetails>(StorePrices.ProductFields)
+                        .Limit(2).ToListAsync(token);
+                    if (matches.Any(item => item.Appid > 0))
+                        return Conflict("This IGDB match is already linked to a Steam game. Open that game to edit it.");
+                    if (matches.Count > 1)
+                        return Conflict("Several editions use this IGDB match. Open the edition you want to edit.");
+                    target = matches.SingleOrDefault();
+                }
+                else if (existingId is ObjectId id && library?.AppId is int appId)
+                {
+                    target = await _games.Find(item => item.Id == id).Project<GameDetails>(StorePrices.ProductFields)
+                        .FirstOrDefaultAsync(token);
+                    if (target == null) return Conflict("This edition no longer exists. Refresh the list.");
+                    if (SteamIgdbMatcher.ConflictingProduct(target, appId))
+                        return Conflict("IGDB lists a different Steam product for this edition. Check Provider Match before linking.");
+                }
+                var saved = await SaveLinked(game, library, existingId, steamFields, igdbMatch, createOnly, target, token);
                 if (saved is null)
                     return Conflict("The game changed, is missing or has a different library ID. Refresh and try again.");
                 changes.Publish();
@@ -215,6 +241,7 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         }
 
         game.ManualFields = ["name", "platformName"];
+        game.ManualPlaytimeMinutes = game.PlaytimeByUser?.ToDictionary(entry => entry.Key, entry => entry.Value.PlaytimeForever);
         if (game.OwnerLinks is { Count: > 0 } links)
         {
             // The search index contains both kinds of ownership. Freeze the
@@ -230,18 +257,25 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
     }
 
     private async Task<GameDetails?> SaveLinked(GameDetails game, LibraryGame? library, ObjectId? existingId,
-        BsonDocument? steamFields, IgdbGame? igdbMatch, bool createOnly, CancellationToken token)
+        BsonDocument? steamFields, IgdbGame? igdbMatch, bool createOnly, GameDetails? target, CancellationToken token)
     {
         var filters = Builders<GameDetails>.Filter;
-        // A persisted MongoDB document always has an _id. The submissions
-        // route can run the provider pipeline only on a fresh upsert.
-        var filter = createOnly ? filters.Exists(item => item.Id, false)
-            : existingId is ObjectId id ? filters.Eq(item => item.Id, id)
-            : igdbMatch is not null ? filters.Eq(item => item.IgdbId, igdbMatch.Id) : library!.Filter;
-        var allowInsert = existingId is null;
+        // A persisted document always has an _id. Neither a submission nor a
+        // fresh IGDB add may overwrite an edition linked during this request.
+        FilterDefinition<GameDetails> filter;
+        if (createOnly) filter = filters.Exists(item => item.Id, false);
+        else if (igdbMatch != null)
+        {
+            filter = filters.Eq(item => item.IgdbId, igdbMatch.Id);
+            filter &= target == null ? filters.Exists(item => item.Id, false)
+                : filters.Eq(item => item.Id, target.Id) & !filters.Gt(item => item.Appid, 0);
+        }
+        else filter = existingId is ObjectId id ? filters.Eq(item => item.Id, id) : library!.Filter;
+        if (target != null) filter &= GameFieldSync.Revision(target.EditRevision) & StorePrices.ProductGuard(target);
+        var allowInsert = existingId is null && target == null;
         var fields = new BsonDocument
         {
-            { "editRevision", NextRevision() },
+            { "editRevision", GameFieldSync.NextRevision() },
             { "type", LibraryGame.IfMissing("type", "game") },
             { "LastModifiedTime", LibraryGame.Literal(game.LastModifiedTime) }
         };
@@ -267,10 +301,11 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
                 var newSteamLink = existingId is null
                     ? new BsonDocument("$eq", new BsonArray { "$_id", game.Id })
                     : new BsonDocument("$eq", new BsonArray { LibraryGame.IfMissing("appid", 0), 0 });
-                fields["needsSteamMetadata"] = new BsonDocument("$cond", new BsonArray
-                {
-                    newSteamLink, true, LibraryGame.IfMissing("needsSteamMetadata", "$$REMOVE")
-                });
+                fields["needsSteamMetadata"] = GameFieldSync.When(newSteamLink, true,
+                    LibraryGame.IfMissing("needsSteamMetadata", "$$REMOVE"));
+                // Switching an existing edition to Steam changes its ITAD lookup key.
+                // Re-saving the same Steam identity must preserve current prices.
+                if (existingId.HasValue) PriceProductState.Clear(fields, newSteamLink);
             }
             fields["appid"] = appId;
         }
@@ -313,14 +348,14 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             if (stored is null)
             {
                 if (!allowInsert) return null;
-                filter &= Revision(0);
+                filter &= GameFieldSync.Revision(0);
                 if (game.ManualOwners != null) filter &= filters.Exists(item => item.ManualOwners, false);
                 if (game.OwnerLinks != null) filter &= filters.Exists(item => item.OwnerLinks, false);
             }
             else
             {
                 allowInsert = false;
-                filter &= filters.Eq(item => item.Id, stored.Id) & Revision(stored.EditRevision);
+                filter &= filters.Eq(item => item.Id, stored.Id) & GameFieldSync.Revision(stored.EditRevision);
             }
             if (game.ManualOwners is { } namedOwners)
             {
@@ -364,7 +399,13 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         };
         if (steamFields is not null) stages.Add(new("$set", steamFields));
         stages.Add(new("$set", fields));
-        if (igdbMatch is not null) stages.Add(new("$set", GameMetadataController.MetadataFields(igdbMatch, clock.GetUtcNow(), platforms.Current)));
+        if (igdbMatch is not null)
+        {
+            var map = platforms.Current;
+            var metadata = GameMetadataController.MetadataFields(igdbMatch, clock.GetUtcNow(), map);
+            if (target?.ItadId != null) PriceProductState.Compare(target, igdbMatch.Listings(map), map).Apply(metadata);
+            stages.Add(new("$set", metadata));
+        }
         // Apply self-ownership after any admin-supplied imports so the editor
         // can remove this link without dropping imported copies.
         if (editorLinks != null) stages.Add(new("$set", new BsonDocument
@@ -394,21 +435,11 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         return owners.Values.ToList();
     }
 
-    internal static FilterDefinition<GameDetails> Revision(long value)
-    {
-        var filters = Builders<GameDetails>.Filter;
-        var exact = filters.Eq(item => item.EditRevision, value);
-        return value == 0 ? exact | filters.Exists(item => item.EditRevision, false) : exact;
-    }
-
-    internal static BsonDocument NextRevision() =>
-        new("$add", new BsonArray { LibraryGame.IfMissing("editRevision", 0L), 1L });
-
     private async Task<IActionResult> Commit(ObjectId id, long revision, UpdateDefinition<GameDetails> update,
         CancellationToken token, ObjectId? expectedRoot = null, IEnumerable<string>? compatibleEditions = null,
         FilterDefinition<GameDetails>? expected = null)
     {
-        var filter = Revision(revision);
+        var filter = GameFieldSync.Revision(revision);
         if (expected != null) filter &= expected;
         switch (await merges.Edit(id, filter, update, token, expectedRoot, compatibleEditions))
         {
@@ -476,7 +507,7 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
 
         var fields = new BsonDocument
         {
-            { "editRevision", NextRevision() },
+            { "editRevision", GameFieldSync.NextRevision() },
             { "name", LibraryGame.Literal(title) },
             { "LastModifiedTime", DateTime.UtcNow.ToString("o") }
         };
@@ -501,12 +532,14 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         {
             var map = platforms.Current;
             GameDetails? saved = null;
-            if (edit.HasRetiredLinks(map))
+            var preserveDate = edit.HasNonIsoDate;
+            if (preserveDate || edit.HasRetiredLinks(map))
             {
-                // Only this edition's saved manual links can survive retirement.
-                // Commit checks the same revision again before writing.
+                // Validate retained provider date text and retired manual links
+                // against this edition. Commit checks the same revision again.
                 saved = await _games.Find(game => game.Id == gameId)
                     .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.EditRevision)
+                        .Include(game => game.ReleaseDate)
                         .Include(game => game.ManualFields).Include(game => game.Storefronts))
                     .FirstOrDefaultAsync(token);
                 if (saved == null) return NotFound("This game is no longer in the catalog.");
@@ -514,6 +547,9 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             }
             edit.Metadata(fields, manualFields, map, saved);
             expected = await PrepareImages(gameId, edit, fields, manualFields, token);
+            // A provider refresh can replace the date without advancing EditRevision.
+            if (preserveDate)
+                expected &= Builders<GameDetails>.Filter.Eq(game => game.ReleaseDate!.Date, edit.ReleaseDate!.Date);
             if (edit.RestoreFields is { Length: > 0 } restore)
             {
                 if (restore.Length > GameFieldSync.Editable.Length || restore.Distinct().Count() != restore.Length ||
@@ -571,7 +607,7 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         }
         if (fields.ElementCount == 0) return BadRequest("Enter a change to save.");
         fields["LastModifiedTime"] = clock.GetUtcNow().UtcDateTime.ToString("o");
-        fields["editRevision"] = NextRevision();
+        fields["editRevision"] = GameFieldSync.NextRevision();
         var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
         return await Commit(gameId, edit.ExpectedRevision, update, token, root, expected: expected);
     }

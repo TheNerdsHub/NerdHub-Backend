@@ -19,7 +19,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
 
     private readonly IMongoCollection<GameDetails> _games =
         client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
-    private const string AvailabilityKey = "catalog-availability";
+    private const string AvailabilityKey = CatalogAvailability.CacheKey;
 
     private Task<CatalogAvailability> Availability(CancellationToken token) =>
         changes.Read(AvailabilityKey, () => CatalogAvailability.Load(_games, platforms.Current, region, token));

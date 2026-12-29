@@ -55,7 +55,7 @@ public sealed class SteamGridArtwork(IHttpClientFactory clients, IConfiguration 
             images = await api.ForSteam(editor.AppId.Value, slot, token, page);
         else throw new InvalidDataException("Search for a SteamGridDB game and choose the matching edition.");
         var options = images.Items.Select(image => new Choice(image.Id, image.Author, Remember(new Ticket(editor, slot, image))));
-        return new(options.ToArray(), images.HasMore);
+        return new(options.ToArray(), images.HasMore, images.FilterInfo);
     }
 
     private Ticket? Find(string? subject, ObjectId id, string key) =>
@@ -76,7 +76,11 @@ public sealed class SteamGridArtwork(IHttpClientFactory clients, IConfiguration 
             try { cover = await new SteamGrid(client, _key).Download(image, ticket.Slot, token); }
             finally { _downloads.Release(); }
             var credit = new ImageCredit("SteamGridDB", image.Id.ToString(CultureInfo.InvariantCulture),
-                cover.Width, cover.Height) { Author = image.Author };
+                cover.Width, cover.Height)
+            {
+                Author = image.Author,
+                SteamGridType = ticket.Slot == SteamGrid.Slot.Hero ? "hero" : null
+            };
             return _cache.Set("preview:" + key, new Preview(cover, credit), new MemoryCacheEntryOptions
                 { Size = cover.Bytes.Length + 512, AbsoluteExpirationRelativeToNow = Lifetime });
         }
@@ -85,7 +89,8 @@ public sealed class SteamGridArtwork(IHttpClientFactory clients, IConfiguration 
 
     internal (Preview Result, int? AppId) Select(string? subject, ObjectId id, long revision, SteamGrid.Slot slot, string key)
     {
-        if (Find(subject, id, key) is { } ticket && ticket.Slot == slot && ticket.Editor.Revision == revision &&
+        if (Find(subject, id, key) is { } ticket && ticket.Editor.Revision == revision &&
+            (ticket.Slot == slot || ticket.Slot == SteamGrid.Slot.Hero && slot == SteamGrid.Slot.Header) &&
             _cache.TryGetValue<Preview>("preview:" + key, out var result) && result != null)
             return (result, ticket.Editor.AppId);
         throw new InvalidDataException("Refresh SteamGridDB artwork and review the image for this edition again before saving.");

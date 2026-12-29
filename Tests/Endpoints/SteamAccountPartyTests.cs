@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
+using Moq;
 using NerdHub.Models;
+using NerdHub.Services;
 
 namespace NerdHub.Tests.Endpoints;
 
@@ -84,6 +87,48 @@ public sealed class SteamAccountPartyTests : IDisposable
     }
 
     [Fact]
+    public async Task GameNightKeepsSameNamedEditionsSeparateFromTheTitleUsedToRecheckAPick()
+    {
+        using var client = await _host.ClientAsync(Actor.Member);
+        var root = new GameDetails { Name = "Orbit", Appid = 401 };
+        var child = new GameDetails
+        {
+            Name = root.Name, LibrarySource = "GOG", PartyPlay = new(2, 4, false),
+            OwnedBy = new() { SteamId = [Alt, Friend] }
+        };
+        var other = new GameDetails
+        {
+            Name = root.Name, Appid = 402, PartyPlay = new(2, 4, false),
+            OwnedBy = new() { SteamId = [Primary, Friend] }
+        };
+        EndpointHost.Find(_host.Games, child, other, root);
+        var database = _host.Services.GetRequiredService<IMongoClient>().GetDatabase("NH-Games");
+        var state = new GameMergeState { Parents = { [child.Id.ToString()] = root.Id } };
+        EndpointHost.Find(Mock.Get(database.GetCollection<GameMergeState>("gameMerges")), state);
+        var plan = new { players = new[] { Primary, Friend }, size = 2, checkPicks = new[] { root.Id.ToString() } };
+        using var response = await client.PostAsJsonAsync("/api/party/plan", plan);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var matches = result.GetProperty("items").EnumerateArray()
+            .ToDictionary(item => item.GetProperty("id").GetString()!, item => item.GetProperty("editionId").GetString());
+        Assert.Equal(2, matches.Count);
+        Assert.Equal(other.Id.ToString(), matches[other.Id.ToString()]);
+        Assert.Equal(child.Id.ToString(), matches[root.Id.ToString()]);
+        var pick = Assert.Single(result.GetProperty("checkedPicks").EnumerateArray());
+        Assert.Equal(root.Id.ToString(), pick.GetProperty("id").GetString());
+        Assert.Equal(child.Id.ToString(), pick.GetProperty("editionId").GetString());
+
+        // Previously saved lists remain stable, even when a new plan for that
+        // title would now recommend a different edition.
+        var legacy = new GameNightList("group", null, 2, [new(root.Id.ToString(), "Orbit", "Saved mode", null)]);
+        EndpointHost.Find(Mock.Get(database.GetCollection<GameNightList>("gameNightLists")), legacy);
+        var saved = await client.GetFromJsonAsync<JsonElement>("/api/party/shortlists");
+        var savedItem = Assert.Single(saved.GetProperty("items").EnumerateArray());
+        Assert.Equal(root.Id.ToString(), savedItem.GetProperty("gameId").GetString());
+        Assert.Equal("Saved mode", savedItem.GetProperty("note").GetString());
+    }
+
+    [Fact]
     public async Task GameNightResolvesAltCopyAndRejectsSelectingBothAccounts()
     {
         EndpointHost.Find(_host.Games, new GameDetails
@@ -102,7 +147,7 @@ public sealed class SteamAccountPartyTests : IDisposable
     }
 
     [Fact]
-    public async Task BotGameLookupReportsOneOwnerWithCombinedPlaytime()
+    public async Task LookupCollapsesAltsButOnlyTheAdminReceivesCombinedPlaytime()
     {
         EndpointHost.Find(_host.Games, new GameDetails
         {
@@ -119,7 +164,10 @@ public sealed class SteamAccountPartyTests : IDisposable
         Assert.Equal("Main player", label.Value.GetString());
         var game = result.GetProperty("game");
         Assert.Equal(Primary, Assert.Single(game.GetProperty("ownedBy").GetProperty("steamId").EnumerateArray()).GetString());
-        var playtime = Assert.Single(game.GetProperty("playtimeByUser").EnumerateObject());
+        Assert.False(game.TryGetProperty("playtimeByUser", out _));
+        using var admin = await _host.ClientAsync(Actor.Admin);
+        var detail = await admin.GetFromJsonAsync<JsonElement>("/api/game-lookup?appId=401");
+        var playtime = Assert.Single(detail.GetProperty("game").GetProperty("playtimeByUser").EnumerateObject());
         Assert.Equal(Primary, playtime.Name);
         Assert.Equal(35, playtime.Value.GetProperty("playtime_forever").GetInt32());
     }

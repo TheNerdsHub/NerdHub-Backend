@@ -58,6 +58,8 @@ builder.Services.AddSingleton<GameMerges>();
 builder.Services.AddSingleton<PartyPlanner>();
 builder.Services.AddSingleton<ManualGameBlacklist>();
 builder.Services.AddSingleton<IgdbClient>();
+builder.Services.AddScoped<SteamIgdbQueue>();
+builder.Services.AddScoped<SteamIgdbMatcher>();
 builder.Services.AddSingleton<SteamGridArtwork>();
 builder.Services.AddScoped<StorePrices>();
 builder.Services.AddHttpClient("itad", client =>

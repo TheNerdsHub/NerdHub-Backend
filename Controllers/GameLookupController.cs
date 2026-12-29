@@ -14,13 +14,15 @@ namespace NerdHub.Controllers;
 [Authorize(Policy = Access.AdminOrBot)]
 [Route("api/game-lookup")]
 public sealed class GameLookupController(IMongoClient client, UserMappingService users, GameMerges merges,
-    PartyPlanner planner, PlatformRegistry platforms) : ControllerBase
+    PartyPlanner planner, PlatformRegistry platforms, CatalogChanges changes, SteamStoreRegion region) : ControllerBase
 {
     private readonly IMongoCollection<GameDetails> _games = client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
     private static readonly FilterDefinitionBuilder<GameDetails> Games = Builders<GameDetails>.Filter;
     private static readonly ProjectionDefinition<GameDetails> DetailProjection =
         Builders<GameDetails>.Projection.Combine(SteamService.ListProjection,
             Builders<GameDetails>.Projection.Include(game => game.Storefronts).Include(game => game.UsPrices)
+                .Include(game => game.IgdbId).Include(game => game.ItadId).Include(game => game.EditRevision)
+                .Include(game => game.PartyPlay)
                 .Include(game => game.IgdbPlatforms).Include(game => game.ExcludedStoreIds).Include("providerDefaults.storefronts")
                 .Include(game => game.ManualFields).Include(game => game.PortraitImage)
                 .Include(game => game.HeaderArt).Include(game => game.PortraitArt));
@@ -41,19 +43,23 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
 
         if (string.IsNullOrWhiteSpace(name) || name.Length > 200) return BadRequest("Enter an App ID or game name.");
         var pattern = Regex.Escape(name.Trim());
-        var exactName = await _games.Find(Games.Regex(game => game.Name, new BsonRegularExpression("^" + pattern + "$", "i")))
+        var exactPattern = new BsonRegularExpression("^" + pattern + "$", "i");
+        var exactName = await _games.Find(Games.Regex(game => game.Name, exactPattern))
             .Sort(SortByName).Project<GameDetails>(DetailProjection).FirstOrDefaultAsync(token);
         if (exactName is not null) return Ok(await Describe(exactName, state, token));
 
+        var exactAlias = await _games.Find(Games.Regex("searchAliases", exactPattern))
+            .Sort(SortByName).Project<GameDetails>(DetailProjection).FirstOrDefaultAsync(token);
+        if (exactAlias is not null) return Ok(await Describe(exactAlias, state, token));
+
         var regex = new BsonRegularExpression(pattern, "i");
-        var names = Games.Regex(game => game.Name, regex);
-        if (state.Parents.Count > 0) names |= Games.Regex("variants.name", regex);
-        var matches = await merges.Catalog(state).Match(names)
+        var names = Games.Regex(game => game.Name, regex) | Games.Regex("searchAliases", regex);
+        var matches = await _games.Aggregate().Match(await OnePerTitle(names, state, token))
             .Sort(SortByName).Limit(11).Project<GameDetails>(DetailProjection).ToListAsync(token);
         return matches.Count switch
         {
             0 => NotFound(),
-            1 => await DescribeResult(matches[0], state, token),
+            1 => Ok(await Describe(matches[0], state, token)),
             _ => Ok(new GameLookupResponse(Matches: matches.Take(10).Select(game => new GameName(game.Name, game.Appid)).ToArray(), HasMore: matches.Count > 10))
         };
     }
@@ -63,11 +69,22 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
     public async Task<IActionResult> Random([FromQuery] string? genre, [FromQuery] string? platform, CancellationToken token)
     {
         var state = await merges.Read(token);
-        var query = await SteamService.BuildListFilter(new GameListQuery { Genre = genre, Platform = platform },
+        var query = await SteamService.BuildListFilter(new GameListQuery { Genre = genre },
             _games, platforms.Current, state, token);
-        var selected = await merges.Catalog(state).Match(query).Sample(1)
+        IReadOnlyList<ObjectId>? ids = null;
+        if (!string.IsNullOrWhiteSpace(platform))
+        {
+            var index = await changes.Read(CatalogAvailability.CacheKey,
+                () => CatalogAvailability.Load(_games, platforms.Current, region, token));
+            ids = index.PlatformEditions(platform);
+            if (ids.Count == 0) return NotFound();
+            query &= Games.In(game => game.Id, ids);
+        }
+        var hasGenre = !string.IsNullOrWhiteSpace(genre);
+        query = !hasGenre && ids == null ? state.Roots : await OnePerTitle(query, state, token, hasGenre ? null : ids);
+        var selected = await _games.Aggregate().Match(query).Sample(1)
             .Project<GameDetails>(DetailProjection).FirstOrDefaultAsync(token);
-        return selected is null ? NotFound() : await DescribeResult(selected, state, token);
+        return selected is null ? NotFound() : Ok(await Describe(selected, state, token));
     }
 
     [HttpPost("shared")]
@@ -128,38 +145,45 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
         return matches.Where(game => examples.Contains(game.Id)).ToArray();
     }
 
-    // Aggregated roots already contain all owners. Resolve the unmodified
-    // root first so a copy from another edition retains its actual source.
-    private async Task<IActionResult> DescribeResult(GameDetails selected, GameMergeState state, CancellationToken token)
+    // Filter real editions before de-duplicating. This keeps the selected edition's
+    // links and prevents games with several matching editions getting extra draws.
+    private async Task<FilterDefinition<GameDetails>> OnePerTitle(FilterDefinition<GameDetails> filter,
+        GameMergeState state, CancellationToken token, IReadOnlyList<ObjectId>? knownMatches = null)
     {
-        if (state.Contains(selected.Id))
-        {
-            selected = await _games.Find(game => game.Id == selected.Id).Project<GameDetails>(DetailProjection)
-                .FirstOrDefaultAsync(token);
-            if (selected is null) return NotFound();
-        }
-        return Ok(await Describe(selected, state, token));
+        if (state.Parents.Count == 0) return filter;
+        var members = state.Parents.Keys.Select(ObjectId.Parse).Concat(state.Parents.Values).Distinct();
+        var matches = knownMatches != null ? knownMatches.Intersect(members) :
+            await _games.Find(Games.In(game => game.Id, members) & filter).Project(game => game.Id).ToListAsync(token);
+        var duplicates = matches.GroupBy(state.Root).SelectMany(group =>
+            group.OrderBy(id => id != group.Key).ThenBy(id => id).Skip(1)).ToArray();
+        return duplicates.Length == 0 ? filter : filter & Games.Nin(game => game.Id, duplicates);
     }
 
     private async Task<GameLookupResponse> Describe(GameDetails game, GameMergeState state, CancellationToken token)
     {
+        // Capture the selected edition before Combine unions the root's systems.
+        var map = platforms.Current;
+        var systems = game.Platforms?.ToBsonDocument();
+        var names = map.Entries.Where(entry => entry.System &&
+                systems?.GetValue(entry.Id, false) is { IsBoolean: true, AsBoolean: true })
+            .Select(entry => entry.SystemLabel ?? entry.Name);
+        if (!string.IsNullOrWhiteSpace(game.PlatformName))
+        {
+            var entry = map.Resolve(game.PlatformName, "platform");
+            names = names.Append(entry?.SystemLabel ?? entry?.Name ?? game.PlatformName);
+        }
+        var labels = names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
         game = await merges.Combine(game, state, token);
         var identities = await users.ReadIdentitiesAsync(token);
         identities.Collapse(game);
-        var accounts = (game.OwnedBy?.SteamId ?? []).Distinct(StringComparer.Ordinal)
-            .Select(identities.MemberFor).OfType<SteamAccount>();
-        var map = platforms.Current;
-        var systems = game.Platforms?.ToBsonDocument();
-        var labels = map.Entries.Where(entry => entry.System &&
-                systems?.GetValue(entry.Id, false) is { IsBoolean: true, AsBoolean: true })
-            .Select(entry => entry.SystemLabel ?? entry.Name)
-            .Concat((game.Editions ?? []).Select(edition => edition.PlatformName).Prepend(game.PlatformName)
-                .OfType<string>().Where(name => !string.IsNullOrWhiteSpace(name))
-                .Select(name => map.Resolve(name, "platform") is { } entry ? entry.SystemLabel ?? entry.Name : name))
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return new(new GameDetailResponse(game, includeOwners: true), accounts.ToDictionary(account => account.SteamId,
-            account => string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname),
-            PlatformLabels: labels);
+        var ownerLabels = (game.OwnedBy?.SteamId ?? []).Distinct(StringComparer.Ordinal)
+            .Select(identities.MemberFor).OfType<SteamAccount>().ToDictionary(account => account.SteamId,
+                account => string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname);
+        var detail = Access.IsBot(User) ? GameDetailResponse.ForBot(game, ownerLabels.Keys)
+            : new GameDetailResponse(game, includeOwners: true);
+        return new(detail, ownerLabels,
+            PlatformLabels: labels.Length == 0 ? detail.Availability?.Platforms : labels);
     }
 }
 

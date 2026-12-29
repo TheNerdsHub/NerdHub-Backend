@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.WebUtilities;
+using MongoDB.Bson;
 using NerdHub.Models;
 
 namespace NerdHub.Services;
@@ -9,6 +10,24 @@ namespace NerdHub.Services;
 // reviewed separately and their identifiers never enter a price lookup.
 internal sealed partial record IgdbDiscovery(Storefront[] Listings, Storefront[] Ambiguous)
 {
+    // Shared by full IGDB metadata and supplemental matches on Steam games.
+    // Evaluate the override on the stored document so a late response can
+    // only refresh the provider default under a manual correction.
+    internal static BsonDocument Fields(IgdbGame match, DateTimeOffset now, PlatformMap map)
+    {
+        var fields = new BsonDocument
+        {
+            { "igdbId", match.Id },
+            { "igdbType", match.GameType?.Type is { Length: > 0 } type ? LibraryGame.Literal(type) : "$$REMOVE" },
+            { "igdbParentId", match.ParentId is long parent ? new BsonInt64(parent) : "$$REMOVE" },
+            { "igdbPlatforms", LibraryGame.Literal(new BsonArray(match.PlatformNames())) },
+            { "storefrontsCheckedAt", now.UtcDateTime }
+        };
+        GameFieldSync.Provider(fields, "storefronts", LibraryGame.Literal(new BsonArray(
+            match.Listings(map).Select(store => store.ToBsonDocument()))), "IGDB");
+        return fields;
+    }
+
     internal static IgdbDiscovery For(IgdbGame game, PlatformMap map)
     {
         var accepted = new List<Storefront>();
