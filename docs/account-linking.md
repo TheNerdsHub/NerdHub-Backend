@@ -9,6 +9,10 @@ NerdHub keeps two separate choices in **My Profile**. A verified link connects a
 3. Choose **Refresh Links** after review. Cancel an incorrect or expired request and start again. Approving Steam shows its primary and alternates. Discord needs a separate verification, even if its ID already appears in the same admin mapping. A Discord-only member can connect without a Steam library.
 4. To remove a profile link, choose **Disconnect**, review its effects and confirm. Reconnecting requires another review. Other verified links stay in place. If two links use the same group, the remaining link still reserves that group. To withdraw a shared handle, change its visibility separately.
 
+A verified Steam link lets **Games → Add Game** offer your primary account as the owner. Uncheck **Add me as an owner** to submit without adding yourself. Disconnecting keeps existing ownership records intact.
+
+A verified Discord link lets you opt in under **Wishlists → Price Alerts → Send Discord DMs**. Verification alone never subscribes you. Disconnecting or revoking Discord clears pending messages and stops DMs. Your targets and **My Price Alerts** stay on the website. A message that the bot has already handed to Discord may still arrive. After reconnecting, opt in again if you want messages.
+
 ## Verify and recover a link
 
 1. A different signed-in administrator opens **Admin → Accounts → Review Profile Links**. Check the login, member reference and exact numeric sender ID against a message received directly through the provider. A copied name, forwarded message or screenshot is insufficient. Ask the member to identify the NerdHub login they intended to connect.

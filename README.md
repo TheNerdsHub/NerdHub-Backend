@@ -139,6 +139,15 @@ Register a [Twitch developer application](https://api-docs.igdb.com/#getting-sta
 `Igdb__ClientId` and `Igdb__ClientSecret` in the backend environment. The queue is available
 without credentials. For Compose, use `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` instead.
 
+### SteamGridDB artwork
+
+Set `SteamGridDb__ApiKey` on the server or `STEAMGRIDDB_API_KEY` in the private
+Compose environment and recreate the app. **Edit Game → Artwork → Find Artwork on
+SteamGridDB** lets an admin select a credited header and portrait independently.
+It uses the linked Steam app ID or a title match you choose. The browser only
+receives local previews. A blank key hides the picker and preserves saved artwork.
+See [matching, validation and delivery](docs/wide-artwork.md#optional-steamgriddb-source).
+
 ### Running Locally
 
 To run the backend service locally, execute the following command from the root of the repository:
@@ -301,6 +310,16 @@ Discord bot credentials cannot access these routes.
 | `GET /api/Quotes/{id}/speakers` | Read one quote's original and resolved speakers, text, archive status and revision numbers. |
 | `POST /api/Quotes/{id}/speakers/preview` | Review a correction to this quote. Check exact dialogue prefixes and ambiguous lines before confirming. |
 | `PATCH /api/Quotes/{id}/speakers` | Send the preview token and quote revision. The server stores the corrected speakers, confirmed text and audit entry in one write. An expired preview or changed quote requires a fresh review. |
+| `POST /api/Quotes/selection/speakers` | Supply `ids` and `archived` to get the stored speaker names, counts and a selection token. |
+| `POST /api/Quotes/selection/speakers/preview` | Supply `selection`, `source`, `target` and `updateDialogue`. Review the counts and the first ten matching quotes. |
+| `POST /api/Quotes/selection/speakers/page` | Supply the preview `token` and a one-based `page` for more examples. |
+| `PATCH /api/Quotes/selection/speakers` | Confirm the preview `token` within ten minutes on the same process. Changes to the selection or alias revision require a new review. |
+
+In **Edit Quotes → Reassign Selected**, replacing `Me` with `Bailey` changes only
+that exact, case-sensitive stored name in the selected quotes. A shared quote
+keeps Charlie and its original submitter. Updating matching dialogue labels is
+optional. Each write checks for competing edits and records an audit entry.
+Review the reported count if some quotes changed during the save.
 
 Archive writes change only the visibility flag. Older documents without the flag
 remain active. Random and daily selections always check visibility, even for a saved
@@ -315,6 +334,20 @@ Open **Edit Game** on a game page to correct a specific edition. The
 provider defaults, search aliases, artwork slots and conflict handling.
 See [wide artwork](docs/wide-artwork.md) for the read-only IGDB review and
 [Storefronts](docs/storefronts/README.md) for phone and desktop comparisons.
+
+Every signed-in member can use **Games → Add Game** (`/games/add`). Select a
+Steam or configured IGDB result, or enter a manual title and platform. **Did you
+mean?** checks aliases, similar spellings, existing editions and provider IDs.
+The server rechecks for duplicate IDs or an identical normalized manual title
+and platform when saving. **Add me as an owner** starts checked. The form shows
+the verified primary Steam account or the name other members will see. Clear
+it to submit without ownership. Guests on OIDC-enabled sites cannot submit.
+
+`GET /api/Games/submissions` returns the submitter preview and provider availability.
+Use `/submissions/search` and `/submissions/suggestions` under `/api/Games` for
+provider and catalog searches respectively. `POST /api/Games/submissions` accepts
+multipart data for a new record, including `addMe` and the preview's `ownerRevision`
+as `expectedOwner`. Members cannot modify an existing title or assign other owners.
 
 Under **Admin → Games → Add Game**, enter a title and platform. A description, cover, and owners are
 optional. An owner may be a linked account or a name recorded for that entry, with an
@@ -390,6 +423,13 @@ similar cross-store names. Pick the title to keep and merge a match or select mu
 matches to review together. **Keep Separate** remembers the decision on future scans.
 The review list shows the full suggestion count. Change how many suggestions appear
 per page or jump directly to a page.
+
+**Mods Only** shows likely mod and base-game pairs. Review the Steam or IGDB
+parent, configured mod name or explicit title evidence. Ambiguous parents
+are skipped. A regular IGDB storefront refresh can fill in older links.
+**Configure Party Play** edits the identified base edition and keeps both
+catalog entries. Use **Review Merge** separately to combine the entries,
+or **Keep Separate** for a standalone game. Mod pairs require individual review.
 
 In **Admin → Games → Manage Games**, search for the title to keep and select **Keep for
 Merge**. Find the other entry by name or app ID and select **Merge Into Selected
@@ -531,12 +571,31 @@ player progress until the panel approaches the viewport or a member follows its 
 offers. Wishlist sync updates interest and sync times only. The sale filter uses
 the same regional, current observations as the catalog regardless of their age.
 Expired and last-known prices are labeled and excluded from sale results.
-Members can opt in to an in-app inbox at `/api/wishlist-deals/alerts`. Up to
-50 targets use Steam hundredths in the configured country and currency. The worker
-checks every ten minutes and observes local quiet hours. Delivery requires an offer
+### Price alerts
+
+**Wishlists → Price Alerts → My Price Alerts** is a private history of the
+member’s latest 100 matches. **Enable Price Alerts** turns on new matches.
+`GET` and `PUT /api/wishlist-deals/alerts` read and update up to 50 targets
+in Steam hundredths for the configured country and currency. NerdHub checks on
+save and every ten minutes, observing local quiet hours. Delivery requires an offer
 observed within 48 hours from Steam or a store explicitly listed as compatible with
 Steam in the native mode. New observations alone do not generate repeat matches.
-The inbox holds the latest 100 alerts. Region changes pause delivery.
+Region changes pause delivery.
+
+**Send Discord DMs** is off by default. [Verify Discord](docs/account-linking.md)
+in My Profile first. The member must save `discordDm` with the current
+`discordLinkRevision`. The API resolves the recipient from the verified account.
+Only new matches can be sent. Quiet hours apply to both destinations. To stop
+DMs even during a region change, use `DELETE /api/wishlist-deals/alerts/discord`.
+Disconnecting, revocation or a Discord block stops DMs and retains web alerts.
+A message already sent to Discord cannot be recalled.
+
+The bot calls `POST /api/wishlist-deals/alerts/discord/claim` with the shared bot
+credential. The API rechecks the link, consent and current offers and leases
+one digest for 90 seconds. `POST /api/wishlist-deals/alerts/discord/complete`
+accepts its single-use `token` and an `outcome` of `sent`, `retry` or `blocked`.
+Retries reuse the same message nonce for up to three attempts. The bot never
+falls back to a public channel. Website matches remain available if the bot is down.
 
 Wishlist and achievement requests use the server’s `BACKEND_STEAM_API_KEY`.
 Steam still decides what the key can see. A Friends Only account appears with
