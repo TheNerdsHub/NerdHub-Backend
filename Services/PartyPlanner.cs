@@ -170,8 +170,7 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
                 .Concat((item.OwnerLinks ?? []).Select(copy => (copy.SteamId, Platform: map.Id(copy.Platform)))))
             .Select(copy => (SteamId: identities?.PrimaryId(copy.SteamId) ?? copy.SteamId, copy.Platform))
             .Where(copy => request.Accounts.Contains(copy.SteamId)).ToArray();
-        var offers = mode.Unverified ? Array.Empty<GameOffer>() : editions.SelectMany(item => GameOffers.Current(item, region, now))
-            .Select(offer => offer with { Store = map.Label(offer.Store) })
+        var offers = mode.Unverified ? Array.Empty<GameOffer>() : editions.SelectMany(item => GameOffers.Current(item, region, now, map))
             .OrderByDescending(item => item.Status == PriceObservation.Free).ThenBy(item => item.Price?.Final ?? 0).ToArray();
         // A mobile option must not inherit the desktop support of a paid PC edition.
         var freeVersions = (mode.FreeVersions ?? [])
@@ -179,7 +178,7 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
             .OrderBy(version => version.WithAds).ToArray();
         // With no cross-play declaration, test each storefront independently. A manually
         // confirmed list allows pooling. Unverified combinations require explicit opt-in.
-        var platforms = copies.Select(copy => copy.Platform).Concat(offers.Select(item => map.Id(item.Store)))
+        var platforms = copies.Select(copy => copy.Platform).Concat(offers.Select(item => map.StoreKey(item.Store, item.StoreId)))
             .Concat(freeVersions.Select(item => map.Id(item.Store))).Distinct(comparer).ToArray();
         var pools = mode.Stores.Length > 0 ? new[] { mode.Stores.Select(name => map.Id(name)).ToArray() } : platforms.Select(store => new[] { store }).ToArray();
         if (request.AllowUnknown && mode.Stores.Length == 0 && pools.Length > 1)
@@ -190,7 +189,7 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
             var pool = request.Store is { Length: > 0 } ? [request.Store] : available;
             var owners = copies.Where(copy => pool.Contains(copy.Platform, comparer))
                 .Select(copy => copy.SteamId).Distinct().Order().ToArray();
-            var prices = offers.Where(offer => pool.Contains(map.Id(offer.Store), comparer)).ToArray();
+            var prices = offers.Where(offer => pool.Contains(map.StoreKey(offer.Store, offer.StoreId), comparer)).ToArray();
             if (mode.Unverified && owners.Length < request.TargetSize) continue;
             var storeFree = prices.FirstOrDefault()?.Status == PriceObservation.Free;
             var version = storeFree ? null : freeVersions.FirstOrDefault(item => pool.Contains(map.Id(item.Store), comparer));
@@ -208,7 +207,7 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
                 settings, mode with { Stores = pool.Where(store => store.Length > 0).Select(map.FromId).ToArray(), FreeVersion = version }, unknown, free,
                 mode.SingleCopy && !free ? owners[0] : null, owners, buyers,
                 buyers > 0 && request.TargetSize == request.PartySize ? request.Accounts.Except(owners).ToArray() : [],
-                price, mode.Unverified ? null : GameOffers.Steam(game, region));
+                price, mode.Unverified ? null : GameOffers.Steam(game, region, map));
         }
     }
 }
