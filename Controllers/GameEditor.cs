@@ -19,7 +19,13 @@ public sealed partial class ManualGamesController
     {
         if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
         var state = await merges.Read(token);
-        var game = await _games.Find(row => row.Id == gameId)
+        var game = await _games.Aggregate().Match(row => row.Id == gameId)
+            .AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument
+            {
+                { "manualFields", GameFieldSync.ManualNames },
+                { "headerImage", GameFieldSync.When(GameFieldSync.HasUpload,
+                    LibraryGame.IfMissing("headerImage", Url.Action(nameof(GetCover), new { id })!), "$headerImage") }
+            }))
             .Project<GameDetails>(Builders<GameDetails>.Projection.Exclude(item => item.ManualCover)
                 .Exclude(item => item.ManualPortrait)).FirstOrDefaultAsync(token);
         if (game == null) return NotFound();

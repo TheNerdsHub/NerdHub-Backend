@@ -27,10 +27,22 @@ internal static class GameFieldSync
     internal static BsonDocument Empty(string field) =>
         new("$eq", new BsonArray { LibraryGame.IfMissing(field, ""), "" });
 
+    // Older manual uploads can predate both the header URL and the override list.
+    // Infer their status on the server, without reading the binary into the app.
+    internal static BsonDocument HasUpload =>
+        new("$eq", new BsonArray { new BsonDocument("$type", "$manualCover"), "binData" });
+
+    internal static BsonDocument ManualNames =>
+        new("$setUnion", new BsonArray { LibraryGame.IfMissing("manualFields", new BsonArray()),
+            When(HasUpload, new BsonArray { "headerImage" }, new BsonArray()) });
+
+    private static BsonDocument IsManual(string field) => new("$in", new BsonArray
+        { field, field == "headerImage" ? ManualNames : LibraryGame.IfMissing("manualFields", new BsonArray()) });
+
     internal static void Provider(BsonDocument fields, string field, BsonValue value, string provider,
         BsonValue? replace = null, BsonValue? eligible = null, string? slot = null)
     {
-        var manual = LibraryGame.IsManual(slot ?? field);
+        var manual = IsManual(slot ?? field);
         var allowed = eligible ?? BsonBoolean.True;
         var active = new BsonDocument("$and", new BsonArray
             { allowed, new BsonDocument("$not", new BsonArray { manual }), replace ?? BsonBoolean.True });
@@ -57,11 +69,11 @@ internal static class GameFieldSync
         foreach (var name in edited)
         {
             foreach (var field in Related(name))
-                fields["providerDefaults." + field] = When(LibraryGame.IsManual(name),
+                fields["providerDefaults." + field] = When(IsManual(name),
                     "$providerDefaults." + field, LibraryGame.IfMissing(field, BsonNull.Value));
         }
         BsonValue next = new BsonDocument("$setUnion", new BsonArray
-            { LibraryGame.IfMissing("manualFields", new BsonArray()), new BsonArray(edited) });
+            { ManualNames, new BsonArray(edited) });
         if (restore is { Length: > 0 })
         {
             foreach (var name in restore)
@@ -83,7 +95,8 @@ internal static class GameFieldSync
     {
         var f = Builders<GameDetails>.Filter;
         if (names is not { Length: > 0 }) return f.Empty;
-        var allowed = f.All(item => item.ManualFields, names);
+        FilterDefinition<GameDetails> allowed = new BsonDocument("$expr",
+            new BsonDocument("$setIsSubset", new BsonArray { new BsonArray(names), ManualNames }));
         foreach (var name in names)
             allowed &= f.Exists("providerDefaults." + name);
         if (names.Contains("name")) allowed &= f.Type("providerDefaults.name", BsonType.String)

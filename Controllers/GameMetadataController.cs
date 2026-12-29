@@ -297,11 +297,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         var projection = new BsonDocument
         {
             { "igdbId", 1 }, { "appid", 1 }, { "name", 1 }, { "platformName", 1 }, { "headerImage", 1 },
-            { "manualFields", new BsonDocument("$cond", new BsonArray
-                {
-                    new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$manualCover"), "binData" }),
-                    new BsonArray { "headerImage" }, "$manualFields"
-                }) }
+            { "manualFields", GameFieldSync.ManualNames }
         };
         var rows = await _games.Find(filter).SortBy(item => item.Id).Limit(21)
             .Project<GameDetails>(projection).ToListAsync(token);
@@ -361,9 +357,11 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         if (!ObjectId.TryParse(id, out var gameId) || request.IgdbId <= 0)
             return BadRequest("Choose an edition and a positive IGDB result.");
         if (!igdb.Enabled) return Problem("IGDB is not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
-        var game = await _games.Find(row => row.Id == gameId).Project<GameDetails>(Fields
-            .Include(row => row.Appid).Include(row => row.IgdbId).Include(row => row.EditRevision)
-            .Include(row => row.Name).Include(row => row.ManualFields)).FirstOrDefaultAsync(token);
+        var game = await _games.Find(row => row.Id == gameId).Project<GameDetails>(new BsonDocument
+        {
+            { "appid", 1 }, { "igdbId", 1 }, { "editRevision", 1 }, { "name", 1 },
+            { "manualFields", GameFieldSync.ManualNames }
+        }).FirstOrDefaultAsync(token);
         if (game == null) return NotFound("This game is no longer in the catalog.");
         if (game.Appid is > 0) return Conflict("This edition uses Steam metadata.");
         var root = (await merges.Read(token)).Root(gameId);

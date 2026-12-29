@@ -74,7 +74,4 @@ internal sealed record LibraryGame(string Source, int? AppId, string? Key)
                 { "libraryOwners", libraryOwners }
             }
         });
-
-    public static BsonDocument IsManual(string field) =>
-        new("$in", new BsonArray { field, IfMissing("manualFields", new BsonArray()) });
 }
