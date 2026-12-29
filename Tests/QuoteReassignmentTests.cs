@@ -35,6 +35,43 @@ public class QuoteReassignmentTests
     }
 
     [Fact]
+    public void SelectedReplacementIsCaseSensitiveAndOnlyChangesMatchingStoredSpeakersAndPrefixes()
+    {
+        var quote = new Quote
+        {
+            QuotedPersons = ["Me", "Charlie", "me", "Me"],
+            QuoteText = "Me: \"Charlie, that's Me!\"\r\nCharlie: “Me!”\r\nme: \"Me\"\r\nMe: notes\r\n Me: \"Me\"\r\n"
+        };
+        var result = QuoteReassignment.Replace(quote, _labels, "Me", "Bailey", true)!;
+        Assert.Equal(["Bailey", "Charlie", "me"], result.QuotedPersons);
+        Assert.Equal("Bailey: \"Charlie, that's Me!\"\r\nCharlie: “Me!”\r\nme: \"Me\"\r\nMe: notes\r\n Me: \"Me\"\r\n",
+            result.QuoteText);
+        Assert.Equal([1], result.ChangedLines);
+        Assert.Equal([4, 5], result.ReviewLines);
+        Assert.Null(QuoteReassignment.Replace(quote, _labels, "ME", "Bailey", true));
+        Assert.Null(QuoteReassignment.Replace(Original, _labels, "Alexander", "Bailey", true));
+        var preserved = QuoteReassignment.Replace(quote, _labels, "Me", "Sam", false)!;
+        Assert.Equal(quote.QuoteText, preserved.QuoteText);
+        Assert.Equal(["Samantha", "Charlie", "me"], preserved.ResolvedPersons);
+        Assert.Equal(["Me", "Charlie", "me", "Me"], quote.QuotedPersons);
+    }
+
+    [Fact]
+    public void SelectedReplacementKeepsAnExistingDestinationInItsOriginalPosition()
+    {
+        var quote = new Quote
+        {
+            QuotedPersons = ["Me", "Charlie", "Bailey", "Bailey"],
+            QuoteText = "Me: “Hello”\nCharlie: “Hey”\nBailey: “Hi”"
+        };
+        var result = QuoteReassignment.Replace(quote, _labels, "Me", "bailey", true)!;
+        Assert.Equal(["Charlie", "Bailey"], result.QuotedPersons);
+        Assert.Equal("Bailey: “Hello”\nCharlie: “Hey”\nBailey: “Hi”", result.QuoteText);
+        Assert.Equal([1], result.ChangedLines);
+        Assert.Empty(result.ReviewLines);
+    }
+
+    [Fact]
     public void MultipleReplacementsNeverCascadeAndUncertainLinesAreMarked()
     {
         var original = new Quote

@@ -20,15 +20,14 @@ public sealed class QuoteReassignmentController(IMongoClient client, QuoteNames 
     private string Actor => User.FindFirstValue("sub") ?? "local";
     private string? Issuer => User.FindFirstValue("iss");
     private object Key(string id, string token) => ("quote-speakers", id, Actor, Issuer, token);
-    private sealed record Pending(long Revision, long AliasRevision, bool Archived,
-        List<string> PreviousPersons, string PreviousText, SpeakerPreview After);
+    private sealed record Pending(Quote Before, long AliasRevision, SpeakerPreview After);
     public sealed record Confirmation(long? Revision, string Token);
 
     [HttpGet]
     public async Task<IActionResult> Read(string id, CancellationToken token)
     {
         if (!ObjectId.TryParse(id, out _)) return BadRequest("Invalid quote ID.");
-        var quote = await _quotes.Find(q => q.Id == id).FirstOrDefaultAsync(token);
+        var quote = await _quotes.Find(q => q.Id == id).Project<Quote>(QuoteReassignment.Fields).FirstOrDefaultAsync(token);
         if (quote == null) return NotFound("Quote not found.");
         var book = await names.Aliases(token);
         var labels = new QuoteLabels(book, []);
@@ -44,7 +43,7 @@ public sealed class QuoteReassignmentController(IMongoClient client, QuoteNames 
     {
         if (!ObjectId.TryParse(id, out _)) return BadRequest("Invalid quote ID.");
         if (request.Revision == null || request.AliasRevision == null) return BadRequest("Include both revisions.");
-        var quote = await _quotes.Find(q => q.Id == id).FirstOrDefaultAsync(token);
+        var quote = await _quotes.Find(q => q.Id == id).Project<Quote>(QuoteReassignment.Fields).FirstOrDefaultAsync(token);
         if (quote == null) return NotFound("Quote not found.");
         var book = await names.Aliases(token);
         if (quote.SpeakerRevision != request.Revision || book.Revision != request.AliasRevision) return Conflict(Changed);
@@ -53,8 +52,7 @@ public sealed class QuoteReassignmentController(IMongoClient client, QuoteNames 
         catch (ArgumentException error) { return BadRequest(error.Message); }
 
         var key = Guid.NewGuid().ToString("N");
-        cache.Set(Key(id, key), new Pending(quote.SpeakerRevision, book.Revision, quote.Archived,
-            quote.QuotedPersons, quote.QuoteText, after), TimeSpan.FromMinutes(10));
+        cache.Set(Key(id, key), new Pending(quote, book.Revision, after), TimeSpan.FromMinutes(10));
         return Ok(new { token = key, after });
     }
 
@@ -67,27 +65,14 @@ public sealed class QuoteReassignmentController(IMongoClient client, QuoteNames 
         var key = Key(id, confirmation.Token);
         if (!cache.TryGetValue<Pending>(key, out var pending) || pending == null)
             return Conflict("Preview this quote again before saving.");
-        if (pending.Revision != confirmation.Revision || (await names.Aliases(token)).Revision != pending.AliasRevision)
+        if (pending.Before.SpeakerRevision != confirmation.Revision || (await names.Aliases(token)).Revision != pending.AliasRevision)
             return Conflict(Changed);
 
-        var filter = Builders<Quote>.Filter;
-        var revision = filter.Eq(q => q.SpeakerRevision, pending.Revision);
-        if (pending.Revision == 0) revision |= filter.Exists(q => q.SpeakerRevision, false);
-        var speakers = filter.Eq(q => q.QuotedPersons, pending.PreviousPersons);
-        if (pending.PreviousPersons.Count == 0) speakers |= filter.Exists(q => q.QuotedPersons, false);
-        var original = filter.Eq(q => q.Id, id) & revision &
-            (pending.Archived ? filter.Eq(q => q.Archived, true) : filter.Ne(q => q.Archived, true)) &
-            speakers & filter.Eq(q => q.QuoteText, pending.PreviousText);
-        var history = new SpeakerCorrection(Actor, Issuer, DateTime.UtcNow, pending.Revision,
-            pending.PreviousPersons, pending.PreviousText);
-        var update = Builders<Quote>.Update.Set(q => q.QuotedPersons, pending.After.QuotedPersons)
-            .Set(q => q.QuoteText, pending.After.QuoteText)
-            .Inc(q => q.SpeakerRevision, 1)
-            .Push(q => q.SpeakerHistory!, history);
-        var result = await _quotes.UpdateOneAsync(original, update, cancellationToken: token);
+        var edit = QuoteReassignment.Write(pending.Before, pending.After, Actor, Issuer, DateTime.UtcNow);
+        var result = await _quotes.UpdateOneAsync(edit.Filter, edit.Update, cancellationToken: token);
         cache.Remove(key);
         if (result.ModifiedCount != 1) return Conflict(Changed);
         cache.Remove(QuotesController.FilterRevision);
-        return Ok(new { revision = pending.Revision + 1 });
+        return Ok(new { revision = pending.Before.SpeakerRevision + 1 });
     }
 }

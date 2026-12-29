@@ -138,6 +138,10 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Quotes/archived/filters", "admin", 200, null },
         { "GET", "/api/Quotes/selection", "admin", 400, null },
         { "GET", "/api/Quotes/selection/visible", "admin", 200, null },
+        { "POST", "/api/Quotes/selection/speakers", "admin", 400, """{"ids":[],"archived":false}""" },
+        { "POST", "/api/Quotes/selection/speakers/preview", "admin", 409, """{"selection":"stale","source":"Me","target":"Bailey","updateDialogue":true}""" },
+        { "POST", "/api/Quotes/selection/speakers/page", "admin", 409, """{"token":"stale","page":1}""" },
+        { "PATCH", "/api/Quotes/selection/speakers", "admin", 409, """{"token":"stale"}""" },
         { "GET", "/api/Quotes/speakers", "admin", 200, null },
         { "PUT", "/api/Quotes/speakers", "admin", 400, """{"source":"missing","target":"missing","revision":0}""" },
         { "GET", "/api/Quotes/{id}/speakers", "admin", 404, null },
@@ -268,6 +272,10 @@ public sealed class EndpointContractTests : IDisposable
     [InlineData("POST", "/api/scheduled-tasks", ScheduleBody)]
     [InlineData("POST", "/api/Quotes", """{"quoteText":"Blocked"}""")]
     [InlineData("PUT", "/api/Quotes/archive", """{"ids":["0123456789abcdef01234567"],"archived":true}""")]
+    [InlineData("POST", "/api/Quotes/selection/speakers", """{"ids":["0123456789abcdef01234567"],"archived":false}""")]
+    [InlineData("POST", "/api/Quotes/selection/speakers/preview", """{"selection":"stale","source":"Me","target":"Bailey","updateDialogue":true}""")]
+    [InlineData("POST", "/api/Quotes/selection/speakers/page", """{"token":"stale","page":1}""")]
+    [InlineData("PATCH", "/api/Quotes/selection/speakers", """{"token":"stale"}""")]
     [InlineData("PUT", "/api/Quotes/speakers", """{"source":"Alex","target":"Alexander","revision":0}""")]
     [InlineData("POST", "/api/Quotes/0123456789abcdef01234567/speakers/preview", """{"revision":0,"aliasRevision":0,"speakers":[]}""")]
     [InlineData("PATCH", "/api/Quotes/0123456789abcdef01234567/speakers", """{"revision":0,"token":"stale"}""")]
