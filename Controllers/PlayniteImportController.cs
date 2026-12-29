@@ -16,7 +16,8 @@ namespace NerdHub.Controllers;
 [Authorize(Policy = Access.Admin)]
 public sealed class PlayniteImportController(
     IMongoClient mongo, UserMappingService users, SteamService steam, CatalogChanges changes,
-    ManualGameBlacklist manualBlacklist, CatalogReview review, LibraryReconciliation reconciliation, TimeProvider clock) : ControllerBase
+    ManualGameBlacklist manualBlacklist, CatalogReview review, LibraryReconciliation reconciliation, TimeProvider clock,
+    PlatformUsage usage) : ControllerBase
 {
     private const int MaxFileBytes = 4 * 1024 * 1024;
     private const int MaxRequestBytes = MaxFileBytes + 64 * 1024;
@@ -28,12 +29,12 @@ public sealed class PlayniteImportController(
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxRequestBytes)]
     [RequestFormLimits(MultipartBodyLengthLimit = MaxRequestBytes)]
-    public async Task<IActionResult> Import([FromForm] IFormFile file, [FromForm] string steamId,
-        [FromForm] string? keepSeparate, CancellationToken token)
+    public async Task<IActionResult> Import([FromForm] IFormFile file, [FromForm] string? steamId,
+        [FromForm] string? keepSeparate, [FromForm] bool scanOnly, CancellationToken token)
     {
-        steamId = steamId.Trim();
-        if (steamId.Length != 17 || !steamId.All(char.IsAsciiDigit) ||
-            (await users.GetSteamMappingsAsync(token, [steamId])).Count != 1)
+        steamId = steamId?.Trim() ?? "";
+        if (!scanOnly && (steamId.Length != 17 || !steamId.All(char.IsAsciiDigit) ||
+            (await users.GetSteamMappingsAsync(token, [steamId])).Count != 1))
             return BadRequest("Choose a linked account for this library.");
         if (file.Length is 0 or > MaxFileBytes)
             return BadRequest("Choose a CSV file up to 4 MB.");
@@ -42,7 +43,7 @@ public sealed class PlayniteImportController(
         try
         {
             using var stream = file.OpenReadStream();
-            parsed = ReadCsv(stream, token);
+            parsed = ReadCsv(stream, token, scanOnly);
         }
         catch (InvalidDataException ex) { return BadRequest(ex.Message); }
         catch (MalformedLineException ex) { return BadRequest($"Invalid CSV at line {ex.LineNumber}."); }
@@ -56,6 +57,15 @@ public sealed class PlayniteImportController(
                 return BadRequest("Choose rows from this import to keep separate.");
             approvedRows.Add(row);
         }
+
+        // Capture only after validating the whole file, including labels on rows without a usable game ID.
+        await usage.Capture(parsed.Observations, token);
+        if (scanOnly) return Ok(new
+        {
+            parsed.Rows,
+            platforms = parsed.Observations.Where(o => o.Role == "platform").DistinctBy(o => o.Label).Count(),
+            sources = parsed.Observations.Where(o => o.Role == "source").DistinctBy(o => o.Label).Count()
+        });
 
         // Build without blocking administrative writes. Recheck the revision in
         // the gate and use exact identity upserts for concurrent imports.
@@ -132,7 +142,7 @@ public sealed class PlayniteImportController(
             parsed.DuplicateRows, parsed.MissingIdentityRows, blockedSteamRows, blockedManualRows);
     }
 
-    internal static PlayniteCsv ReadCsv(Stream stream, CancellationToken token = default)
+    internal static PlayniteCsv ReadCsv(Stream stream, CancellationToken token = default, bool scanOnly = false)
     {
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         using var csv = new TextFieldParser(reader) { HasFieldsEnclosedInQuotes = true };
@@ -143,13 +153,16 @@ public sealed class PlayniteImportController(
         var id = Column(header, "Game Id", "GameId");
         var platform = Column(header, "Platforms", "Platform");
         var playtime = Column(header, "Time Played", "Playtime");
-        if (name < 0 || source < 0 || id < 0)
+        if (scanOnly && (name < 0 || source < 0 && platform < 0))
+            throw new InvalidDataException("Choose a CSV with Name and either Platforms or Sources.");
+        if (!scanOnly && (name < 0 || source < 0 || id < 0))
             throw new InvalidDataException("Export an English CSV with Name, Sources and Game Id columns.");
 
         var rows = 0;
         var missingIdentityRows = 0;
         var duplicateRows = 0;
         var entries = new List<PlayniteGame>();
+        var observations = new List<PlatformObservation>();
         var identities = new Dictionary<(int?, string?), int>();
         while (!csv.EndOfData)
         {
@@ -161,18 +174,27 @@ public sealed class PlayniteImportController(
             if (fields.Length != header.Length)
                 throw new InvalidDataException($"Line {line} has a different number of columns than the header.");
             var title = fields[name].Trim();
-            var platformName = platform < 0 ? null : fields[platform].Trim();
-            if (title.Length is < 1 or > 200 || platformName?.Length > 250)
-                throw new InvalidDataException($"Line {line} has an invalid title or platform.");
-            if (string.IsNullOrWhiteSpace(fields[source]) || string.IsNullOrWhiteSpace(fields[id]))
+            var platformName = platform < 0 || string.IsNullOrWhiteSpace(fields[platform]) ? null : fields[platform].Trim();
+            var sourceName = source < 0 ? "" : fields[source].Trim();
+            if (title.Length is < 1 or > 200 || platformName?.Length > 250 || sourceName.Length > 250)
+                throw new InvalidDataException($"Line {line} has an invalid title, platform or source.");
+            LibraryGame? identity = null;
+            if (sourceName != "" && id >= 0 && !string.IsNullOrWhiteSpace(fields[id]))
+            {
+                try { identity = LibraryGame.From(sourceName, fields[id]); }
+                catch (ArgumentException) when (scanOnly) { /* Older exports may contain nonnumeric Steam IDs. */ }
+                catch (ArgumentException ex) { throw new InvalidDataException($"Line {line}. {ex.Message}", ex); }
+            }
+            var gameKey = PlatformUsage.GameKey(identity?.AppId, identity?.Key, $"csv:{sourceName}:{title}");
+            if (platformName != null) observations.Add(PlatformUsage.Observe("platform", platformName, null, gameKey, title));
+            if (sourceName != "") observations.Add(PlatformUsage.Observe("source", sourceName, platformName, gameKey, title));
+            if (scanOnly) continue;
+            if (identity == null)
             {
                 missingIdentityRows++;
                 continue;
             }
 
-            LibraryGame identity;
-            try { identity = LibraryGame.From(fields[source], fields[id]); }
-            catch (ArgumentException ex) { throw new InvalidDataException($"Line {line}. {ex.Message}", ex); }
             int? minutes = null;
             if (playtime >= 0 && !string.IsNullOrWhiteSpace(fields[playtime]))
             {
@@ -194,7 +216,7 @@ public sealed class PlayniteImportController(
             identities.Add((identity.AppId, identity.Key), entries.Count);
             entries.Add(new PlayniteGame(identity, title, platformName, rows, minutes));
         }
-        return new PlayniteCsv(entries, duplicateRows, missingIdentityRows);
+        return new PlayniteCsv(entries, duplicateRows, missingIdentityRows, rows, observations);
     }
 
     internal static UpdateOneModel<GameDetails> CreateWrite(PlayniteGame game, string owner, string now)
@@ -216,7 +238,12 @@ public sealed class PlayniteImportController(
             { "LastModifiedTime", LibraryGame.Literal(now) }
         };
         if (game.Identity.AppId is not null)
+        {
             fields["needsSteamMetadata"] = LibraryGame.IfMissing("needsSteamMetadata", newGame);
+            if (!string.IsNullOrWhiteSpace(game.Platform))
+                fields["platformName"] = LibraryGame.IfMissing("platformName", new BsonDocument("$cond",
+                    new BsonArray { LibraryGame.IsManual("platformName"), "$$REMOVE", LibraryGame.Literal(game.Platform) }));
+        }
         else
         {
             fields["librarySource"] = LibraryGame.IfMissing("librarySource", LibraryGame.Literal(game.Identity.Source));
@@ -267,5 +294,6 @@ public sealed class PlayniteImportController(
         PlayniteDuplicateIndex.Candidate[] Matches);
     private sealed record ImportResult(int Imported, int Skipped, int ReviewCount, List<DuplicateReview> PotentialDuplicates,
         int DuplicateRows, int MissingIdentityRows, int BlockedSteamRows, int BlockedManualRows);
-    internal sealed record PlayniteCsv(List<PlayniteGame> Games, int DuplicateRows, int MissingIdentityRows);
+    internal sealed record PlayniteCsv(List<PlayniteGame> Games, int DuplicateRows, int MissingIdentityRows,
+        int Rows, List<PlatformObservation> Observations);
 }

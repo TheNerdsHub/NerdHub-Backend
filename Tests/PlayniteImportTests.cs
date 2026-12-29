@@ -1,11 +1,56 @@
 using System.Text;
 using NerdHub.Controllers;
 using NerdHub.Services;
+using NerdHub.Tests.Endpoints;
 
 namespace NerdHub.Tests;
 
 public sealed class PlayniteImportTests
 {
+    [Fact]
+    public void CollectsEverySpellingBeforeSkippingOrDeduplicatingRows()
+    {
+        using var csv = Csv("""
+            Name,Sources,Game Id,Platforms
+            First,Steam,42,PC (Windows)
+            Same,Steam,42,Windows
+            Second,EGS,,PC
+            Third,,2,Custom Console
+            Fourth,Xbox,sku,PC (Windows)
+            """);
+        var parsed = PlayniteImportController.ReadCsv(csv);
+        Assert.Equal(5, parsed.Rows);
+        Assert.Equal(2, parsed.Games.Count);
+        var map = new PlatformMap(PlatformSeed.Create());
+        var labels = PlatformUsage.Summarize(map, parsed.Observations.Concat(parsed.Observations));
+        Assert.Equal(8, labels.Length);
+        Assert.Equal(2, Assert.Single(labels, l => l.Label == "PC (Windows)").Games);
+        Assert.Equal("epic", Assert.Single(labels, l => l.Label == "EGS").EntryId);
+        Assert.Null(Assert.Single(labels, l => l.Label == "Custom Console").EntryId);
+        var edited = new PlatformMap(map.Entries.Select(e => e.Id == "epic"
+            ? e with { Aliases = e.Aliases.Where(alias => alias != "EGS").ToArray() } : e).ToArray());
+        Assert.Null(Assert.Single(PlatformUsage.Summarize(edited, parsed.Observations), l => l.Label == "EGS").EntryId);
+        Assert.Equal("Xbox", parsed.Games.Last().Identity.Source);
+        Assert.Equal("PC (Windows)", parsed.Games.Last().Platform);
+    }
+
+    [Fact]
+    public async Task LabelScanAcceptsOlderExportsWithoutAnAccountOrPlaytimeAndDoesNotWriteGames()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        using var form = new MultipartFormDataContent
+        {
+            { new StringContent("true"), "scanOnly" },
+            { new StringContent("Name,Sources,Time Played\nUnknown,Archive,14h\n"), "file", "review.csv" }
+        };
+        using var result = await admin.PostAsync("/api/Games/playnite", form);
+        result.EnsureSuccessStatusCode();
+        Assert.Contains("\"sources\":1", await result.Content.ReadAsStringAsync());
+        Assert.DoesNotContain(host.Games.Invocations, call => call.Method.Name is "BulkWriteAsync" or "UpdateOneAsync");
+        Assert.DoesNotContain(host.Mappings.Invocations, call => call.Method.Name == "FindAsync");
+    }
+
     [Fact]
     public void ReadsExporterColumnsAndDeduplicatesBySourceAndGameId()
     {
