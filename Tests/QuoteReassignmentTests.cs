@@ -67,11 +67,24 @@ public class QuoteReassignmentTests
     }
 
     [Fact]
+    public void ClearingTheLastAttributionPreservesAllDialogueAndFlagsItsLabels()
+    {
+        var result = QuoteReassignment.Preview(Original, _labels, new(0, 0, [], true));
+        Assert.Empty(result.QuotedPersons);
+        Assert.Empty(result.ResolvedPersons);
+        Assert.Empty(result.ChangedLines);
+        Assert.Equal([1, 2, 3], result.ReviewLines);
+        Assert.Equal(Original.QuoteText, result.QuoteText);
+        Assert.Throws<ArgumentException>(() =>
+            QuoteReassignment.Preview(new Quote { QuoteText = "No speaker" }, _labels, new(0, 0, [], true)));
+    }
+
+    [Fact]
     public void BadNamesIndexesAndUnchangedAssignmentsAreRejected()
     {
         AssignedSpeaker[][] invalid =
         [
-            [], [null!], [new(null, null!)], [new(0, "")], [new(0, "  ")], [new(0, "Sam\nJo")],
+            null!, [null!], [new(null, null!)], [new(0, "")], [new(0, "  ")], [new(0, "Sam\nJo")],
             [new(0, "Sam\u2028Jo")], [new(0, new string('X', 129))], [new(-1, "Sam")], [new(2, "Sam")],
             [new(0, "Sam"), new(0, "Chris")], [new(0, "Alex"), new(1, "Jo")]
         ];

@@ -13,8 +13,10 @@ internal static class QuoteReassignment
 {
     public static SpeakerPreview Preview(Quote quote, QuoteLabels labels, ReassignSpeakers request)
     {
-        if (request.Speakers is not { Length: > 0 and <= 128 })
-            throw new ArgumentException("Choose between 1 and 128 speakers.");
+        // An explicitly empty list clears the last incorrect attribution. The
+        // archive and Discord already show an empty speaker list as Unknown.
+        if (request.Speakers is not { Length: <= 128 })
+            throw new ArgumentException("Supply a list of up to 128 speakers.");
 
         var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var replacements = new Dictionary<int, string>();
