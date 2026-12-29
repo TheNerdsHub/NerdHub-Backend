@@ -163,6 +163,21 @@ public sealed class GameMergeSuggestionTests
     }
 
     [Fact]
+    public void AnUntypedImportCanMatchAUniqueConfiguredModWithoutAModSuffix()
+    {
+        var parent = Imported("Deep Orbit", "Epic");
+        parent.PartyPlay = new(2, 4, false, new PartyPlayMod(6, true) { Name = "Jump Drive" });
+        var mod = Imported("Jump Drive", "Playnite");
+        var result = Assert.Single(GameMergeSuggestions.Find([mod, parent], new(), [], Platforms));
+        Assert.Equal((mod.Id, parent.Id, "partyPlay"), (result.Source.Id, result.Target.Id, result.Mod!.Evidence));
+        var other = Imported("Near Orbit", "GOG");
+        other.PartyPlay = parent.PartyPlay;
+        Assert.Empty(GameMergeSuggestions.Find([mod, parent, other], new(), [], Platforms));
+        mod.IgdbType = "Main Game";
+        Assert.Empty(GameMergeSuggestions.Find([mod, parent], new(), [], Platforms));
+    }
+
+    [Fact]
     public void StrongerEvidencePreventsFallbackToANamesake()
     {
         var parent = new GameDetails { Name = "Deep Orbit", Appid = 201 };

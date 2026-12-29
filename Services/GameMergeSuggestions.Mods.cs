@@ -28,9 +28,14 @@ internal static partial class GameMergeSuggestions
             var kind = game.IgdbType?.Trim().ToLowerInvariant();
             if (type is not (null or "" or "game" or "mod") || kind is not (null or "" or "mod")) continue;
             var declared = type == "mod" || kind == "mod";
-            if (!declared && !item.Title.Contains("MOD", StringComparison.Ordinal)) continue;
+            // Manual and imported entries often have only the mod's own name.
+            // Permit an exact configured name, but don't override a provider
+            // that identifies an independent game or a different parent.
+            var named = string.IsNullOrEmpty(type) && string.IsNullOrEmpty(kind) &&
+                game.FullGame == null && game.IgdbParentId is not > 0 && configured.Contains(item.Title);
+            if (!declared && !named && !item.Title.Contains("MOD", StringComparison.Ordinal)) continue;
             var words = item.Title.Split(' ');
-            if (!declared && !words.Contains("MOD") && !words.Contains("MODIFICATION")) continue;
+            if (!declared && !named && !words.Contains("MOD") && !words.Contains("MODIFICATION")) continue;
             if (words.Any(word => word is "STANDALONE" or "DLC" or "DEMO" or "SOUNDTRACK" or "TOOLS") ||
                 item.Title.Contains("STAND ALONE", StringComparison.Ordinal)) continue;
 
