@@ -58,6 +58,7 @@ builder.Services.AddSingleton<GameMerges>();
 builder.Services.AddSingleton<PartyPlanner>();
 builder.Services.AddSingleton<ManualGameBlacklist>();
 builder.Services.AddSingleton<IgdbClient>();
+builder.Services.AddSingleton<SteamGridArtwork>();
 builder.Services.AddScoped<StorePrices>();
 builder.Services.AddHttpClient("itad", client =>
 {
@@ -88,6 +89,12 @@ builder.Services.AddHttpClient("steam", client =>
     client.Timeout = TimeSpan.FromSeconds(30);
 }).RemoveAllLoggers();
 builder.Services.AddHttpClient("igdb", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .RemoveAllLoggers();
+builder.Services.AddHttpClient("steamgriddb", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(12);
+    client.MaxResponseContentBufferSize = GameCover.MaxUploadBytes;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     .RemoveAllLoggers();
 builder.Services.AddHttpClient("release-registry", client =>
 {

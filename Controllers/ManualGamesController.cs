@@ -14,7 +14,8 @@ namespace NerdHub.Controllers;
 [Route("api/Games")]
 public sealed partial class ManualGamesController(IMongoClient client, UserMappingService users, CatalogChanges changes, GameMerges merges,
     AccountConnections connections, IConfiguration settings,
-    ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock, PlatformRegistry platforms) : ControllerBase
+    ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock, PlatformRegistry platforms,
+    SteamGridArtwork steamGrid) : ControllerBase
 {
     [Authorize(Policy = Access.Admin)]
     [HttpGet("providers")]

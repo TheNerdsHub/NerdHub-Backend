@@ -1,17 +1,21 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using MongoDB.Bson;
 using NerdHub.Services;
+using SkiaSharp;
 
 namespace NerdHub.Tests;
 
 public class SteamGridTests
 {
+    private const string Cdn = "https://cdn2.steamgriddb.com/grid/00000000000000000000000000000001.png";
     private sealed record Grid(int id, int width, int height, string mime, string[]? tags, object author,
         string url, string thumb, bool nsfw = false, bool humor = false, bool epilepsy = false,
         bool animated = false, string? type = null);
     private static readonly Grid Header = new(1, 920, 430, "image/jpeg", [], new { name = "Artist" },
-        "https://unverified.example/art.jpg", "https://unverified.example/thumb.jpg");
+        "https://cdn2.steamgriddb.com/grid/00000000000000000000000000000001.jpg", "https://unverified.example/thumb.jpg");
 
     [Fact]
     public async Task ExactSteamLookupFiltersBothTheRequestAndTheReturnedMetadata()
@@ -32,7 +36,7 @@ public class SteamGridTests
         var results = await new SteamGrid(client, "fixture").ForSteam(550, SteamGrid.Slot.Header, default);
         Assert.Equal([1, 2], results.Select(image => image.Id));
         Assert.Equal("Artist", results[0].Author);
-        Assert.DoesNotContain("unverified.example", JsonSerializer.Serialize(results));
+        Assert.DoesNotContain("https:", JsonSerializer.Serialize(results));
         var path = Assert.Single(transport.Paths);
         Assert.StartsWith("/api/v2/grids/steam/550?dimensions=920x430,460x215", path);
         Assert.Contains("&types=static&nsfw=false&humor=false&epilepsy=false", path);
@@ -43,8 +47,7 @@ public class SteamGridTests
     [Fact]
     public async Task DocumentedGridWithoutDimensionsOrMimeCannotBeSelectedFromItsUrl()
     {
-        // The published 2.10.0 Grid schema allows this response. Request filters
-        // and a filename alone cannot verify the returned image's size or type.
+        // A filename alone cannot verify the source or image.
         var transport = new Stub([new
         {
             id = 20, score = 3, style = "alternate", tags = Array.Empty<string>(),
@@ -55,6 +58,74 @@ public class SteamGridTests
         var results = await new SteamGrid(client, "fixture").ForSteam(550, SteamGrid.Slot.Header, default);
         Assert.Empty(results);
         Assert.Single(transport.Paths);
+    }
+
+    [Theory]
+    [InlineData("https://cdn2.steamgriddb.com.evil.test/grid/00000000000000000000000000000001.png")]
+    [InlineData("https://cdn2.steamgriddb.com@evil.test/grid/00000000000000000000000000000001.png")]
+    [InlineData("https://cdn2.steamgriddb.com:9000/grid/00000000000000000000000000000001.png")]
+    [InlineData("http://cdn2.steamgriddb.com/grid/00000000000000000000000000000001.png")]
+    [InlineData("https://cdn2.steamgriddb.com/grid/../../foo.png")]
+    [InlineData(Cdn + "?abc")]
+    [InlineData(Cdn + "#fragment")]
+    public async Task OnlyDedicatedStaticCdnPathsCanBePreviewed(string url)
+    {
+        var transport = new Stub([Header with { url = url }]);
+        using var client = new HttpClient(transport);
+        var api = new SteamGrid(client, "fixture");
+        Assert.Empty(await api.ForSteam(550, SteamGrid.Slot.Header, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.Download(new(1, "Artist", null, null, null, url),
+            SteamGrid.Slot.Header, default));
+        Assert.Single(transport.Paths);
+    }
+
+    [Fact]
+    public async Task PreviewDecodesUnspecifiedDimensionsAndPinsOnlyTheReviewedBytesToThisEditor()
+    {
+        using var transport = new Stub([new { id = 32, name = "Title", verified = true }]);
+        using var service = new SteamGridArtwork(transport, new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["SteamGridDb:ApiKey"] = "fixture" }).Build());
+        var editor = new SteamGridArtwork.Context("member", ObjectId.GenerateNewId(), 8, null);
+        var match = Assert.Single(await service.Search(editor, "Title", default));
+        transport.Data = [new { id = 9, tags = Array.Empty<string>(), url = Cdn, author = new { name = "Artist" } }];
+        const SteamGrid.Slot slot = SteamGrid.Slot.Header;
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.Options(editor, slot, null, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.Options(editor with { Revision = 9 }, slot, match.MatchToken, default));
+        var option = Assert.Single(await service.Options(editor, slot, match.MatchToken, default));
+        var key = option.PreviewToken;
+        Assert.DoesNotContain("https:", JsonSerializer.Serialize(option));
+        SteamGridArtwork.Preview Select(SteamGridArtwork.Context context, SteamGrid.Slot selected = slot) =>
+            service.Select(context.Subject, context.Edition, context.Revision, selected, key).Result;
+        Assert.Throws<InvalidDataException>(() => Select(editor));
+        Assert.Null(await service.Load("someone else", editor.Edition, key, default));
+        var preview = await service.Load(editor.Subject, editor.Edition, key, default);
+        Assert.NotNull(preview);
+        Assert.Equal("Artist", preview.Credit.Author);
+        Assert.Equal("9", preview.Credit.ImageId);
+        Assert.Equal("SteamGridDB", preview.Credit.Source);
+        Assert.Equal(920, preview.Cover.Width);
+        Assert.Equal(430, preview.Cover.Height);
+        Assert.Equal("WEBP"u8.ToArray(), preview.Cover.Bytes[8..12]);
+        Assert.Throws<InvalidDataException>(() => Select(editor, SteamGrid.Slot.Cover));
+        Assert.Throws<InvalidDataException>(() => Select(editor with { Subject = "other" }));
+        Assert.Throws<InvalidDataException>(() => Select(editor with { Edition = ObjectId.GenerateNewId() }));
+        Assert.Throws<InvalidDataException>(() => Select(editor with { Revision = 7 }));
+        Assert.Same(preview, await service.Load(editor.Subject, editor.Edition, key, default));
+        Assert.Same(preview, Select(editor));
+        Assert.Equal(1, transport.Downloads);
+    }
+
+    [Theory]
+    [InlineData(600, 900, "image/png")]
+    [InlineData(920, 430, "image/webp")]
+    [InlineData(920, 430, "text/html")]
+    [InlineData(600, 200, "image/png")]
+    public async Task DeclaredContentAndDecodedDimensionsMustMatchTheSlot(int width, int height, string mime)
+    {
+        using var transport = new Stub([]) { Width = width, Height = height, MediaType = mime };
+        using var http = new HttpClient(transport);
+        await Assert.ThrowsAsync<InvalidDataException>(() => new SteamGrid(http, "fixture")
+            .Download(new(8, "Artist", null, null, null, Cdn), SteamGrid.Slot.Header, default));
     }
 
     [Fact]
@@ -104,14 +175,30 @@ public class SteamGridTests
         await Assert.ThrowsAnyAsync<HttpRequestException>(() => api.Search("Example", default));
     }
 
-    private sealed class Stub(object[] data) : HttpMessageHandler
+    private sealed class Stub(object[] data) : HttpMessageHandler, IHttpClientFactory
     {
+        public HttpClient CreateClient(string name) => new(this, false);
         internal readonly List<string> Paths = [];
+        internal int Downloads;
+        internal int Width = 920;
+        internal int Height = 430;
+        internal string MediaType = "image/png";
         internal object[] Data = data;
         internal bool Success = true;
         internal HttpStatusCode Status = HttpStatusCode.OK;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            if (request.RequestUri?.AbsoluteUri == Cdn)
+            {
+                Downloads++;
+                Assert.Null(request.Headers.Authorization);
+                using var bitmap = new SKBitmap(Width, Height);
+                bitmap.Erase(SKColors.Gray);
+                using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+                var content = new ByteArrayContent(png.ToArray());
+                content.Headers.ContentType = new(MediaType);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            }
             Assert.Equal("https://www.steamgriddb.com", request.RequestUri!.GetLeftPart(UriPartial.Authority));
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.Equal("Bearer fixture", request.Headers.Authorization?.ToString());

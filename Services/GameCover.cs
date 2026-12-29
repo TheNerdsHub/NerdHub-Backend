@@ -10,7 +10,8 @@ internal static class GameCover
     private const int MaxOutputSide = 1280;
 
     internal sealed record Result(byte[] Bytes, int Width, int Height);
-    internal static Result Encode(Stream input, long length, CancellationToken token)
+    internal static Result Encode(Stream input, long length, CancellationToken token,
+        string? expectedMime = null, string[]? allowedDimensions = null)
     {
         if (length <= 0 || length > MaxUploadBytes)
             throw new InvalidDataException("Choose a cover image up to 8 MB.");
@@ -23,6 +24,10 @@ internal static class GameCover
 
         var width = codec.Info.Width;
         var height = codec.Info.Height;
+        if (expectedMime != null && expectedMime != "image/" + codec.EncodedFormat.ToString().ToLowerInvariant())
+            throw new InvalidDataException("The image format does not match its content type.");
+        if (allowedDimensions != null && !allowedDimensions.Contains(FormattableString.Invariant($"{width}x{height}")))
+            throw new InvalidDataException("The image has the wrong dimensions for this slot.");
         if (width is < 1 or > MaxInputSide || height is < 1 or > MaxInputSide || (long)width * height > MaxPixels)
             throw new InvalidDataException("Cover images must be under 8,193 pixels per side and at most 24 megapixels.");
         if (codec.FrameCount > 1)

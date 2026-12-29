@@ -47,7 +47,7 @@ public sealed partial class ManualGamesController
         {
             rootId = state.Root(gameId).ToString(), edition = new GameDetailResponse(game, includeOwners: true),
             manualFields = game.ManualFields ?? [], sources = game.FieldSources ?? [], defaults,
-            game.HeaderArt, game.PortraitArt, igdbEnabled = igdb.Enabled
+            game.HeaderArt, game.PortraitArt, igdbEnabled = igdb.Enabled, steamGridDbEnabled = steamGrid.Enabled
         });
     }
 
@@ -75,6 +75,13 @@ public sealed partial class ManualGamesController
             if (image == null) return;
             manual.Add(field);
             fields[binary] = "$$REMOVE";
+            void SaveLocal(GameCover.Result result, ImageCredit origin)
+            {
+                var url = Url.Action(nameof(GetCover), new { id = id.ToString(), slot, v = ObjectId.GenerateNewId().ToString() });
+                fields[field] = LibraryGame.Literal(url!);
+                fields[credit] = LibraryGame.Literal(origin.ToBsonDocument());
+                fields[binary] = LibraryGame.Literal(new BsonBinaryData(result.Bytes));
+            }
             switch (image)
             {
                 case { Action: "remove", Upload: null, ImageId: null, IgdbId: null }:
@@ -85,11 +92,14 @@ public sealed partial class ManualGamesController
                     using (var input = new MemoryStream(bytes, writable: false))
                     {
                         var result = GameCover.Encode(input, bytes.Length, token);
-                        var url = Url.Action(nameof(GetCover), new { id = id.ToString(), slot, v = ObjectId.GenerateNewId().ToString() });
-                        fields[field] = LibraryGame.Literal(url!);
-                        fields[credit] = LibraryGame.Literal(new ImageCredit("Upload", null, result.Width, result.Height).ToBsonDocument());
-                        fields[binary] = LibraryGame.Literal(new BsonBinaryData(result.Bytes));
+                        SaveLocal(result, new ImageCredit("Upload", null, result.Width, result.Height));
                     }
+                    break;
+                case { Action: "steamgriddb", Upload: null, ImageId: { Length: 32 } preview, IgdbId: null }:
+                    var selected = steamGrid.Select(User.FindFirst("sub")?.Value, id, edit.ExpectedRevision,
+                        slot == "header" ? SteamGrid.Slot.Header : SteamGrid.Slot.Cover, preview);
+                    expected &= filter.Eq(game => game.Appid, selected.AppId);
+                    SaveLocal(selected.Result.Cover, selected.Result.Credit);
                     break;
                 case { Action: "select", Upload: null, ImageId: not null }:
                     var item = candidates.FirstOrDefault(candidate => candidate.ImageId == image.ImageId);

@@ -584,4 +584,8 @@ public record UserPlaytimeData
 }
 
 
-public sealed record ImageCredit(string Source, string? ImageId, int Width, int Height);
+public sealed record ImageCredit(string Source, string? ImageId, int Width, int Height)
+{
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Author { get; init; }
+}
