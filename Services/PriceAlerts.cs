@@ -77,7 +77,7 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
         {
             if (!current.TryGetValue(target.AppId, out var game)) continue;
             // Surface one best verified offer per game. A new fetch time alone is never a new deal.
-            var offer = game.Offers.FirstOrDefault(item => item.Compatible && item.Fresh)?.Offer;
+            var offer = game.Offers.FirstOrDefault(item => item.Offer.Current && item.Compatible && item.Fresh)?.Offer;
             if (offer?.ObservedAt is not DateTime observed || offer.Expiry <= now || offer.Country != region.Country) continue;
             var amount = offer.Price?.Final ?? 0;
             if (amount > target.Amount)

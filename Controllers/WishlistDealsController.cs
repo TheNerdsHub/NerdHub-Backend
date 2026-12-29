@@ -29,7 +29,7 @@ public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts ale
                 (string.IsNullOrWhiteSpace(search) || game.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)) &&
                 (!sales && string.IsNullOrEmpty(store) || game.Offers.Any(item =>
                     (string.IsNullOrEmpty(store) || map.StoreKey(item.Offer.Store, item.Offer.StoreId).Equals(store, StringComparison.OrdinalIgnoreCase)) &&
-                    (!sales || item.Fresh && (item.Offer.Price?.DiscountPercent > 0 || item.Offer.Status == PriceObservation.Free)))))
+                    (!sales || item.Offer.Current && (item.Offer.Price?.DiscountPercent > 0 || item.Offer.Status == PriceObservation.Free)))))
             .OrderByDescending(game => game.Interested.Length).ThenBy(game => game.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(game => game.AppId).ToArray();
         return new(matches.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), matches.Length,

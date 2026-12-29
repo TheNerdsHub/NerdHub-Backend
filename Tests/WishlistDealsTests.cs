@@ -40,6 +40,40 @@ public class WishlistDealsTests
     }
 
     [Fact]
+    public void CatalogSalesStayVisibleAfterDeliveryWindowAndRepriceWithoutChangingInterest()
+    {
+        var game = Game();
+        game.PriceOverview!.DiscountPercent = 50;
+        game.UsPrices = null;
+        var later = Now.AddDays(3);
+        var row = Assert.Single(WishlistDeals.Offers(game, Region, later, Platforms));
+        Assert.Equal(GameOffers.Describe(game, Region, later, Platforms).BestOffer, row.Offer);
+        Assert.True(row.Offer.Current);
+        Assert.False(row.Fresh);
+        Assert.Empty(Check(Watch, game, later).Inbox);
+        game.PriceOverview.Final = 299;
+        game.PriceObservation = new(PriceObservation.Priced, "us", later, later);
+        Assert.Equal(299, Assert.Single(WishlistDeals.Offers(game, Region, later, Platforms)).Offer.Price!.Final);
+        Assert.Equal(299, Assert.Single(Check(Watch, game, later).Inbox).Amount);
+    }
+
+    [Theory]
+    [InlineData("stale", "us", "stale")]
+    [InlineData("failed", "us", "failed")]
+    [InlineData("priced", "ca", "unavailable")]
+    public void NonCurrentOffersCannotTriggerAlerts(string status, string country, string expected)
+    {
+        var game = Game();
+        game.PriceObservation = new(status, country, Now);
+        var later = Now.AddHours(2);
+        var rows = WishlistDeals.Offers(game, Region, later, Platforms);
+        Assert.Contains(rows, item => item.Offer.Status == expected);
+        Assert.Contains(rows, item => item.Offer.Status == "expired");
+        Assert.All(rows, item => { Assert.False(item.Offer.Current); Assert.False(item.Fresh); });
+        Assert.Empty(Check(Watch, game, later).Inbox);
+    }
+
+    [Fact]
     public void WishlistUsesStoreAliasesAndOnlyTrackedPrices()
     {
         var game = Game();

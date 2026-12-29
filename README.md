@@ -492,7 +492,10 @@ An edition needs a nonempty achievement list to show the panel. The browser defe
 player progress until the panel approaches the viewport or a member follows its link.
 
 `GET /api/wishlist-deals` compares synced wishlists and the exact editions' stored
-offers. Members can opt in to an in-app inbox at `/api/wishlist-deals/alerts`. Up to
+offers. Wishlist sync updates interest and sync times only. The sale filter uses
+the same regional, current observations as the catalog regardless of their age.
+Expired and last-known prices are labeled and excluded from sale results.
+Members can opt in to an in-app inbox at `/api/wishlist-deals/alerts`. Up to
 50 targets use Steam hundredths in the configured country and currency. The worker
 checks every ten minutes and observes local quiet hours. Delivery requires an offer
 observed within 48 hours from Steam or a store explicitly listed as compatible with
