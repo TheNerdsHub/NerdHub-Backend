@@ -4,20 +4,20 @@ These 28 work items cover the original requests, Quote of the Day rotation, walk
 
 ## Delivery record
 
-On 29 December 2026, all 28 items were reviewed across the API, frontend, Docker tests and Discord bot. **100 checks are complete locally. Six require live access** across [artwork](#02-wide-artwork), [avatars](#11-avatars) and [the Minecraft import](#26-playnite-platform-and-store-labels). The original descriptions and pinned client links below describe the starting point. Each outcome records the decision and current behavior. Checked boxes mean the local implementation or investigation is complete. Open boxes identify checks that need live provider or catalog access.
+On 29 December 2026, all 28 items were reviewed across the API, frontend, Docker tests and Discord bot. **101 checks are complete. Five require live provider access** across [artwork](#02-wide-artwork) and [avatars](#11-avatars). The original descriptions and pinned client links below describe the starting point. Each outcome records the decision and current behavior. Checked boxes mean the implementation or investigation is complete. The new code has been verified locally.
 
 - **Rollout** — deploy the matching components together after reviewing the [platform migration](platforms-and-stores.md) and [account recovery guide](account-linking.md). Re-register the bot commands once in their existing scope to enable autocomplete for `/randomgame platform` and `/sharedgame store`. No push, deployment, live database change or provider configuration change was made during this work.
 - **Access** — OIDC-enabled installations require membership for owner identities, Game Night and quotes. Trusted-network mode retains the existing browser member and admin policies. Personal profiles, member sharing, provider links and price subscriptions always require individual sign-in.
-- **External follow-up** — verify the real artwork sample and Minecraft record, check the deployed Authentik settings and confirm SteamGridDB usage and delivery terms before enabling that optional source. No external renderer or scheduled Discord posting was enabled.
+- **External follow-up** — compare alternative images for the [20 public editions](wide-artwork.md#public-sample-on-29-december-2026) with an authorized IGDB client. Check the deployed Authentik settings and confirm SteamGridDB usage and delivery terms before enabling that optional source. No external renderer or scheduled Discord posting was enabled.
 
 ### Local verification
 
-The [Docker suite](https://github.com/TheNerdsHub/NerdHub-Docker/tree/main/tests/e2e) ran from local snapshots with the repository’s Compose files, a temporary Buildx plugin, isolated MongoDB databases and simulated identity, store and Discord services. The signed-out production site returned HTTP 403. Live artwork, user records and settings were left unchanged. Links to new files on other repositories’ `main` branches refer to their local checkouts until publication.
+The [Docker suite](https://github.com/TheNerdsHub/NerdHub-Docker/tree/main/tests/e2e) ran from local snapshots with the repository’s Compose files, a temporary Buildx plugin, isolated MongoDB databases and simulated identity, store and Discord services. The signed-out production site was available on retry. It still showed the original owner controls, artwork and storefront behavior. The [Minecraft and Steam comparison](storefronts/README.md#live-comparison-on-29-december-2026) records what the deployed version displayed. Live artwork, user records and settings were left unchanged. New links on other repositories’ `main` branches refer to local checkouts until publication.
 
 | Scope | Verified result |
 | --- | --- |
-| Release build | All 645 backend tests passed on .NET 10. Frontend checks, the production build and all 47 tests passed. Discord compiled and passed type checking, lint and 72 tests. |
-| Browser and API | All 199 default Chromium and API checks passed. The ten opt-in checks ran separately for artwork, catalog performance, prices and the database outage. All 156 browser cases passed in both Firefox and WebKit. |
+| Release build | All 649 backend tests passed on .NET 10. Frontend checks, the production build and all 47 tests passed. Discord compiled and passed type checking, lint and 72 tests. |
+| Browser and API | All 201 default Chromium and API checks passed. The ten opt-in checks passed separately for artwork, catalog performance, prices and the database outage. All 158 browser cases passed in both Firefox and WebKit. |
 | Mobile | With a throttled Pixel 7 profile, all nine runs restored scroll within 32 pixels. After Back, the median time to filtered cards was 65 ms and the median to scroll restoration was 98 ms. |
 | Deployment and data | Setup and release preflight tests passed. Both TypeScript clients matched the API responses. The restore drill checked both databases, indexes and repeated profile rollback. Raw quote documents retained speaker changes after an alias undo and Discord reimport. The readiness probe failed as expected with MongoDB stopped and liveness remained healthy. |
 | Upgrade | The [platform rehearsal](platforms-and-stores.md#deployment-notes) started with the December 23 release. Initial collection, restart, interrupted migration recovery, repeat CSV scans and an explicitly empty registry all passed. |
@@ -60,7 +60,9 @@ Where should someone looking at a game go to compare prices and buy the right ed
 
 **Provider investigation · Backend and Frontend**
 
-**Research and dry run complete on fixtures.** [Ranking, provider research and results](wide-artwork.md). Open the [offline sample](igdb-sample.json) under **Dry-run files** on the [local comparison page](artwork-preview.html). Ten synthetic PC and ten console titles produced five of each best outcome. **Download proposed changes** lists five existing covers and two empty slots. The test checked the top three landscapes, repeated reads, an approved change, a legacy upload and a provider outage. **Live sample pending.** The signed-out site returned 403 and no configured IGDB credentials or approved live sample were available. The fixture distribution says nothing about live coverage.
+**Public images checked. Provider comparison pending.** All [20 selected live editions](wide-artwork.md#public-sample-on-29-december-2026) use 264 × 352 IGDB covers. On desktop and mobile, Minecraft’s full portrait occupies about 35% of the available width. The Left 4 Dead 2 header fills the slot. The public API omits the alternatives and override flags needed to safely propose replacements. A [repeatable request](wide-artwork.md#repeat-the-exact-selection) selects those same 20 editions on an upgraded installation with IGDB configured.
+
+**Local dry run complete.** Choose the [offline sample](igdb-sample.json) under **Dry-run files** on the [comparison page](artwork-preview.html). Ten synthetic PC and ten console titles produced five of each best outcome. **Download proposed changes** lists five existing covers and two empty slots. The test checked the top three landscapes, repeat reads, an approved change, a legacy upload and an outage. The fixture distribution cannot predict live coverage.
 
 [Cards][card] and [game details][details] use a 460 × 215 header. [Steamworks](https://partner.steamgames.com/doc/store/assets/libraryassets) calls the matching 920 × 430 asset a **Library Header**. The portrait Library Capsule and much wider Library Hero serve different layouts. [NerdHub’s IGDB client](../Services/IgdbClient.cs) fetches cover art and [the importer](../Controllers/GameMetadataController.cs) can put a portrait cover into `headerImage`.
 
@@ -79,7 +81,7 @@ limit 1;
 - [ ] For a live sample of 20 linked titles across PC and console, record how many have usable wide art, only screenshots, only covers or nothing. Compare the three closest landscape candidates to 460:215 at actual card size. Check resolution, logos and cropping.
 - [x] Propose this order for the header slot — admin selection, valid Steam header, landscape IGDB artwork, suitable screenshot, contained cover, placeholder. Keep portraits intact. Store the source and image ID so broken images can be refreshed.
 - [x] Preview candidates on mobile and desktop. Confirm repeatability, skip behavior and failure handling against the isolated provider.
-- [ ] Compare Minecraft's portrait art in the live library with the wide Left 4 Dead 2 card. Verify the source of the current art before replacing it. Produce a dry-run list of existing covers that would change. Skip manual uploads and working Steam headers. Verify a second run makes no further changes and that a failed provider request preserves the previous image.
+- [ ] Use the [verified Minecraft and Left 4 Dead 2 comparison](wide-artwork.md#public-sample-on-29-december-2026) to check override flags and generate a live dry-run list of covers that would change. Skip manual uploads and working Steam headers. Confirm a repeat run after an approved change makes no further changes and a failed provider request preserves the previous image. Those checks already pass locally.
 
 ## 03 Game editor
 
@@ -284,7 +286,7 @@ An admin should be able to fix one attribution without renaming a speaker everyw
 
 **Behavior change · Backend and Docker**
 
-**Implemented.** MongoDB stores a UTC pick and cycle per website or guild. Tests cover independent pools, concurrent readers, resuming a rotation, midnight, newly eligible entries, replacement, exhaustion and a single remaining quote. [Rotation details](../README.md#member-data-and-archive-scope).
+**Implemented.** MongoDB stores a UTC pick and cycle per website or guild. Home refreshes the quote at server midnight UTC, even with an incorrect device clock. A hidden tab waits until it becomes visible. Tests cover independent pools, concurrent readers, resuming a rotation, midnight, newly eligible entries, replacement, exhaustion and a single remaining quote. [Rotation details](../README.md#member-data-and-archive-scope).
 
 Keep the midnight UTC reset. Give the website and each Discord server a separate shuffled rotation so each eligible quote gets a turn before any repeats. Today the backend scores quotes independently for each date, so a quote can win on consecutive days. A stable pool of 3,300 eligible quotes would take about nine years to cycle at one quote per day. [Daily quote endpoint](../Controllers/QuotesController.cs) · [Current selection logic](../Services/DailySelection.cs)
 
@@ -417,11 +419,11 @@ Searching the live catalog for **L4D2** returned zero matches. **Left 4 Dead 2**
 
 **Follow-up to [Storefronts](#01-storefronts) · Frontend and Backend · Uses [Platforms & Stores](#28-platforms-and-stores)**
 
-**Implemented and checked on representative imports.** [Label review](platforms-and-stores.md#review-an-import) keeps a PC copy, a library source and a console listing distinct. A verified product is required for a purchase link. The live Minecraft record remains unverified and unchanged.
+**Implemented and checked against the public catalog.** The [live Minecraft comparison](storefronts/README.md#live-comparison-on-29-december-2026) found three Windows records grouped under one game. Both links led to PC product `9PJ8266BHFWN`. The Xbox 360 edition has its own product. The local [label and store rules](platforms-and-stores.md#review-an-import) give the PC edition a single purchase destination and keep the original Xbox or Meta source available for review. The editor uses the same destination. No live record was changed.
 
 Minecraft displayed **PC (Windows) · Xbox** in the live library. [Playnite import](../Controllers/PlayniteImportController.cs) stores the platform and library source separately. [Game cards][card] and [game details][details] join those fields into one label, which makes an Xbox library source look like a second supported platform.
 
-- [ ] Review live Minecraft on the card, game header, editions list and [Storefronts panel][stores]. Confirm the stored platform, source and product evidence.
+- [x] Review live Minecraft on the card, game header, editions list and [Storefronts panel][stores]. Confirm the stored platform, source and product evidence.
 - [x] In an isolated catalog, configure **PC** on the card and **Windows** in system details through the admin screen. Keep verified listings under Storefronts and the raw source available for import review. Apply the same configuration to every matching import.
 - [x] Use the [storefront mapping](../Models/Storefront.cs) and edition evidence to distinguish a PC listing from an Xbox console listing. An Xbox library source alone establishes neither console support nor a purchase link. Show a distinct Xbox console row only when supported by listing data.
 - [x] Test PC games imported from Xbox, GOG and Epic, an actual Xbox console edition, a merged title and an unknown source. Check existing records and repeat imports. Preserve source IDs, ownership, playtime, manual edits and Game Night compatibility.
