@@ -218,6 +218,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         var state = await merges.Read(cancellationToken);
         var identities = await mappings.ReadIdentitiesAsync(cancellationToken);
         var results = await PriceRows(merges.Catalog(state))
+            .AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument("headerImage", GameFieldSync.HeaderUrl)))
             .Match(filter.Exists(game => game.HeaderImage) & filter.Nin(game => game.HeaderImage, [null, ""]))
             .Project<BsonDocument>(CardFields(OwnerCount(identities), await HttpContext.CanReadOwners()))
             .Sort(new BsonDocument { { "featuredScore", -1 }, { "_id", 1 } })
@@ -377,7 +378,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         var discount = new BsonDocument("$cond", new BsonArray { priced, "$priceOverview.discountPercent", 0 });
         var fields = new BsonDocument
         {
-            { "appid", 1 }, { "name", 1 }, { "shortDescription", 1 }, { "headerImage", 1 },
+            { "appid", 1 }, { "name", 1 }, { "shortDescription", 1 }, { "headerImage", GameFieldSync.HeaderUrl },
             { "platformName", 1 }, { "librarySource", 1 },
             { "mergedAppIds", "$variants.appid" }, { "editionCount", ArraySize("$variants") },
             { "matchedAppId", 1 }, { "priceExpiry", 1 }, { "priceStore", 1 }, { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 },

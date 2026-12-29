@@ -1,4 +1,5 @@
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using NerdHub.Models;
 
@@ -17,9 +18,19 @@ internal static class GameFieldSync
         "storefronts", "headerImage", "portraitImage"
     ];
 
-    internal static readonly ProjectionDefinition<GameDetails> PublicFields =
-        Builders<GameDetails>.Projection.Exclude(game => game.ManualCover).Exclude(game => game.ManualPortrait)
-            .Exclude(game => game.ProviderDefaults).Exclude(game => game.FieldSources);
+    internal static readonly ProjectionDefinition<GameDetails> PublicFields = DetailFields();
+
+    private static ProjectionDefinition<GameDetails> DetailFields()
+    {
+        // A computed URL needs an inclusion projection. Use mapped names (including
+        // LastModifiedTime and PlaytimeByUser) and never materialize the image bytes.
+        MongoMapping.Register();
+        var fields = BsonClassMap.LookupClassMap(typeof(GameDetails)).AllMemberMaps
+            .Where(member => member.MemberName is not (nameof(GameDetails.ManualCover) or
+                nameof(GameDetails.ManualPortrait) or nameof(GameDetails.ProviderDefaults) or nameof(GameDetails.FieldSources)));
+        return new BsonDocument(fields.Select(member => new BsonElement(member.ElementName, 1)))
+            { ["headerImage"] = HeaderUrl };
+    }
 
     internal static BsonDocument When(BsonValue test, BsonValue yes, BsonValue no) =>
         new("$cond", new BsonArray { test, yes, no });
@@ -31,6 +42,12 @@ internal static class GameFieldSync
     // Infer their status on the server, without reading the binary into the app.
     internal static BsonDocument HasUpload =>
         new("$eq", new BsonArray { new BsonDocument("$type", "$manualCover"), "binData" });
+
+    internal static BsonDocument HeaderUrl => When(
+        new BsonDocument("$and", new BsonArray { Empty("headerImage"), HasUpload }),
+        new BsonDocument("$concat", new BsonArray
+            { "/api/Games/by-id/", new BsonDocument("$toString", "$_id"), "/cover" }),
+        "$headerImage");
 
     internal static BsonDocument ManualNames =>
         new("$setUnion", new BsonArray { LibraryGame.IfMissing("manualFields", new BsonArray()),

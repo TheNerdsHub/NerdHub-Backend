@@ -152,6 +152,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
         var primary = Fields("_id", "appid", "name", "shortDescription", "headerImage", "platformName",
             "librarySource", "ownedBy", "manualOwners", "genres", "categories", "platforms", "partyPlay",
             "editRevision", "LastModifiedTime", "priceOverview", "priceObservation", "isFree", "usPrices");
+        primary["headerImage"] = GameFieldSync.HeaderUrl;
         var secondary = Fields("_id", "appid", "name", "manualOwners", "genres", "categories", "platforms");
         secondary.Add("ownedBy", new BsonDocument("steamId", "$ownedBy.steamId"));
         if (selectedAppId.HasValue)

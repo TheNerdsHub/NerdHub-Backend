@@ -220,12 +220,12 @@ namespace NerdHub.Services
         }
 
         internal static readonly ProjectionDefinition<GameDetails> ListProjection =
+            Builders<GameDetails>.Projection.Combine(new BsonDocument("headerImage", GameFieldSync.HeaderUrl),
             Builders<GameDetails>.Projection
                 .Include(g => g.Appid)
                 .Include(g => g.Type)
                 .Include(g => g.Name)
                 .Include(g => g.ShortDescription)
-                .Include(g => g.HeaderImage)
                 .Include(g => g.PlatformName)
                 .Include(g => g.LibrarySource)
                 .Include(g => g.CapsuleImage)
@@ -243,7 +243,7 @@ namespace NerdHub.Services
                 .Include(g => g.ManualOwners)
                 .Include(g => g.PlaytimeByUser)
                 .Include(g => g.LastModifiedTime)
-                .Include(g => g.PriceObservation);
+                .Include(g => g.PriceObservation));
 
         /// <summary>
         /// Returns the game list, optionally filtered and paged. Always an array, so the

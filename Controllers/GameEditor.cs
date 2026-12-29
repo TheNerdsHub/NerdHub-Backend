@@ -23,8 +23,7 @@ public sealed partial class ManualGamesController
             .AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument
             {
                 { "manualFields", GameFieldSync.ManualNames },
-                { "headerImage", GameFieldSync.When(GameFieldSync.HasUpload,
-                    LibraryGame.IfMissing("headerImage", Url.Action(nameof(GetCover), new { id })!), "$headerImage") }
+                { "headerImage", GameFieldSync.HeaderUrl }
             }))
             .Project<GameDetails>(Builders<GameDetails>.Projection.Exclude(item => item.ManualCover)
                 .Exclude(item => item.ManualPortrait)).FirstOrDefaultAsync(token);

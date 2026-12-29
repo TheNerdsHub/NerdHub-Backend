@@ -297,7 +297,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         // Only send the marker across the wire, never the potentially multi-megabyte image.
         var projection = new BsonDocument
         {
-            { "igdbId", 1 }, { "appid", 1 }, { "name", 1 }, { "platformName", 1 }, { "headerImage", 1 },
+            { "igdbId", 1 }, { "appid", 1 }, { "name", 1 }, { "platformName", 1 }, { "headerImage", GameFieldSync.HeaderUrl },
             { "manualFields", GameFieldSync.ManualNames }
         };
         var rows = await _games.Find(filter).SortBy(item => item.Id).Limit(21)
