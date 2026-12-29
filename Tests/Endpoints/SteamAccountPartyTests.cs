@@ -52,6 +52,35 @@ public sealed class SteamAccountPartyTests : IDisposable
         Assert.Contains(Alt, filter.ToString());
     }
 
+    [Theory]
+    [InlineData("both", "include", 26, 2)]
+    [InlineData("confirmed", "include", 1, 1)]
+    [InlineData("unverified", "include", 25, 1)]
+    [InlineData("unverified", "off", 1, 1)]
+    public async Task GameNightAppliesStatusBeforePagingAndSharing(string status, string mods, int total, int onPage)
+    {
+        var games = Enumerable.Range(1, 27).Select(i => new GameDetails
+        {
+            Name = $"Game {i}", Appid = i, OwnedBy = new() { SteamId = [Primary, Friend] },
+            Platforms = new() { Windows = true },
+            PartyPlay = i == 1 ? new(2, 4, false) : i == 2 ? new(null, null, false) { Solo = true } : null
+        }).ToArray();
+        EndpointHost.Find(_host.Games, games);
+        var plan = new { players = new[] { Primary, Friend }, size = 2, status, mods };
+        using var client = await _host.ClientAsync(Actor.Member);
+        using var response = await client.PostAsJsonAsync("/api/party/plan?page=2", plan);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(total == result.GetProperty("total").GetInt32(), result.GetRawText());
+        Assert.Equal(onPage, result.GetProperty("items").GetArrayLength());
+        using var first = await client.PostAsJsonAsync("/api/party/plan", plan);
+        var items = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("items");
+        Assert.Equal(status == "unverified" && mods == "include", items[0].GetProperty("mode").GetProperty("unverified").GetBoolean());
+        Assert.DoesNotContain(items.EnumerateArray(), item => item.GetProperty("name").GetString() == "Game 2");
+        var excluded = total == 1 ? games[2] : status == "both" ? games[1] : games[0];
+        using var share = await client.PostAsJsonAsync("/api/party/shortlists", new { plan, games = new[] { excluded.Id.ToString() } });
+        Assert.Equal(HttpStatusCode.Conflict, share.StatusCode);
+    }
+
     [Fact]
     public async Task GameNightResolvesAltCopyAndRejectsSelectingBothAccounts()
     {

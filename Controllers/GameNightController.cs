@@ -22,7 +22,9 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
         [Required, RegularExpression("^(include|off|only)$")] public string Mods { get; init; } = "include";
         [StringLength(80)] public string? Store { get; init; }
         [MaxLength(8)] public string[] Systems { get; init; } = [];
+        // Keep the original flag for older clients. Explicit status takes precedence.
         public bool IncludeUnverified { get; init; }
+        [RegularExpression("^(both|confirmed|unverified)$")] public string? Status { get; init; }
         public bool AllowUnknown { get; init; }
         public bool InPerson { get; init; }
     }
@@ -42,9 +44,13 @@ public sealed class GameNightController(IMongoClient client, UserMappingService 
 
         var labels = players.ToDictionary(item => item.SteamId,
             item => string.IsNullOrWhiteSpace(item.Nickname) ? item.Username : item.Nickname);
+        var status = plan.Mods != "include" ? "confirmed" :
+            plan.Status ?? (plan.IncludeUnverified ? "both" : "confirmed");
         var matches = await planner.Find(new PartyRequest(players.Select(item => item.SteamId).ToArray(), players.Length,
             plan.Size, plan.MaxBuyers, plan.Mods, plan.AllowUnknown, plan.Store?.Trim(), plan.InPerson, plan.Systems,
-            plan.IncludeUnverified), identities, token);
+            status != "confirmed"), identities, token);
+        // Filter the ranked matches before paging and when revalidating a shared list.
+        if (status == "unverified") matches = matches.Where(match => match.Mode.Unverified).ToArray();
         string Label(string id) => labels.GetValueOrDefault(id) ?? "Player";
         return matches.Select(match => new Pick(match.Id.ToString(), match.Name ?? "Untitled game",
             Reason(match, plan.Size), match.OwnerSteamIds.Select(Label).ToArray(),
