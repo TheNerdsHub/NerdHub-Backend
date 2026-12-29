@@ -43,6 +43,45 @@ internal static class GameOffers
     public static IEnumerable<GameOffer> Current(GameDetails game, SteamStoreRegion region, DateTime now, PlatformMap? map = null) =>
         Observations(game, region, now, map).Where(offer => offer.Current);
 
+    // Product listings are edition-specific. Never infer purchase links from
+    // ownership, the library source or the name of a sibling edition.
+    private static StoreListing[] Listings(GameDetails game, GameOffer[] observations, PlatformMap map)
+    {
+        var rows = new Dictionary<string, StoreListing>(StringComparer.OrdinalIgnoreCase);
+        static string? Link(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && uri.IsWellFormedOriginalString()
+                ? uri.AbsoluteUri : null;
+        void Add(Storefront store, GameOffer? offer = null)
+        {
+            var key = map.StoreKey(store.Name, store.StoreId);
+            var link = Link(offer?.Url) ?? Link(store.Url);
+            if (rows.TryGetValue(key, out var previous))
+            {
+                if (offer == null && previous.Store.Url != null) return;
+                link ??= previous.Store.Url;
+            }
+            if (link == null && offer == null) return;
+            rows[key] = new(store with { Url = link }, offer);
+        }
+
+        foreach (var store in game.Storefronts ?? []) Add(store);
+        var stores = (game.UsPrices?.Offers ?? []).Select(item => item.Store)
+            .DistinctBy(item => map.StoreKey(item.Name, item.StoreId))
+            .ToDictionary(item => map.StoreKey(item.Name, item.StoreId));
+        foreach (var offer in observations.OrderByDescending(item => item.Current)
+            .ThenByDescending(item => item.Status == PriceObservation.Stale)
+            .ThenBy(item => item.Price?.Final ?? 0)
+            .DistinctBy(item => map.StoreKey(item.Store, item.StoreId)))
+        {
+            if (offer.StoreId == "steam" && game.Appid > 0 && map.ById("steam") is { Store: true } steam)
+                Add(new Storefront(offer.Store, game.Appid.ToString(), $"https://store.steampowered.com/app/{game.Appid}", steam.Order)
+                    { Group = steam.Group!, StoreId = steam.Id }, offer);
+            else if (stores.TryGetValue(map.StoreKey(offer.Store, offer.StoreId), out var store))
+                Add(store, offer);
+        }
+        return rows.Values.OrderBy(row => row.Store.Priority).ThenBy(row => row.Store.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
     public static GameDetails Describe(GameDetails game, SteamStoreRegion region, DateTime now, PlatformMap? map = null)
     {
         var selected = game.MatchedEdition ?? game;
@@ -59,7 +98,9 @@ internal static class GameOffers
                 };
         }
         game.SteamOffer = Steam(selected, region, map);
-        game.BestOffer = Current(selected, region, now, map).OrderBy(offer => offer.Price?.Final ?? 0).FirstOrDefault();
+        var observations = Observations(selected, region, now, map).ToArray();
+        game.BestOffer = observations.Where(item => item.Current).OrderBy(offer => offer.Price?.Final ?? 0).FirstOrDefault();
+        if (map != null) game.Listings = Listings(selected, observations, map);
         return game;
     }
 }

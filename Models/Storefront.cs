@@ -48,3 +48,5 @@ public sealed record Storefront(string Name, string? ProductId, string? Url, int
 
 public sealed record StoreOffer(Storefront Store, PriceOverview Price, DateTime? Expiry);
 public sealed record UsPrices(DateTime CheckedAt, bool Stale, StoreOffer[] Offers);
+
+public sealed record StoreListing(Storefront Store, GameOffer? Offer);

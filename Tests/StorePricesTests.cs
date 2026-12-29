@@ -17,6 +17,73 @@ namespace NerdHub.Tests;
 public class StorePricesTests
 {
     private static readonly PlatformMap Platforms = new(PlatformSeed.Create());
+    private static readonly SteamStoreRegion Region = new(new ConfigurationBuilder().Build());
+
+    [Fact]
+    public void StandaloneSteamAndUnlinkedGamesHaveDistinctDestinations()
+    {
+        var now = DateTime.UtcNow;
+        var game = new GameDetails { Appid = 550, PriceObservation = new(PriceObservation.Free, "us", now) };
+        var row = Assert.Single(GameOffers.Describe(game, Region, now, Platforms).Listings!);
+        Assert.Equal(("Steam", "First-Party PC", "https://store.steampowered.com/app/550", "free"),
+            (row.Store.Name, row.Store.Group, row.Store.Url, row.Offer!.Status));
+        Assert.Same(game.BestOffer, row.Offer);
+        game.PriceObservation = new(PriceObservation.Failed, "us", now);
+        Assert.Null(Assert.Single(GameOffers.Describe(game, Region, now, Platforms).Listings!).Offer!.Price);
+        Assert.Null(game.BestOffer);
+        Assert.Empty(GameOffers.Describe(new() { LibrarySource = "Steam", IsFree = true }, Region, now, Platforms).Listings!);
+    }
+
+    [Fact]
+    public void VerifiedConsoleLinksKeepTheirGroupAndInvalidOrDuplicateLinksDoNotCreatePhantomRows()
+    {
+        var game = new GameDetails { IgdbId = 42, PlatformName = "Xbox One", Storefronts = [
+            new("Xbox", "console", "https://xbox.com/product/console", 99),
+            new("Xbox Store", null, "https://xbox.com/duplicate", 1),
+            new("GOG", "no-link", null, 2),
+            new("Nintendo", null, "javascript:alert(0)", 3),
+            new("PlayStation", null, "https://user@store.playstation.com/game", 4)
+        ] };
+        var row = Assert.Single(GameOffers.Describe(game, Region, DateTime.UtcNow, Platforms).Listings!);
+        Assert.Equal(("Xbox", "First-Party Console", "https://xbox.com/product/console"),
+            (row.Store.Name, row.Store.Group, row.Store.Url));
+        Assert.Null(row.Offer);
+        Assert.Null(game.BestOffer);
+    }
+
+    [Fact]
+    public void SelectedEditionSuppliesAllListingsAndOnlyItsActivePricesCompete()
+    {
+        var now = DateTime.UtcNow;
+        var selected = new GameDetails
+        {
+            Appid = 201, PriceObservation = new(PriceObservation.Priced, "us", now),
+            PriceOverview = new() { Currency = "USD", Final = 1299 },
+            Storefronts = [new("GOG.com", "201", "https://www.gog.com/game/alpine", 1)],
+            UsPrices = new(now.AddDays(-7), false, [
+                new(new("Humble Store", null, "https://humblebundle.com/game/alpine", 0),
+                    new() { Currency = "USD", Final = 1 }, now),
+                new(new("GOG", null, "https://isthereanydeal.com/link/alpine", 3),
+                    new() { Currency = "USD", Final = 999 }, null)
+            ])
+        };
+        var root = new GameDetails { Appid = 200, MatchedEdition = selected, IsFree = true,
+            Storefronts = [new("Xbox", null, "https://www.xbox.com/game/alpha", 1)] };
+        var result = new GameDetailResponse(GameOffers.Describe(root, Region, now, Platforms));
+        Assert.Equal(["Steam", "GOG", "Humble Bundle"], result.Listings!.Select(row => row.Store.Name));
+        Assert.Equal("https://store.steampowered.com/app/201", result.Listings![0].Store.Url);
+        Assert.Equal("https://isthereanydeal.com/link/alpine", result.Listings[1].Store.Url);
+        Assert.Same(result.Listings[1].Offer, result.BestOffer);
+        Assert.Equal("expired", result.Listings[2].Offer!.Status);
+        selected.UsPrices = selected.UsPrices with { Stale = true };
+        GameOffers.Describe(root, Region, now, Platforms);
+        Assert.Equal("stale", result.Listings![1].Offer!.Status);
+        Assert.Equal("Steam", result.BestOffer!.Store);
+        selected.PriceObservation = new(PriceObservation.Priced, "ca", now);
+        GameOffers.Describe(root, Region, now, Platforms);
+        Assert.Null(result.BestOffer);
+        Assert.Equal("unavailable", result.Listings![0].Offer!.Status);
+    }
 
     [Fact]
     public async Task KeylessBackfillWritesOnlyExactMatchesAndGuardsExistingIds()

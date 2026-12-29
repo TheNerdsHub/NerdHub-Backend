@@ -38,6 +38,8 @@ public class GameDetails
 
     [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GameOffer? SteamOffer { get; set; }
+    [BsonIgnore, JsonIgnore]
+    internal StoreListing[]? Listings { get; set; }
 
     // Only user edits advance this counter. Provider and price refreshes never touch it.
     [BsonIgnoreIfDefault]
