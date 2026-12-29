@@ -400,7 +400,8 @@ public sealed class EndpointPersistenceTests : IDisposable
         Assert.Equal("^" + System.Text.RegularExpressions.Regex.Escape(genre) + "$",
             filter["genres"]["$elemMatch"]["description"].AsBsonRegularExpression.Pattern);
         if (platformField is not null) Assert.True(filter[$"platforms.{platformField}"].AsBoolean);
-        else Assert.Single(filter);
+        // An unknown platform cannot silently drop the filter and match the entire library.
+        else Assert.Empty(filter["platformName"]["$in"].AsBsonArray);
     }
 
     [Theory]
