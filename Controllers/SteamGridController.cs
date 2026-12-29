@@ -25,10 +25,11 @@ public sealed class SteamGridController(IMongoClient mongo, SteamGridArtwork art
             ? BadRequest("Enter a game title.") : Ok(await artwork.Search(editor, title, token)));
 
     [HttpGet]
-    public Task<IActionResult> Choices(string id, string? slot, [StringLength(32)] string? matchToken, CancellationToken token) =>
+    public Task<IActionResult> Choices(string id, string? slot, [StringLength(32)] string? matchToken, CancellationToken token,
+        [Range(0, 10000)] int page = 0) =>
         ForGame(id, token, async editor => slot is not ("header" or "portrait")
             ? BadRequest("Choose a header or portrait.")
-            : Ok(await artwork.Options(editor, slot == "header" ? SteamGrid.Slot.Header : SteamGrid.Slot.Cover, matchToken, token)));
+            : Ok(await artwork.Options(editor, slot == "header" ? SteamGrid.Slot.Header : SteamGrid.Slot.Cover, matchToken, token, page)));
 
     private async Task<IActionResult> ForGame(string id, CancellationToken token,
         Func<SteamGridArtwork.Context, Task<IActionResult>> read)

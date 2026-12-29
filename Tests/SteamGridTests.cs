@@ -34,14 +34,51 @@ public class SteamGridTests
         var transport = new Stub(data);
         using var client = new HttpClient(transport);
         var results = await new SteamGrid(client, "fixture").ForSteam(550, SteamGrid.Slot.Header, default);
-        Assert.Equal([1, 2], results.Select(image => image.Id));
-        Assert.Equal("Artist", results[0].Author);
+        Assert.Equal([1, 2], results.Items.Select(image => image.Id));
+        Assert.Equal("Artist", results.Items[0].Author);
+        Assert.False(results.HasMore);
         Assert.DoesNotContain("https:", JsonSerializer.Serialize(results));
         var path = Assert.Single(transport.Paths);
         Assert.StartsWith("/api/v2/grids/steam/550?dimensions=920x430,460x215", path);
         Assert.Contains("&types=static&nsfw=false&humor=false&epilepsy=false", path);
         Assert.Contains("mimes=image%2Fjpeg,image%2Fpng,image%2Fwebp", path);
+        Assert.EndsWith("&limit=50&page=0", path);
         Assert.Null(client.DefaultRequestHeaders.Authorization);
+    }
+
+    [Fact]
+    public async Task MissingGameReturnsNoMatchesAndMissingImageIsAnError()
+    {
+        using var transport = new Stub([]) { Status = HttpStatusCode.NotFound };
+        using var client = new HttpClient(transport);
+        var api = new SteamGrid(client, "fixture");
+        Assert.Empty(await api.Search("Unlisted", default));
+        var results = await api.ForSteam(123, SteamGrid.Slot.Header, default);
+        Assert.Empty(results.Items);
+        Assert.False(results.HasMore);
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => api.Download(
+            new(1, "Artist", null, null, null, Cdn), SteamGrid.Slot.Header, default));
+        Assert.Equal(HttpStatusCode.NotFound, error.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnEntireFilteredPageDoesNotHideLaterImages()
+    {
+        using var transport = new Stub([Header with { tags = ["nsfw"] }]) { Page = 0, Limit = 1, Total = 2 };
+        using var client = new HttpClient(transport);
+        var api = new SteamGrid(client, "fixture");
+        var first = await api.ForSteam(123, SteamGrid.Slot.Header, default);
+        Assert.Empty(first.Items);
+        Assert.True(first.HasMore);
+        transport.Data = [Header];
+        transport.Page = 1;
+        var last = await api.ForSteam(123, SteamGrid.Slot.Header, default, 1);
+        Assert.Equal("Artist", Assert.Single(last.Items).Author);
+        Assert.False(last.HasMore);
+        Assert.EndsWith("&limit=50&page=1", transport.Paths[1]);
+        transport.Total = null;
+        Assert.True((await api.ForSteam(123, SteamGrid.Slot.Header, default, 1)).HasMore);
+        Assert.False((await api.ForSteam(123, SteamGrid.Slot.Header, default, 2)).HasMore);
     }
 
     [Fact]
@@ -56,7 +93,7 @@ public class SteamGridTests
         }]);
         using var client = new HttpClient(transport);
         var results = await new SteamGrid(client, "fixture").ForSteam(550, SteamGrid.Slot.Header, default);
-        Assert.Empty(results);
+        Assert.Empty(results.Items);
         Assert.Single(transport.Paths);
     }
 
@@ -73,7 +110,7 @@ public class SteamGridTests
         var transport = new Stub([Header with { url = url }]);
         using var client = new HttpClient(transport);
         var api = new SteamGrid(client, "fixture");
-        Assert.Empty(await api.ForSteam(550, SteamGrid.Slot.Header, default));
+        Assert.Empty((await api.ForSteam(550, SteamGrid.Slot.Header, default)).Items);
         await Assert.ThrowsAsync<InvalidDataException>(() => api.Download(new(1, "Artist", null, null, null, url),
             SteamGrid.Slot.Header, default));
         Assert.Single(transport.Paths);
@@ -91,7 +128,7 @@ public class SteamGridTests
         const SteamGrid.Slot slot = SteamGrid.Slot.Header;
         await Assert.ThrowsAsync<InvalidDataException>(() => service.Options(editor, slot, null, default));
         await Assert.ThrowsAsync<InvalidDataException>(() => service.Options(editor with { Revision = 9 }, slot, match.MatchToken, default));
-        var option = Assert.Single(await service.Options(editor, slot, match.MatchToken, default));
+        var option = Assert.Single((await service.Options(editor, slot, match.MatchToken, default)).Items);
         var key = option.PreviewToken;
         Assert.DoesNotContain("https:", JsonSerializer.Serialize(option));
         SteamGridArtwork.Preview Select(SteamGridArtwork.Context context, SteamGrid.Slot selected = slot) =>
@@ -136,10 +173,10 @@ public class SteamGridTests
         var api = new SteamGrid(client, "fixture");
         var matches = await api.Search(" Game/Edition ?# ", default);
         Assert.Equal(123456L, Assert.Single(matches).ReleaseDate);
-        Assert.Empty(await api.ForTitle(matches, 999, SteamGrid.Slot.Cover, default));
+        Assert.Empty((await api.ForTitle(matches, 999, SteamGrid.Slot.Cover, default)).Items);
         Assert.Equal("/api/v2/search/autocomplete/Game%2FEdition%20%3F%23", Assert.Single(transport.Paths));
         transport.Data = [Header, Header with { id = 3, width = 600, height = 900, mime = "image/png" }];
-        var image = Assert.Single(await api.ForTitle(matches, 123, SteamGrid.Slot.Cover, default));
+        var image = Assert.Single((await api.ForTitle(matches, 123, SteamGrid.Slot.Cover, default)).Items);
         Assert.Equal(3, image.Id);
         Assert.StartsWith("/api/v2/grids/game/123?dimensions=660x930,600x900,342x482", transport.Paths[1]);
     }
@@ -152,7 +189,7 @@ public class SteamGridTests
         var api = new SteamGrid(client, null);
         Assert.Empty(await api.Search("..", default));
         Assert.Empty(await api.Search(" ", default));
-        Assert.Empty(await api.ForSteam(0, SteamGrid.Slot.Header, default));
+        Assert.Empty((await api.ForSteam(0, SteamGrid.Slot.Header, default)).Items);
         await Assert.ThrowsAsync<InvalidOperationException>(() => api.ForSteam(1, SteamGrid.Slot.Cover, default));
         Assert.Empty(transport.Paths);
     }
@@ -184,6 +221,9 @@ public class SteamGridTests
         internal int Height = 430;
         internal string MediaType = "image/png";
         internal object[] Data = data;
+        internal int? Page;
+        internal int? Limit;
+        internal int? Total;
         internal bool Success = true;
         internal HttpStatusCode Status = HttpStatusCode.OK;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -192,6 +232,7 @@ public class SteamGridTests
             {
                 Downloads++;
                 Assert.Null(request.Headers.Authorization);
+                if (Status != HttpStatusCode.OK) return Task.FromResult(new HttpResponseMessage(Status));
                 using var bitmap = new SKBitmap(Width, Height);
                 bitmap.Erase(SKColors.Gray);
                 using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
@@ -205,7 +246,7 @@ public class SteamGridTests
             Assert.DoesNotContain("fixture", request.RequestUri.AbsoluteUri);
             Paths.Add(request.RequestUri.PathAndQuery);
             return Task.FromResult(new HttpResponseMessage(Status)
-                { Content = JsonContent.Create(new { success = Success, data = Data }) });
+                { Content = JsonContent.Create(new { success = Success, data = Data, page = Page, limit = Limit, total = Total }) });
         }
     }
 }

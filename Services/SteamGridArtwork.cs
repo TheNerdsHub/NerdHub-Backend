@@ -39,21 +39,23 @@ public sealed class SteamGridArtwork(IHttpClientFactory clients, IConfiguration 
         return results.Select(item => new Match(item, Remember(new SearchMatch(editor, item)))).ToArray();
     }
 
-    internal async Task<Choice[]> Options(Context editor, SteamGrid.Slot slot, string? matchToken, CancellationToken token)
+    internal async Task<SteamGrid.Page<Choice>> Options(Context editor, SteamGrid.Slot slot, string? matchToken,
+        CancellationToken token, int page = 0)
     {
         using var client = clients.CreateClient("steamgriddb");
         var api = new SteamGrid(client, _key);
-        SteamGrid.Image[] images;
+        SteamGrid.Page<SteamGrid.Image> images;
         if (matchToken != null)
         {
             if (!_cache.TryGetValue<SearchMatch>(matchToken, out var match) || match?.Editor != editor)
                 throw new InvalidDataException("Search again and select the matching SteamGridDB game for this edition.");
-            images = await api.ForTitle([match.Game], match.Game.Id, slot, token);
+            images = await api.ForTitle([match.Game], match.Game.Id, slot, token, page);
         }
         else if (editor.AppId is > 0)
-            images = await api.ForSteam(editor.AppId.Value, slot, token);
+            images = await api.ForSteam(editor.AppId.Value, slot, token, page);
         else throw new InvalidDataException("Search for a SteamGridDB game and choose the matching edition.");
-        return images.Select(image => new Choice(image.Id, image.Author, Remember(new Ticket(editor, slot, image)))).ToArray();
+        var options = images.Items.Select(image => new Choice(image.Id, image.Author, Remember(new Ticket(editor, slot, image))));
+        return new(options.ToArray(), images.HasMore);
     }
 
     private Ticket? Find(string? subject, ObjectId id, string key) =>
