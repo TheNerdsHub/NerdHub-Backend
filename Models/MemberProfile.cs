@@ -37,9 +37,11 @@ public sealed record MemberProfile(
 {
     [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LinkedAccounts? Accounts { get; init; }
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ConnectionStatus? Connections { get; init; }
 }
 
-public sealed record LinkedAccounts(string SteamId, string Username, string? DiscordId)
+public sealed record LinkedAccounts(string? SteamId, string Username, string? DiscordId)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LinkedSteamAccount[]? SteamAccounts { get; init; }

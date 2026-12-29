@@ -139,6 +139,7 @@ builder.Services.AddScoped<PriceAlerts>();
 builder.Services.AddHostedService<PriceAlertWorker>();
 // Register UserMappingService
 builder.Services.AddScoped<UserMappingService>();
+builder.Services.AddScoped<AccountConnections>();
 builder.Services.AddScoped<QuoteNames>();
 builder.Services.AddScoped<DailySelection>();
 // Registered explicitly rather than relying on the container honouring an optional

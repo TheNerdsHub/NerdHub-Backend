@@ -39,6 +39,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
     public Mock<IMongoCollection<Quote>> Quotes { get; }
     public Mock<IMongoCollection<QuoteCategory>> Categories { get; }
     public Mock<IMongoCollection<UserMapping>> Mappings { get; }
+    public Mock<IMongoCollection<MemberConnections>> Connections { get; }
     public Mock<IMongoCollection<UpdateJob>> Jobs { get; }
     public Mock<IMongoCollection<ScheduledTask>> Schedules { get; }
     public Mock<IMongoCollection<SteamWishlist>> Wishlists { get; }
@@ -85,6 +86,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         var suggestions = Collection<PartySuggestion>(_gamesDb, "partySuggestions");
         Delete(suggestions, 0);
         var profiles = Collection<MemberProfile>(_gamesDb, "memberProfiles");
+        Connections = Collection<MemberConnections>(_gamesDb, "memberConnections");
         Find<MemberProfile, Dictionary<string, PlatformHandle>>(profiles);
         var platforms = Collection<PlatformDocument>(_gamesDb, "platforms");
         Find(platforms, new PlatformDocument("registry", 1, PlatformSeed.Create(), Collected: true));
@@ -214,8 +216,10 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
                 CookieAuthenticationDefaults.AuthenticationScheme);
             if (group is not null)
                 identity.AddClaim(new Claim("groups", group));
+            var properties = new AuthenticationProperties { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) };
+            properties.SetString("sessionId", "test-session");
             var data = options.TicketDataFormat.Protect(new AuthenticationTicket(
-                new ClaimsPrincipal(identity), new AuthenticationProperties { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) },
+                new ClaimsPrincipal(identity), properties,
                 CookieAuthenticationDefaults.AuthenticationScheme));
             var cookie = $"{options.Cookie.Name}={data}";
             client.DefaultRequestHeaders.Add("Cookie", cookie);

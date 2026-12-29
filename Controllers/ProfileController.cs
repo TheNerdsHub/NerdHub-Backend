@@ -13,7 +13,7 @@ namespace NerdHub.Controllers;
 
 [ApiController, Authorize, Route("api/profile")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class ProfileController(IMongoClient mongo, IConfiguration settings, UserMappingService users, PlatformRegistry registry) : ControllerBase
+public sealed class ProfileController(IMongoClient mongo, IConfiguration settings, AccountConnections connections, PlatformRegistry registry) : ControllerBase
 {
     private readonly IMongoCollection<MemberProfile> _profiles =
         mongo.GetDatabase("NH-Games").GetCollection<MemberProfile>("memberProfiles");
@@ -64,17 +64,7 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
         var map = registry.Current;
         profile = profile with { Platforms = profile.Platforms
             .Where(pair => map.ById(pair.Key)?.HasRole("profile") == true).ToDictionary() };
-        var steam = User.FindFirstValue("steam_id") ?? User.FindFirstValue("steamId");
-        var discord = User.FindFirstValue("discord_id") ?? User.FindFirstValue("discordId");
-        if (string.IsNullOrEmpty(steam) && string.IsNullOrEmpty(discord)) return profile;
-        var identities = await users.ReadIdentitiesAsync(token);
-        var account = !string.IsNullOrEmpty(steam) ? identities.MemberFor(steam)
-            : identities.Members.SingleOrDefault(member => member.DiscordId == discord);
-        if (account is null || discord != null && account.DiscordId != discord) return profile;
-        var accounts = identities.AccountsFor(account.SteamId);
-        var linked = accounts.Length == 1 ? null : accounts.Select(id => new LinkedSteamAccount(id,
-            identities.Mappings.First(mapping => mapping.SteamId == id).Username)).ToArray();
-        return profile with { Accounts = new(account.SteamId, account.Username, account.DiscordId) { SteamAccounts = linked } };
+        return await connections.Describe(profile, User, token);
     }
 
     [HttpPut, RequestSizeLimit(32 * 1024)]

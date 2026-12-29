@@ -81,6 +81,13 @@ public class MongoIndexInitializer : IHostedService
                         new CreateIndexOptions { Name = "quotes_by_message_id" })
                 ], cancellationToken: cancellationToken);
                 await EnsureAccountMappings(mappings, cancellationToken);
+                // Each verified document reserves every ID in its mapping group.
+                // Pending and revoked links omit ownershipKeys and cannot block the owner.
+                await _client.GetDatabase("NH-Games").GetCollection<MemberConnections>("memberConnections").Indexes
+                    .CreateOneAsync(new CreateIndexModel<MemberConnections>(
+                        Builders<MemberConnections>.IndexKeys.Ascending(row => row.OwnershipKeys),
+                        new CreateIndexOptions { Name = "unique_verified_owner", Unique = true, Sparse = true }),
+                        cancellationToken: cancellationToken);
                 await blacklist.Indexes.CreateOneAsync(new CreateIndexModel<BlacklistedAppId>(
                     Builders<BlacklistedAppId>.IndexKeys.Ascending(entry => entry.AppId),
                     new CreateIndexOptions { Name = "unique_blacklisted_app", Unique = true, Sparse = true }),
