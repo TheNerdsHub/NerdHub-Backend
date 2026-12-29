@@ -153,6 +153,16 @@ public sealed class GameMergeSuggestionTests
     }
 
     [Fact]
+    public void ModTitleKeepsTheFullBaseNameWhenItIncludesFor()
+    {
+        var parent = Imported("Need for Speed", "Steam");
+        var mod = Imported("Effects – A Mod for Need for Speed", "Steam");
+        var other = Imported("Speed", "Steam");
+        var found = Assert.Single(GameMergeSuggestions.Find([mod, parent, other], new(), [], Platforms));
+        Assert.Equal((mod.Id, parent.Id), (found.Source.Id, found.Target.Id));
+    }
+
+    [Fact]
     public void StrongerEvidencePreventsFallbackToANamesake()
     {
         var parent = new GameDetails { Name = "Deep Orbit", Appid = 201 };

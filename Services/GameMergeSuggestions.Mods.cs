@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using NerdHub.Models;
 
 namespace NerdHub.Services;
@@ -89,13 +90,23 @@ internal static partial class GameMergeSuggestions
             game.FullGame?.AppId is not > 0 && game.IgdbParentId is not > 0;
     }
 
+    [GeneratedRegex(@"\b(?:MOD|MODIFICATION) FOR ")]
+    private static partial Regex ModFor();
+
     // Only try whole, unambiguous base titles. A common first word, a store
     // match, "mod support" in a description or a shared franchise is insufficient.
     private static IEnumerable<string> ParentTitles(ReviewEdition item, bool declared)
     {
         var title = item.Title;
-        var marker = title.LastIndexOf(" FOR ", StringComparison.Ordinal);
-        if (marker >= 0 && (declared || title[..marker].Split(' ')[^1] is "MOD" or "MODIFICATION"))
+        // Keep "for" inside the title, as in "A Mod for Need for Speed".
+        var explicitBase = ModFor().Match(title);
+        if (explicitBase.Success)
+        {
+            yield return title[(explicitBase.Index + explicitBase.Length)..];
+            yield break;
+        }
+        var marker = title.IndexOf(" FOR ", StringComparison.Ordinal);
+        if (declared && marker >= 0)
         {
             yield return title[(marker + 5)..];
             yield break;
