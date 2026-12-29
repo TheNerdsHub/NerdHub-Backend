@@ -111,6 +111,7 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/wishlist-deals", "session", 200, null },
         { "GET", "/api/wishlist-deals/alerts", "session", 200, null },
         { "PUT", "/api/wishlist-deals/alerts", "session", 400, "{}" },
+        { "DELETE", "/api/wishlist-deals/alerts/discord", "session", 204, null },
         { "POST", "/api/wishlist-deals/alerts/discord/claim", "bot", 204, null },
         { "POST", "/api/wishlist-deals/alerts/discord/complete", "bot", 409,
             """{"token":"0123456789abcdef0123456789abcdef","outcome":"sent"}""" },
@@ -224,7 +225,7 @@ public sealed class EndpointContractTests : IDisposable
             {
                 "/api/session/login" or "/api/session/logout" => 404,
                 _ when path.StartsWith("/api/profile", StringComparison.Ordinal) => 401,
-                "/api/wishlist-deals/alerts" => 401,
+                "/api/wishlist-deals/alerts" or "/api/wishlist-deals/alerts/discord" => 401,
                 _ when (string)row[2]! == "bot" => 401,
                 _ => (int)row[3]!
             };
@@ -278,6 +279,7 @@ public sealed class EndpointContractTests : IDisposable
     [InlineData("PUT", "/api/profile", """{"displayName":"New name","revision":0,"platforms":{}}""")]
     [InlineData("POST", "/api/profile/connections", RequestLink)]
     [InlineData("POST", "/api/profile/connections/review", ReviewLink)]
+    [InlineData("DELETE", "/api/wishlist-deals/alerts/discord", null)]
     [InlineData("POST", "/api/session/logout", null)]
     [InlineData("POST", "/api/update-jobs", """{"kind":"prices"}""")]
     [InlineData("POST", "/api/scheduled-tasks", ScheduleBody)]

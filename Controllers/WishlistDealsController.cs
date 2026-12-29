@@ -63,6 +63,11 @@ public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts ale
         return await ResponseFor(result, token);
     }
 
+    [HttpDelete("alerts/discord"), Authorize]
+    public async Task<IActionResult> DisableDiscord(CancellationToken token) =>
+        await alerts.DisableDiscord(MemberKey.For(User, settings), token)
+            ? NoContent() : Conflict("Your price alerts changed. Reload and try again.");
+
     [HttpPost("alerts/discord/claim"), Authorize(AuthenticationSchemes = Access.BotScheme)]
     public async Task<IActionResult> Claim(CancellationToken token) =>
         await alerts.Claim(token) is { } message ? Ok(message) : NoContent();

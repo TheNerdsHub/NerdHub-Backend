@@ -10,7 +10,7 @@ public sealed partial class PriceAlerts
     private bool DiscordConfigured => !string.IsNullOrWhiteSpace(configuration["Auth:DiscordApiToken"])
         && !string.IsNullOrWhiteSpace(configuration["Auth:Authority"]);
 
-    public sealed record DiscordStatus(string Status, string? AccountSuffix, DateTime? LastSentAt);
+    public sealed record DiscordStatus(string Status, string? AccountSuffix, DateTime? LastSentAt, bool Subscribed);
     internal async Task<(PriceWatchEdit Settings, DiscordStatus Discord)> Preferences(PriceWatch watch, CancellationToken token)
     {
         var link = DiscordConfigured ? await connections.VerifiedDiscord(watch.Member, token) : null;
@@ -20,7 +20,20 @@ public sealed partial class PriceAlerts
             (watch.Discord?.DueAt != null ? "queued" : "ready");
         var suffix = link?.AccountId is { Length: > 4 } id ? id[^4..] : null;
         return (watch.Settings with { DiscordDm = active, DiscordLinkRevision = link?.Revision },
-            new(status, suffix, active ? watch.Discord?.LastSentAt : null));
+            new(status, suffix, active ? watch.Discord?.LastSentAt : null, watch.Settings.DiscordDm));
+    }
+
+    // Revocation stays available while the region or connection is changing.
+    // It never requires discarding targets or accepting another store currency.
+    internal async Task<bool> DisableDiscord(string member, CancellationToken token)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var watch = await Get(member, token);
+            if (!watch.Settings.DiscordDm && watch.Discord == null) return true;
+            if (await Replace(Stop(watch, null), token) != null) return true;
+        }
+        return false;
     }
 
     private static bool Matches(DiscordDelivery? delivery, AccountConnections.DiscordLink? link) =>
@@ -46,7 +59,7 @@ public sealed partial class PriceAlerts
         {
             Pending = matches.Concat(delivery.Pending).Where(item => targets.Contains(item.AppId))
                 .DistinctBy(item => item.AppId).ToArray(),
-            DueAt = delivery.DueAt ?? now
+            DueAt = delivery.Digest == null ? now : delivery.DueAt
         };
     }
 
@@ -96,18 +109,32 @@ public sealed partial class PriceAlerts
         var candidates = digest?.Alerts ?? delivery.Pending;
         // Re-read offers at handoff. A refreshed observation can confirm the
         // same deal, but an expired, incompatible or superseded deal cannot.
-        var eligible = candidates.Where(item => settings.Targets.Any(target =>
-                target.AppId == item.AppId && target.Amount >= item.Amount) &&
-            watch.LastDeals?.Contains(item) == true &&
-            current.TryGetValue(item.AppId, out var game) && CurrentOffer(game, region, now) is { } offer &&
-            SameDeal(item, offer, offer.Status == PriceObservation.Free ? 0 : offer.Price!.Final, region, map)).ToArray();
-        var next = digest == null ? delivery with { Pending = [] } : delivery;
-        if (eligible.Length == 0) return (Finish(watch with { Discord = next }, now, null), null);
+        List<PriceAlert> eligible = [], waiting = [];
+        foreach (var item in candidates)
+        {
+            if (item.Expiry <= now || item.CreatedAt < now.AddHours(-48) || watch.LastDeals?.Contains(item) != true ||
+                !settings.Targets.Any(target => target.AppId == item.AppId && target.Amount >= item.Amount)) continue;
+            if (!current.TryGetValue(item.AppId, out var game) || CurrentOffer(game, region, now) is not { } offer)
+            {
+                // A failed wishlist sync or unavailable price is not proof that
+                // a pending match ended. Keep unclaimed items for a later check.
+                if (digest == null) waiting.Add(item);
+                continue;
+            }
+            if (SameDeal(item, offer, offer.Status == PriceObservation.Free ? 0 : offer.Price!.Final, region, map))
+                eligible.Add(item);
+        }
+        var next = digest == null ? delivery with { Pending = waiting.ToArray() } : delivery;
+        if (eligible.Count == 0)
+        {
+            if (waiting.Count != 0) return (watch with { Discord = next with { DueAt = now.AddMinutes(10) } }, null);
+            return (Finish(watch with { Discord = next }, now, null), null);
+        }
         var key = Guid.NewGuid().ToString("N");
         var nonce = digest?.Nonce ?? ObjectId.GenerateNewId().ToString();
         var leased = next with
         {
-            Digest = new(nonce, eligible, (digest?.Attempts ?? 0) + 1, key),
+            Digest = new(nonce, eligible.ToArray(), (digest?.Attempts ?? 0) + 1, key),
             DueAt = now.AddSeconds(90)
         };
         var offers = eligible.Select(item => new DiscordOffer(item.AppId, item.Name, map.StoreName(item.Store, item.StoreId),
@@ -151,7 +178,7 @@ public sealed partial class PriceAlerts
         Discord = watch.Discord! with { Digest = null, DueAt = watch.Discord.Pending.Length == 0 ? null : now }
     };
 
-    private static PriceWatch Stop(PriceWatch watch, string issue) => watch with
+    private static PriceWatch Stop(PriceWatch watch, string? issue) => watch with
     {
         Settings = watch.Settings with { DiscordDm = false, Revision = watch.Settings.Revision + 1 },
         Discord = null, DiscordIssue = issue

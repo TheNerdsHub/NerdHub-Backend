@@ -141,6 +141,24 @@ public sealed class DiscordPriceAlertsTests
         prices.Remove(43);
         var (cancelled, none) = PriceAlerts.Prepare(waiting, prices, Start, Region, Map, Link);
         Assert.Null(none);
-        Assert.Null(cancelled.Discord!.DueAt);
+        Assert.Equal(Start.AddMinutes(10), cancelled.Discord!.DueAt);
+        Assert.Null(Claim(cancelled, 599).Message);
+        Assert.Equal(2, Claim(cancelled, 600).Message!.Alerts.Length);
+        Assert.Null(PriceAlerts.Prepare(cancelled, prices, Start.AddHours(49), Region, Map, Link).Watch.Discord!.DueAt);
+    }
+
+    [Fact]
+    public void OneMissingWishlistItemDoesNotDelayOrDuplicateOtherMatches()
+    {
+        var waiting = Check(Watch);
+        var prices = Prices();
+        prices.Remove(43);
+        var (claimed, first) = PriceAlerts.Prepare(waiting, prices, Start, Region, Map, Link);
+        Assert.Equal(42, Assert.Single(first!.Alerts).AppId);
+        var received = PriceAlerts.Acknowledge(claimed, "sent", Start);
+        Assert.Equal(43, Assert.Single(Claim(received, 1).Message!.Alerts).AppId);
+        var (changed, none) = Claim(received, 1, second: 900);
+        Assert.Null(none);
+        Assert.Null(changed.Discord!.DueAt);
     }
 }
