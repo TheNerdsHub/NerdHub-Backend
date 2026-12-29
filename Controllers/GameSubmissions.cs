@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Driver;
@@ -10,26 +12,40 @@ namespace NerdHub.Controllers;
 
 public sealed partial class ManualGamesController
 {
-    private sealed record Submitter(string Name, string? SteamId = null);
+    private sealed record Submitter(string Member, string Name, string? SteamId = null)
+    {
+        // Confirmation of the displayed choice only. Never accept an owner
+        // identity from the client, even when this value matches.
+        public string Revision => Fingerprint($"owner:{Member}:{SteamId}:{Name}");
+    }
+
+    private static string Fingerprint(string value) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    internal static string SubmissionLabel(string? username, string member)
+    {
+        var login = username?.Trim();
+        return login is { Length: > 0 and <= 80 } && !login.Contains('@') && !login.Any(char.IsControl)
+            ? login : "NerdHub member " + Fingerprint("game-label:" + member)[..12];
+    }
 
     private async Task<Submitter?> ResolveSubmitter(CancellationToken token)
     {
         if (User.Identity?.IsAuthenticated != true) return null;
-        var record = await connections.Find(MemberKey.For(User, settings), token);
-        var link = record?.Links.FirstOrDefault(item => item.Provider == "steam" && item.VerifiedAt != null);
-        if (link != null)
+        var member = MemberKey.For(User, settings);
+        var record = await connections.Find(member, token);
+        if (record?.Links.Where(item => item.Provider == "steam").ToArray() is [{ VerifiedAt: not null } link] &&
+            record.OwnershipKeys?.Contains("steam:" + link.AccountId) == true)
         {
             var mapping = AccountConnections.Resolve(await users.GetAllUserMappingsAsync(token), "steam", link.AccountId);
             if (mapping?.Primary is { SteamId: { } id } primary && AccountConnections.Current(link, mapping))
-                return new(string.IsNullOrWhiteSpace(primary.Nickname) ? primary.Username : primary.Nickname, id);
+                return new(member, string.IsNullOrWhiteSpace(primary.Nickname) ? primary.Username : primary.Nickname, id);
         }
 
         // Neither an unreviewed Steam claim nor a Discord-only approval grants
         // ownership of a Steam library. Keep email, subject and private profile
         // fields out of the member-visible named owner.
-        var login = User.FindFirst("preferred_username")?.Value.Trim();
-        return new(login is { Length: > 0 and <= 80 } && !login.Contains('@') && !login.Any(char.IsControl)
-            ? login : "NerdHub member");
+        return new(member, SubmissionLabel(User.FindFirst("preferred_username")?.Value, member));
     }
 
     [HttpGet("submissions")]
@@ -37,7 +53,8 @@ public sealed partial class ManualGamesController
     public async Task<IActionResult> SubmissionOptions(CancellationToken token)
     {
         var owner = await ResolveSubmitter(token);
-        return Ok(new { igdb = igdb.Enabled, owner = owner?.Name, linked = owner?.SteamId != null });
+        return Ok(new { igdb = igdb.Enabled, owner = owner?.Name, linked = owner?.SteamId != null,
+            ownerRevision = owner?.Revision });
     }
 
     private Task<GameSubmissionCatalog> SubmissionCatalog(CancellationToken token) =>
@@ -116,7 +133,7 @@ public sealed partial class ManualGamesController
     {
         // Reject privileged fields explicitly, even when the binder would
         // silently ignore them (including sparse Owners[...] indices).
-        string[] allowed = ["AppId", "IgdbId", "Name", "Platform", "Description", "AddMe"];
+        string[] allowed = ["AppId", "IgdbId", "Name", "Platform", "Description", "AddMe", "ExpectedOwner"];
         if (Request.Form.Any(item => !allowed.Contains(item.Key, StringComparer.OrdinalIgnoreCase) || item.Value.Count != 1) ||
             Request.Form.Files.Count > 1 || Request.Form.Files.Any(file => !file.Name.Equals("Cover", StringComparison.OrdinalIgnoreCase)))
             return BadRequest("A new game can only be added for yourself or without an owner.");

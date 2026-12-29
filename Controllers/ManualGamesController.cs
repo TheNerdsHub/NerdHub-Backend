@@ -167,6 +167,8 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             {
                 var owner = await ResolveSubmitter(token);
                 if (owner == null) return BadRequest("Sign in to add yourself as an owner.");
+                if (form.ExpectedOwner != null && form.ExpectedOwner != owner.Revision)
+                    return Conflict("Your account changed. Check the owner shown below the checkbox before saving again.");
                 if (owner.SteamId is { } id)
                 {
                     // An explicit admin import row keeps its own playtime and provenance.
@@ -620,6 +622,7 @@ public class NewGameForm
     [StringLength(4000)] public string? Description { get; set; }
     public IFormFile? Cover { get; set; }
     public bool? AddMe { get; set; }
+    [StringLength(64)] public string? ExpectedOwner { get; set; }
 }
 
 public sealed class ManualGameForm : NewGameForm

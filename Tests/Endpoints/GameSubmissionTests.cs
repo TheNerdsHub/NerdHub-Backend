@@ -4,6 +4,7 @@ using System.Text.Json;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using Moq;
+using NerdHub.Controllers;
 using NerdHub.Models;
 using NerdHub.Services;
 
@@ -51,6 +52,7 @@ public sealed class GameSubmissionTests
     [InlineData("verified", true)]
     [InlineData("changed", false)]
     [InlineData("pending", false)]
+    [InlineData("unreserved", false)]
     [InlineData("discord", false)]
     [InlineData("none", false)]
     public async Task ACurrentSteamApprovalAddsThePrimaryAndOtherMembersUseANamedOwner(string state, bool linked)
@@ -60,7 +62,9 @@ public sealed class GameSubmissionTests
         LinkAccount(host, state);
         var preview = await member.GetFromJsonAsync<JsonElement>(Path);
         Assert.Equal(linked, preview.GetProperty("linked").GetBoolean());
-        Assert.Equal(linked ? "Ace" : "NerdHub member", preview.GetProperty("owner").GetString());
+        var displayed = preview.GetProperty("owner").GetString();
+        if (linked) Assert.Equal("Ace", displayed);
+        else Assert.Matches("^NerdHub member [0-9a-f]{12}$", displayed);
         using var form = Form();
         using var response = await member.PostAsync(Path, form);
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
@@ -75,7 +79,7 @@ public sealed class GameSubmissionTests
         else
         {
             Assert.Null(game.OwnedBy?.SteamId);
-            Assert.Equal("NerdHub member", Assert.Single(game.ManualOwners!).Name);
+            Assert.Equal(displayed, Assert.Single(game.ManualOwners!).Name);
         }
     }
 
@@ -89,7 +93,50 @@ public sealed class GameSubmissionTests
         var link = new ProviderLink(state == "discord" ? "discord" : "steam", state == "discord" ? "42" : Alternate,
             now, false, null, null, state == "pending" ? null : now,
             state == "changed" ? ["steam:" + Alternate] : ["steam:" + Primary, "steam:" + Alternate, "discord:42"]);
-        EndpointHost.Find(host.Connections, new MemberConnections("member", "private login", 1, [link], []));
+        EndpointHost.Find(host.Connections, new MemberConnections("member", "private login", 1, [link], [],
+            state == "unreserved" ? null : link.Group));
+    }
+
+    [Fact]
+    public void MissingAndEmailLoginsUseStableDistinctPseudonyms()
+    {
+        var one = ManualGamesController.SubmissionLabel("private@example.test", "first-subject");
+        Assert.Matches("^NerdHub member [0-9a-f]{12}$", one);
+        Assert.Equal(one, ManualGamesController.SubmissionLabel(null, "first-subject"));
+        Assert.NotEqual(one, ManualGamesController.SubmissionLabel("private@example.test", "second-subject"));
+        Assert.Equal("Arcade", ManualGamesController.SubmissionLabel(" Arcade ", "first-subject"));
+    }
+
+    [Theory]
+    [InlineData("verified", "pending", false)]
+    [InlineData("verified", "changed", true)]
+    [InlineData("pending", "verified", false)]
+    public async Task AChangedOwnerRequiresASecondConfirmationBeforeSaving(string before, string after, bool admin)
+    {
+        using var host = new EndpointHost();
+        using var member = await host.ClientAsync(admin ? Actor.Admin : Actor.Member);
+        LinkAccount(host, before);
+        var preview = await member.GetFromJsonAsync<JsonElement>(Path);
+        var stamp = preview.GetProperty("ownerRevision").GetString()!;
+        Assert.Matches("^[0-9a-f]{64}$", stamp);
+        LinkAccount(host, after);
+        var route = admin ? "/api/Games/manual" : Path;
+        using var stale = Form();
+        stale.Add(new StringContent("true"), "AddMe");
+        stale.Add(new StringContent(stamp), "ExpectedOwner");
+        using var conflict = await member.PostAsync(route, stale);
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        Assert.DoesNotContain(host.Games.Invocations, call => call.Method.Name == "InsertOneAsync");
+
+        var fresh = await member.GetFromJsonAsync<JsonElement>(Path);
+        using var confirmed = Form();
+        confirmed.Add(new StringContent("true"), "AddMe");
+        confirmed.Add(new StringContent(fresh.GetProperty("ownerRevision").GetString()!), "ExpectedOwner");
+        using var response = await member.PostAsync(route, confirmed);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var saved = (GameDetails)Assert.Single(host.Games.Invocations, call => call.Method.Name == "InsertOneAsync").Arguments[0];
+        if (after == "verified") Assert.Equal(Primary, Assert.Single(saved.OwnerLinks!).SteamId);
+        else Assert.Equal(fresh.GetProperty("owner").GetString(), Assert.Single(saved.ManualOwners!).Name);
     }
 
     [Fact]
