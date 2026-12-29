@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src https://images.igdb.com/igdb/image/upload/ https://*.steamstatic.com/ https://steamcdn-a.akamaihd.net/">
+<meta name="referrer" content="no-referrer">
+<title>NerdHub artwork review</title>
+<style>
+  * { box-sizing: border-box; }
+  body { max-width: 96rem; margin: auto; padding: 1rem; background: #101725; color: #edf3fc; font: 1rem/1.5 system-ui, sans-serif; }
+  h1, h2, p { margin: .5rem 0; }
+  h1 { font-size: 1.7rem; }
+  h2 { font-size: 1.25rem; }
+  p { max-width: 79ch; color: #c5d4e8; }
+  .actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin: 1rem 0; }
+  input, button, select { max-width: 100%; font: inherit; accent-color: #75dfca; }
+  button, select { padding: .4rem .75rem; border-radius: .45rem; border: 1px solid #6583ad; background: #1a3152; color: inherit; }
+  button { cursor: pointer; }
+  button:hover { background: #295782; }
+  input[type=checkbox] { width: 1.1rem; height: 1.1rem; vertical-align: middle; }
+  :focus-visible { outline: 3px solid #75dfca; outline-offset: 3px; }
+  section { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid #455876; }
+  #summary { color: #75dfca; }
+  #notice { color: #ffc88a; }
+  .scroll { overflow: auto; }
+  table { width: 100%; border-collapse: collapse; text-align: left; font-size: .875rem; }
+  th, td { padding: .5rem .75rem; border-bottom: 1px solid #455876; }
+  [aria-current] { background: #1e3855; }
+  #title, td, figcaption { overflow-wrap: anywhere; }
+  #frames { display: flex; flex-wrap: wrap; gap: 1rem; --width: 460px; }
+  figure { width: var(--width); max-width: 100%; margin: 0; }
+  .slot { position: relative; width: var(--width); aspect-ratio: 460 / 215; background: #263247; overflow: hidden; display: grid; place-items: center; }
+  figcaption { padding: .4rem 0; font-size: .875rem; }
+  .shape { position: absolute; background: linear-gradient(125deg,#075460,#217c79 50%,#083549); }
+  .shape::before { content: "TITLE"; position: absolute; top: 3%; left: 8%; font-size: calc(var(--width) * .05); font-weight: 900; }
+  img { display: block; width: 100%; height: 100%; object-fit: contain; position: absolute; }
+  .crop .landscape img { object-fit: cover; }
+</style>
+<main>
+  <h1>NerdHub artwork review</h1>
+  <p>Open one or more artwork dry-run JSON files. The report stays in this tab. Loading images sends requests to IGDB or Steam for the selected edition only. No changes are saved.</p>
+  <label>Dry-run files <input type="file" multiple accept="application/json,.json" id="files"></label>
+  <p id="notice" role="alert"></p>
+  <section aria-labelledby="title">
+    <h2 id="title">Layout examples</h2>
+    <p id="blurb">Synthetic shapes show where an edge logo can be clipped. Scroll inside a preview to see its full width on smaller screens. Portraits stay intact.</p>
+    <div class="actions">
+      <label>Preview size
+        <select id="size">
+          <option value="460">Details · 460 × 215</option>
+          <option value="341">375 px phone · 341 × 159</option>
+          <option value="238.8">1280 px desktop · 239 × 112</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="crop"> Simulate center cropping for landscapes</label>
+      <button id="load" hidden>Load this edition’s images</button>
+    </div>
+    <div id="frames"></div>
+  </section>
+  <section id="report" hidden>
+    <h2>IGDB availability by edition</h2>
+    <p>Select titles to include in the sample. Each counts once under its best option, even when the current image is protected. Review the actual logos before accepting a suggestion.</p>
+    <div class="actions"><button id="all">Include all</button><button id="none">Clear sample</button></div>
+    <p id="summary" role="status"></p>
+    <div class="scroll"><table>
+      <thead><tr><th>Include</th><th>Review</th><th>Platform</th><th>NerdHub ID</th><th>IGDB ID</th><th>Best IGDB option</th><th>Status</th><th>Proposed image ID</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+</main>
+<script>
+  const get = id => document.getElementById(id)
+  const element = (tag, label) => {
+    const node = document.createElement(tag)
+    if (label !== undefined) node.textContent = label
+    return node
+  }
+  const kinds = ['IGDB artwork', 'IGDB screenshot', 'IGDB cover']
+  const statuses = ['manual', 'steam', 'unverified', 'unchanged', 'replace', 'missing']
+  const ratio = 460 / 215
+  const loss = art => 1 - Math.min(art.width / art.height / ratio, ratio * art.height / art.width)
+  const usable = art => art.suitable && art.width > art.height && art.source !== kinds[2]
+  const category = row => kinds.find(source => row.candidates.some(art =>
+    art.source === source && (source === kinds[2] || usable(art)))) ?? 'No usable art'
+
+  // Only known static provider paths are eligible, even if the local JSON has been edited.
+  function provider(source, expectedId) {
+    if (typeof source !== 'string' || !source.startsWith('https://')) return
+    let url
+    try { url = new URL(source) } catch { return }
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return
+    const igdb = url.pathname.match(/^\/igdb\/image\/upload\/t_[a-z0-9_]+\/([\w-]+)\.(?:jpg|png|webp)$/i)
+    if (url.hostname === 'images.igdb.com' && !url.search && igdb && (!expectedId || expectedId === igdb[1])) return 'IGDB'
+    if (!expectedId && (url.hostname.endsWith('.steamstatic.com') || url.hostname === 'steamcdn-a.akamaihd.net') &&
+        /^\/(?:store_item_assets\/)?steam\/apps\/\d+\/(?:[a-f0-9]+\/)?header(?:_2x)?\.jpg$/i.test(url.pathname) &&
+        (!url.search || /^\?t=\d+$/.test(url.search))) return 'Steam'
+  }
+
+  function frame(title, art, load) {
+    const figure = element('figure')
+    const scroll = element('div')
+    scroll.className = 'scroll'
+    const slot = element('div')
+    slot.className = 'slot'
+    const caption = element('figcaption', title)
+    if (art?.example) {
+      const shape = element('div')
+      shape.className = 'shape'
+      const relative = art.width / art.height / ratio
+      const crop = get('crop').checked && art.width > art.height
+      shape.style.width = 100 * (crop ? Math.max(1, relative) : Math.min(1, relative)) + '%'
+      shape.style.height = 100 * (crop ? Math.max(1, 1 / relative) : Math.min(1, 1 / relative)) + '%'
+      slot.append(shape)
+    } else if (!provider(art?.url, art?.imageId)) {
+      slot.textContent = art?.url ? 'Local or unverified source' : 'No image'
+    } else if (!load) {
+      slot.textContent = 'Preview paused'
+    } else {
+      const image = element('img')
+      image.alt = title
+      image.referrerPolicy = 'no-referrer'
+      image.onerror = () => { slot.textContent = 'Image unavailable' }
+      image.onload = () => {
+        slot.classList.toggle('landscape', image.naturalWidth > image.naturalHeight)
+        caption.append(' · loaded ' + image.naturalWidth + ' × ' + image.naturalHeight)
+      }
+      image.src = art.url
+      slot.append(image)
+    }
+    scroll.append(slot)
+    figure.append(scroll, caption)
+    get('frames').append(figure)
+  }
+
+  function examples() {
+    get('frames').replaceChildren()
+    for (const [width, height] of [[920,430], [1200,600], [1920,1080], [264,374]]) {
+      const art = { width, height, example: true }
+      frame(width + ' × ' + height + (width > height ? ' · center crop loses ' + (100 * loss(art)).toFixed(1) + '%' : ' · contained cover'), art)
+    }
+  }
+
+  let current
+  function compare(item, load = false) {
+    current = item
+    const row = item.row
+    get('rows').querySelector('[aria-current]')?.removeAttribute('aria-current')
+    item.tr.setAttribute('aria-current', 'true')
+    get('title').textContent = row.name + ' · ' + row.id + ' · IGDB ' + row.igdbId + (row.appid ? ' · Steam ' + row.appid : '')
+    get('blurb').textContent = 'Current header and up to three eligible landscapes closest to 460∶215. Cover shown separately. Check the proposed ID in the table.'
+    get('frames').replaceChildren()
+    const source = provider(row.headerImage)
+    const id = source === 'IGDB' ? ' · ' + row.headerImage.split('/').pop().split('.')[0] : ''
+    frame('Current header · ' + (source ?? row.status) + id, {url: row.headerImage}, load)
+    const closest = row.candidates.filter(usable).sort((a,b) => loss(a) - loss(b) || b.width - a.width).slice(0,3)
+    const cover = row.candidates.find(art => art.source === kinds[2])
+    if (cover) closest.push(cover)
+    for (const art of closest) {
+      frame(art.source + ' · ' + art.imageId + ' · ' + art.width + ' × ' + art.height +
+        (art === cover ? '' : ' · crop loss ' + (100 * loss(art)).toFixed(1) + '%'), art, load)
+    }
+    get('load').hidden = load || ![...closest, {url: row.headerImage}].some(art => provider(art.url, art.imageId))
+  }
+
+  let items = []
+  function tally() {
+    const rows = items.filter(item => item.box.checked).map(item => item.row)
+    const counts = labels => labels.map(label => label + ' ' + rows.filter(row => row.best === label || row.status === label).length).join(' · ')
+    get('summary').textContent = rows.length + ' selected of ' + items.length + ' — ' + counts([...kinds, 'No usable art']) + ' — ' + counts(statuses)
+  }
+
+  function render(rows) {
+    get('rows').replaceChildren()
+    items = rows.map(row => {
+      row.name ||= 'Untitled edition'
+      row.best = category(row)
+      const tr = element('tr')
+      const box = element('input')
+      box.type = 'checkbox'
+      box.checked = true
+      box.setAttribute('aria-label', 'Include ' + row.name + ' ' + row.id)
+      box.onchange = tally
+      const button = element('button', row.name)
+      button.onclick = () => { compare({tr, row}); get('title').scrollIntoView() }
+      for (const value of [box, button, row.platformName || '—', row.id, row.igdbId, row.best, row.status, row.proposed?.imageId || '—']) {
+        const td = element('td')
+        td.append(value)
+        tr.append(td)
+      }
+      get('rows').append(tr)
+      return {row, tr, box}
+    })
+    get('report').hidden = false
+    compare(items[0])
+    tally()
+  }
+
+  const text = value => typeof value === 'string' && value.length > 0
+  const positive = value => Number.isSafeInteger(value) && value > 0
+  const valid = row => text(row.id) && (!row.name || text(row.name)) && positive(row.igdbId) && statuses.includes(row.status) &&
+    Array.isArray(row.candidates) && row.candidates.every(art => kinds.includes(art.source) && text(art.imageId) &&
+      typeof art.suitable === 'boolean' && Number.isSafeInteger(art.width) && Number.isSafeInteger(art.height))
+  get('files').onchange = async event => {
+    const files = [...event.target.files]
+    if (!files.length) return
+    get('notice').textContent = ''
+    current = undefined
+    get('report').hidden = true
+    get('load').hidden = true
+    get('title').textContent = 'Layout examples'
+    get('blurb').textContent = 'Synthetic shapes show where an edge logo can be clipped. Portraits stay intact.'
+    examples()
+    try {
+      const pages = await Promise.all(files.map(async file => JSON.parse(await file.text())))
+      if (pages.some(page => !Array.isArray(page.items) || !page.items.every(valid))) throw Error()
+      const rows = pages.flatMap(page => page.items)
+      if (!rows.length || new Set(rows.map(row => row.id)).size !== rows.length) throw Error()
+      render(rows)
+      if (pages.some(page => page.next)) get('notice').textContent = 'At least one page has a continuation. Counts cover loaded files only.'
+    } catch {
+      get('notice').textContent = 'Could not load these files. Use nonempty artwork dry-run pages without duplicate NerdHub IDs.'
+    }
+  }
+  get('size').onchange = event => get('frames').style.setProperty('--width', event.target.value + 'px')
+  get('crop').onchange = event => {
+    get('frames').classList.toggle('crop', event.target.checked)
+    if (!current) examples()
+  }
+  get('load').onclick = () => compare(current, true)
+  for (const id of ['all', 'none']) get(id).onclick = () => {
+    for (const item of items) item.box.checked = id === 'all'
+    tally()
+  }
+  examples()
+</script>
+</html>
