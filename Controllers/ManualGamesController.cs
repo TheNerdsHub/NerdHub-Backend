@@ -13,7 +13,7 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Route("api/Games")]
 public sealed class ManualGamesController(IMongoClient client, UserMappingService users, CatalogChanges changes, GameMerges merges,
-    ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock) : ControllerBase
+    ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock, PlatformRegistry platforms) : ControllerBase
 {
     [Authorize(Policy = Access.Admin)]
     [HttpGet("providers")]
@@ -448,7 +448,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
                     return BadRequest("Choose a linked account for each owner.");
                 if (platform is not { Length: > 0 and <= 80 } || platform.Any(char.IsControl))
                     return BadRequest("Enter an ownership platform of up to 80 characters.");
-                if (!unique.Add(steamId + ":" + StoreNames.Canonical(platform)))
+                if (!unique.Add(steamId + ":" + platforms.Current.Id(platform)))
                     return BadRequest("Each owner and platform combination can only be added once.");
                 normalized.Add(new OwnerLink(steamId, platform));
             }
@@ -484,7 +484,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
     {
         if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
         var updates = Builders<GameDetails>.Update;
-        var profile = edit.PartyPlay?.Normalized();
+        var profile = edit.PartyPlay?.Normalized(platforms.Current);
         var root = gameId;
         if (edit.ExpectedRootId != null && !ObjectId.TryParse(edit.ExpectedRootId, out root))
             return BadRequest("Invalid title ID.");

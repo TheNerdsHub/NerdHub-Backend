@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
 using MongoDB.Bson;
+using NerdHub.Services;
 using MongoDB.Bson.Serialization.Attributes;
 
 namespace NerdHub.Models;
@@ -23,36 +24,38 @@ public sealed record PartyPlay(
     [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PartyNativeMode[]? AdditionalModes { get; init; }
 
-    internal PartyPlay Normalized() => this with
+    internal PartyPlay Normalized(PlatformMap? platforms = null) => this with
     {
         Connection = NormalizeConnection(Connection),
-        Stores = StoreNames.Distinct(Stores),
-        FreeVersions = NormalizeVersions(FreeVersions),
+        Stores = platforms?.Distinct(Stores) ?? Stores,
+        FreeVersions = NormalizeVersions(FreeVersions, platforms),
         AdditionalModes = AdditionalModes is { Length: > 0 } ? AdditionalModes.Select(mode => mode with
         {
             Connection = NormalizeConnection(mode.Connection)!,
-            Stores = StoreNames.Distinct(mode.Stores),
-            FreeVersions = NormalizeVersions(mode.FreeVersions)
+            Stores = platforms?.Distinct(mode.Stores) ?? mode.Stores,
+            FreeVersions = NormalizeVersions(mode.FreeVersions, platforms)
         }).ToArray() : null,
         Mod = Mod is null ? null : Mod with
         {
             Connection = NormalizeConnection(Mod.Connection),
-            Stores = StoreNames.Distinct(Mod.Stores),
-            FreeVersions = NormalizeVersions(Mod.FreeVersions)
+            Stores = platforms?.Distinct(Mod.Stores) ?? Mod.Stores,
+            FreeVersions = NormalizeVersions(Mod.FreeVersions, platforms)
         }
     };
 
     internal static string? NormalizeConnection(string? connection) => connection == "wireless" ? "lan" : connection;
 
-    private static PartyFreeVersion[]? NormalizeVersions(PartyFreeVersion[]? versions) =>
+    private static PartyFreeVersion[]? NormalizeVersions(PartyFreeVersion[]? versions, PlatformMap? platforms) =>
         versions is { Length: > 0 } ? versions.Select(item => item with
         {
-            Store = StoreNames.Canonical(item.Store),
+            Store = platforms?.Label(item.Store) ?? item.Store,
+            Systems = item.Systems?.Select(s => platforms?.Resolve(s, "system")?.Name ?? s).Distinct().ToArray(),
             AdFreePrice = string.IsNullOrWhiteSpace(item.AdFreePrice) ? null : item.AdFreePrice.Trim()
         }).ToArray() : null;
 
     public IEnumerable<ValidationResult> Validate(ValidationContext context)
     {
+        var platforms = (context.GetService(typeof(PlatformRegistry)) as PlatformRegistry)?.Current;
         if (Solo)
         {
             if (MinPlayers.HasValue || MaxPlayers.HasValue || Mod is not null || SingleCopy ||
@@ -68,7 +71,7 @@ public sealed record PartyPlay(
         }
         if (!MinPlayers.HasValue && FreeVersions is { Length: > 0 })
             yield return new("Add free versions to a playable mode.");
-        foreach (var error in ValidateMode(Connection, Stores, EditionIds, FreeVersions)) yield return error;
+        foreach (var error in ValidateMode(platforms, Connection, Stores, EditionIds, FreeVersions)) yield return error;
         if (AdditionalModes is { } modes)
         {
             if (modes.Length > 12) yield return new("Add up to 12 additional native modes.");
@@ -82,7 +85,7 @@ public sealed record PartyPlay(
                     yield return new("Choose a connection and a valid range starting at two for each additional mode.");
                     continue;
                 }
-                foreach (var error in ValidateMode(mode.Connection, mode.Stores, mode.EditionIds, mode.FreeVersions))
+                foreach (var error in ValidateMode(platforms, mode.Connection, mode.Stores, mode.EditionIds, mode.FreeVersions))
                     yield return error;
             }
         }
@@ -96,10 +99,10 @@ public sealed record PartyPlay(
         if (mod.SetupUrl is not null && (!Uri.TryCreate(mod.SetupUrl, UriKind.Absolute, out var link) ||
             link.Scheme != Uri.UriSchemeHttps || link.UserInfo.Length != 0))
             yield return new("Enter an HTTPS setup URL.");
-        foreach (var error in ValidateMode(mod.Connection, mod.Stores ?? Stores, mod.EditionIds, mod.FreeVersions)) yield return error;
+        foreach (var error in ValidateMode(platforms, mod.Connection, mod.Stores ?? Stores, mod.EditionIds, mod.FreeVersions)) yield return error;
     }
 
-    private static IEnumerable<ValidationResult> ValidateMode(string? connection, string[]? stores, string[]? editions,
+    private static IEnumerable<ValidationResult> ValidateMode(PlatformMap? platforms, string? connection, string[]? stores, string[]? editions,
         PartyFreeVersion[]? versions)
     {
         if (connection is not (null or "online" or "remote" or "local" or "wireless" or "lan"))
@@ -115,7 +118,7 @@ public sealed record PartyPlay(
             yield return new("Add up to 32 free versions per mode.");
             yield break;
         }
-        var allowed = StoreNames.Distinct(stores);
+        var allowed = stores?.Select(name => platforms?.Id(name) ?? name).ToArray();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var version in versions)
         {
@@ -125,16 +128,15 @@ public sealed record PartyPlay(
                 yield return new("Enter one store or platform per free version, up to 80 characters.");
                 continue;
             }
-            var store = StoreNames.Canonical(version.Store);
+            var store = platforms?.Id(version.Store) ?? version.Store;
             if (!seen.Add(store)) yield return new("Only add one free version per store.");
             if (allowed is { Length: > 0 } && !allowed.Contains(store, StringComparer.OrdinalIgnoreCase))
                 yield return new("A free version must match a compatible store when the store list is restricted.");
             if (version.AdFreePrice is { } price && (price.Length > 40 || price.Any(char.IsControl) ||
                 !version.WithAds && !string.IsNullOrWhiteSpace(price)))
                 yield return new("An optional ad-free price is only available for ad-supported versions, up to 40 characters.");
-            if (version.Systems is { } systems && (systems.Length > 3 ||
-                systems.Any(system => system is not ("Windows" or "Mac" or "Linux"))))
-                yield return new("Choose Windows, Mac or Linux for desktop support.");
+            if (version.Systems?.Any(system => platforms?.Resolve(system, "system") is not { Retired: false }) == true)
+                yield return new("Choose a supported system configured in Platforms & Stores.");
         }
     }
 }

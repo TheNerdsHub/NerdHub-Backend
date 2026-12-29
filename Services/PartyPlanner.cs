@@ -29,7 +29,7 @@ public sealed record PartyCandidate(ObjectId Id, ObjectId EditionId, int? Appid,
 public sealed record PartyRequest(string[] Accounts, int PartySize, int TargetSize, int MaxBuyers,
     string Mods = "include", bool AllowUnknown = false, string? Store = null, bool InPerson = false, string[]? Systems = null, bool IncludeUnverified = false);
 
-public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamStoreRegion region, TimeProvider clock)
+public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamStoreRegion region, TimeProvider clock, PlatformRegistry registry)
 {
     private static readonly FilterDefinitionBuilder<GameDetails> Filter = Builders<GameDetails>.Filter;
     private readonly IMongoCollection<GameDetails> _games = client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
@@ -73,13 +73,13 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
             eligible |= Filter.In(game => game.Id, state.Parents.Keys.Select(ObjectId.Parse).Concat(state.Parents.Values));
         }
         var games = await _games.Find(eligible).Project<GameDetails>(Fields).ToListAsync(token);
-        return Rank(games, state, request, region, clock.GetUtcNow().UtcDateTime, identities);
+        return Rank(games, state, request, region, clock.GetUtcNow().UtcDateTime, registry.Current, identities);
     }
 
     internal static PartyCandidate[] Rank(IEnumerable<GameDetails> editions, GameMergeState state,
-        PartyRequest request, SteamStoreRegion region, DateTime now, SteamAccountIdentities? identities = null)
+        PartyRequest request, SteamStoreRegion region, DateTime now, PlatformMap map, SteamAccountIdentities? identities = null)
     {
-        request = request with { Store = StoreNames.Canonical(request.Store) };
+        request = request with { Store = map.Id(request.Store) };
         var candidates = new List<PartyCandidate>();
         foreach (var group in editions.GroupBy(game => state.Root(game.Id)))
         {
@@ -93,21 +93,21 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
             {
                 if (discover)
                 {
-                    if (request.Systems?.All(system => Supports(game, system)) == false) continue;
+                    if (request.Systems?.All(system => Supports(game, system, map)) == false) continue;
                     var unknown = new PlayMode(null, null, false, "unknown", [], [], null)
-                        { Unverified = true, Edition = merged ? EditionLabel(game) : null };
-                    candidates.AddRange(Evaluate(title, game, [game], null, unknown, request, region, now, identities));
+                        { Unverified = true, Edition = merged ? EditionLabel(game, map) : null };
+                    candidates.AddRange(Evaluate(title, game, [game], null, unknown, request, region, now, map, identities));
                     continue;
                 }
                 if (game.PartyPlay is not { Solo: false } profile) continue;
-                var settings = profile.Normalized();
+                var settings = profile.Normalized(map);
                 foreach (var mode in Modes(settings, request))
                 {
                     var compatible = group.Where(item => item.Id == game.Id ||
                         mode.EditionIds.Contains(item.Id.ToString(), StringComparer.OrdinalIgnoreCase))
-                        .Where(item => request.Systems?.All(system => Supports(item, system)) != false).ToArray();
-                    var selected = merged ? mode with { Edition = EditionLabel(game) } : mode;
-                    candidates.AddRange(Evaluate(title, game, compatible, settings, selected, request, region, now, identities));
+                        .Where(item => request.Systems?.All(system => Supports(item, system, map)) != false).ToArray();
+                    var selected = merged ? mode with { Edition = EditionLabel(game, map) } : mode;
+                    candidates.AddRange(Evaluate(title, game, compatible, settings, selected, request, region, now, map, identities));
                 }
             }
         }
@@ -119,19 +119,23 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
             .ThenBy(candidate => candidate.EditionId).DistinctBy(candidate => candidate.Id).ToArray();
     }
 
-    private static string EditionLabel(GameDetails game)
+    private static string EditionLabel(GameDetails game, PlatformMap map)
     {
-        var source = game.Appid > 0 ? $"Steam {game.Appid}" : game.LibrarySource ?? game.PlatformName;
+        var source = game.Appid > 0 ? $"{map.ById("steam")?.Name} {game.Appid}"
+            : map.Resolve(game.PlatformName, "platform")?.CardLabel ?? game.PlatformName ?? map.Label(game.LibrarySource);
         return string.IsNullOrWhiteSpace(source) ? game.Name ?? "Other edition" : $"{game.Name} ({source})";
     }
 
-    private static bool Supports(GameDetails game, string system) => system switch
+    private static bool Supports(GameDetails game, string system, PlatformMap map)
     {
-        "Windows" when game.Platforms?.Windows == true => true,
-        "Linux" when game.Platforms?.Linux == true => true,
-        "Mac" when game.Platforms?.Mac == true => true,
-        _ => string.Equals(game.PlatformName, system, StringComparison.OrdinalIgnoreCase)
-    };
+        var id = map.Resolve(system, "system")?.Id;
+        // These are provider fields, never editable display names.
+        if (id is "windows" && game.Platforms?.Windows == true ||
+            id is "linux" && game.Platforms?.Linux == true ||
+            id is "mac" && game.Platforms?.Mac == true) return true;
+        return id != null ? map.Resolve(game.PlatformName, "platform")?.Id == id
+            : string.Equals(game.PlatformName, system, StringComparison.OrdinalIgnoreCase);
+    }
 
     internal static IEnumerable<PlayMode> Modes(PartyPlay profile, PartyRequest request) =>
         Modes(profile).Where(mode => request.TargetSize >= mode.MinPlayers && request.TargetSize <= mode.MaxPlayers &&
@@ -158,37 +162,38 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
 
     private static IEnumerable<PartyCandidate> Evaluate(GameDetails title, GameDetails game, GameDetails[] editions,
         PartyPlay? settings, PlayMode mode, PartyRequest request, SteamStoreRegion region, DateTime now,
-        SteamAccountIdentities? identities)
+        PlatformMap map, SteamAccountIdentities? identities)
     {
         var comparer = StringComparer.OrdinalIgnoreCase;
-        var copies = editions.SelectMany(item => GameOwnershipMerge.LibraryLinks(item).Concat(item.OwnerLinks ?? []))
+        var copies = editions.SelectMany(item => GameOwnershipMerge.LibraryLinks(item)
+                .Select(copy => (copy.SteamId, Platform: map.Id(copy.Platform, item.PlatformName)))
+                .Concat((item.OwnerLinks ?? []).Select(copy => (copy.SteamId, Platform: map.Id(copy.Platform)))))
             .Select(copy => (SteamId: identities?.PrimaryId(copy.SteamId) ?? copy.SteamId, copy.Platform))
-            .Where(copy => request.Accounts.Contains(copy.SteamId))
-            .Select(copy => (copy.SteamId, Platform: StoreNames.Canonical(copy.Platform))).ToArray();
+            .Where(copy => request.Accounts.Contains(copy.SteamId)).ToArray();
         var offers = mode.Unverified ? Array.Empty<GameOffer>() : editions.SelectMany(item => GameOffers.Current(item, region, now))
-            .Select(offer => offer with { Store = StoreNames.Canonical(offer.Store) })
+            .Select(offer => offer with { Store = map.Label(offer.Store) })
             .OrderByDescending(item => item.Status == PriceObservation.Free).ThenBy(item => item.Price?.Final ?? 0).ToArray();
         // A mobile option must not inherit the desktop support of a paid PC edition.
         var freeVersions = (mode.FreeVersions ?? [])
-            .Where(version => request.Systems?.All(system => version.Systems?.Contains(system) == true) != false)
+            .Where(version => request.Systems?.All(system => version.Systems?.Any(s => map.Resolve(s, "system")?.Id is { } id && id == map.Resolve(system, "system")?.Id) == true) != false)
             .OrderBy(version => version.WithAds).ToArray();
         // With no cross-play declaration, test each storefront independently. A manually
         // confirmed list allows pooling. Unverified combinations require explicit opt-in.
-        var platforms = copies.Select(copy => copy.Platform ?? "").Concat(offers.Select(item => item.Store))
-            .Concat(freeVersions.Select(item => item.Store)).Distinct(comparer).ToArray();
-        var pools = mode.Stores.Length > 0 ? new[] { mode.Stores } : platforms.Select(store => new[] { store }).ToArray();
+        var platforms = copies.Select(copy => copy.Platform).Concat(offers.Select(item => map.Id(item.Store)))
+            .Concat(freeVersions.Select(item => map.Id(item.Store))).Distinct(comparer).ToArray();
+        var pools = mode.Stores.Length > 0 ? new[] { mode.Stores.Select(name => map.Id(name)).ToArray() } : platforms.Select(store => new[] { store }).ToArray();
         if (request.AllowUnknown && mode.Stores.Length == 0 && pools.Length > 1)
             pools = [.. pools, platforms];
         foreach (var available in pools)
         {
             if (request.Store is { Length: > 0 } && !available.Contains(request.Store, comparer)) continue;
             var pool = request.Store is { Length: > 0 } ? [request.Store] : available;
-            var owners = copies.Where(copy => pool.Contains(copy.Platform ?? "", comparer))
+            var owners = copies.Where(copy => pool.Contains(copy.Platform, comparer))
                 .Select(copy => copy.SteamId).Distinct().Order().ToArray();
-            var prices = offers.Where(offer => pool.Contains(offer.Store, comparer)).ToArray();
+            var prices = offers.Where(offer => pool.Contains(map.Id(offer.Store), comparer)).ToArray();
             if (mode.Unverified && owners.Length < request.TargetSize) continue;
             var storeFree = prices.FirstOrDefault()?.Status == PriceObservation.Free;
-            var version = storeFree ? null : freeVersions.FirstOrDefault(item => pool.Contains(item.Store, comparer));
+            var version = storeFree ? null : freeVersions.FirstOrDefault(item => pool.Contains(map.Id(item.Store), comparer));
             var free = storeFree || version is not null;
             if (!free && owners.Length == 0) continue;
             var unknown = !free && !mode.SingleCopy && mode.Stores.Length == 0 &&
@@ -200,7 +205,7 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
                 ? prices.FirstOrDefault(item => item.Price?.DiscountPercent > 0) : prices.FirstOrDefault();
             if (buyers > 0 && price is null) continue;
             yield return new(title.Id, game.Id, game.Appid, title.Name, title.Metacritic ?? game.Metacritic,
-                settings, mode with { Stores = pool.Where(store => store.Length > 0).ToArray(), FreeVersion = version }, unknown, free,
+                settings, mode with { Stores = pool.Where(store => store.Length > 0).Select(map.FromId).ToArray(), FreeVersion = version }, unknown, free,
                 mode.SingleCopy && !free ? owners[0] : null, owners, buyers,
                 buyers > 0 && request.TargetSize == request.PartySize ? request.Accounts.Except(owners).ToArray() : [],
                 price, mode.Unverified ? null : GameOffers.Steam(game, region));

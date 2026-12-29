@@ -11,7 +11,7 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Route("api/catalog")]
 public class CatalogController(IMongoClient client, CatalogChanges changes, SteamStoreRegion region, GameMerges merges,
-    UserMappingService mappings) : ControllerBase
+    UserMappingService mappings, PlatformRegistry platforms) : ControllerBase
 {
     [HttpGet("revision")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -101,7 +101,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
                         (connection == null || mode.Connection == connection) &&
                         (query.PartyMode == null || (mode.Mod == null ? "native" : "modded") == query.PartyMode) &&
                         (!query.PartySingleCopy || mode.SingleCopy) &&
-                        (!query.PartyCrossplay || StoreNames.Distinct(mode.Stores) is { Length: > 1 })))
+                        (!query.PartyCrossplay || platforms.Current.Distinct(mode.Stores) is { Length: > 1 })))
                     .Select(game => state.Root(game.Id)).ToHashSet();
                 filter &= filters.In(game => game.Id, partyTitles);
                 if (matchedGroups == null) matchedGroups = partyTitles;
@@ -231,6 +231,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
     {
         foreach (var card in cards)
         {
+            card.PartyPlay = card.PartyPlay?.Normalized(platforms.Current);
             var observation = card.PriceObservation;
             if (observation?.Status == PriceObservation.Free || observation == null && card.IsFree == true) continue;
             if (card.PriceOverview is not { } price || price.Currency == region.Currency &&

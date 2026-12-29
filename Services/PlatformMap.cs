@@ -120,6 +120,9 @@ public sealed class PlatformMap
     internal string Id(string? name, string? platform = null) => Resolve(name, "copy", platform) is { } entry
         ? "id:" + entry.Id : string.IsNullOrWhiteSpace(name) ? "" : "raw:" + name.Trim();
 
+    internal string FromId(string key) => key.StartsWith("id:", StringComparison.Ordinal)
+        ? ById(key[3..])?.Name ?? key[3..] : key.StartsWith("raw:", StringComparison.Ordinal) ? key[4..] : key;
+
     internal string Label(string? name, string? platform = null) =>
         Resolve(name, "copy", platform)?.Name ?? name?.Trim() ?? "";
 
