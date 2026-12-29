@@ -80,6 +80,7 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/Games/metadata/by-id/{id}/steam", "admin", 400, "{}" },
         { "POST", "/api/Games/playnite", "admin", 400, null },
         { "GET", "/api/Games/by-id/{id}", "public", 404, null },
+        { "GET", "/api/Games/by-id/{id}/editor", "admin", 404, null },
         { "GET", "/api/Games/by-id/{id}/cover", "public", 404, null },
         { "POST", "/api/Games/by-id/{id}/title", "admin", 404, """{"expectedRevision":0,"name":"Cleaned title"}""" },
         { "POST", "/api/Games/by-id/{id}/details", "admin", 404, """{"expectedRevision":0,"notes":"Emulator setup"}""" },

@@ -9,13 +9,13 @@ internal static class GameCover
     private const int MaxInputSide = 8192;
     private const int MaxOutputSide = 1280;
 
-    internal static byte[] Encode(IFormFile file, CancellationToken token)
+    internal sealed record Result(byte[] Bytes, int Width, int Height);
+    internal static Result Encode(Stream input, long length, CancellationToken token)
     {
-        if (file.Length <= 0 || file.Length > MaxUploadBytes)
+        if (length <= 0 || length > MaxUploadBytes)
             throw new InvalidDataException("Choose a cover image up to 8 MB.");
 
         token.ThrowIfCancellationRequested();
-        using var input = file.OpenReadStream();
         using var codec = SKCodec.Create(input);
         if (codec is null || codec.EncodedFormat is not
             (SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Png or SKEncodedImageFormat.Webp))
@@ -51,7 +51,8 @@ internal static class GameCover
         }
 
         using var encoded = cover.Encode(SKEncodedImageFormat.Webp, 82);
-        return encoded?.ToArray() ?? throw new InvalidDataException("The cover image could not be converted to WebP.");
+        if (encoded == null) throw new InvalidDataException("The cover image could not be converted to WebP.");
+        return new(encoded.ToArray(), targetWidth, targetHeight);
     }
 
     private static SKMatrix Orientation(SKEncodedOrigin origin, int width, int height) => origin switch

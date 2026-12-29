@@ -12,7 +12,7 @@ namespace NerdHub.Controllers;
 
 [ApiController]
 [Route("api/Games")]
-public sealed class ManualGamesController(IMongoClient client, UserMappingService users, CatalogChanges changes, GameMerges merges,
+public sealed partial class ManualGamesController(IMongoClient client, UserMappingService users, CatalogChanges changes, GameMerges merges,
     ManualGameBlacklist manualBlacklist, SteamService steam, IgdbClient igdb, TimeProvider clock, PlatformRegistry platforms) : ControllerBase
 {
     [Authorize(Policy = Access.Admin)]
@@ -108,7 +108,10 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         {
             try
             {
-                game.ManualCover = GameCover.Encode(form.Cover, token);
+                using var input = form.Cover.OpenReadStream();
+                var image = GameCover.Encode(input, form.Cover.Length, token);
+                game.ManualCover = image.Bytes;
+                game.HeaderArt = new("Upload", null, image.Width, image.Height);
                 game.HeaderImage = Url.Action(nameof(GetCover), new { id = game.Id.ToString() });
             }
             catch (InvalidDataException exception)
@@ -246,6 +249,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             fields["headerImage"] = new BsonDocument("$concat", new BsonArray
                 { urlParts[0], new BsonDocument("$toString", "$_id"), urlParts[1] + "?v=" + game.Id });
             fields["manualCover"] = LibraryGame.Literal(new BsonBinaryData(game.ManualCover));
+            fields["headerArt"] = LibraryGame.Literal(game.HeaderArt!.ToBsonDocument());
             manualFields.Add("headerImage");
         }
         GameFieldSync.Overrides(fields, manualFields.Select(name => name.AsString));
@@ -332,9 +336,12 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         new("$add", new BsonArray { LibraryGame.IfMissing("editRevision", 0L), 1L });
 
     private async Task<IActionResult> Commit(ObjectId id, long revision, UpdateDefinition<GameDetails> update,
-        CancellationToken token, ObjectId? expectedRoot = null, IEnumerable<string>? compatibleEditions = null)
+        CancellationToken token, ObjectId? expectedRoot = null, IEnumerable<string>? compatibleEditions = null,
+        FilterDefinition<GameDetails>? expected = null)
     {
-        switch (await merges.Edit(id, Revision(revision), update, token, expectedRoot, compatibleEditions))
+        var filter = Revision(revision);
+        if (expected != null) filter &= expected;
+        switch (await merges.Edit(id, filter, update, token, expectedRoot, compatibleEditions))
         {
             case GameMerges.MergeResult.Missing: return NotFound("This game is no longer in the catalog.");
             case GameMerges.MergeResult.Stale: return Conflict("This game changed or was merged. Reload before saving again.");
@@ -377,11 +384,12 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
     }
 
     [HttpGet("by-id/{id}/cover")]
-    public async Task<IActionResult> GetCover(string id, CancellationToken token)
+    public async Task<IActionResult> GetCover(string id, [FromQuery] string? slot, CancellationToken token)
     {
-        if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
-        var cover = await _games.Find(item => item.Id == gameId)
-            .Project(item => item.ManualCover).FirstOrDefaultAsync(token);
+        if (!ObjectId.TryParse(id, out var gameId) || slot is not (null or "header" or "portrait")) return NotFound();
+        var game = _games.Find(item => item.Id == gameId);
+        var cover = slot == "portrait" ? await game.Project(item => item.ManualPortrait).FirstOrDefaultAsync(token)
+            : await game.Project(item => item.ManualCover).FirstOrDefaultAsync(token);
         if (cover is not { Length: > 0 }) return NotFound();
 
         Response.Headers.CacheControl = "public, max-age=86400";
@@ -410,24 +418,31 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
 
     [HttpPost("by-id/{id}/details")]
     [Authorize(Policy = Access.Admin)]
+    [RequestSizeLimit(24 * 1024 * 1024)]
     public async Task<IActionResult> EditDetails(string id, [FromBody] GameDetailsEdit edit, CancellationToken token)
     {
         if (!ObjectId.TryParse(id, out var gameId)) return NotFound();
-        var title = edit.Name?.Trim();
-        if (title == "") return BadRequest("Enter a game title.");
-
+        var root = gameId;
+        if (edit.ExpectedRootId != null && !ObjectId.TryParse(edit.ExpectedRootId, out root))
+            return BadRequest("Invalid title ID.");
         var fields = new BsonDocument();
-        var manualFields = new BsonArray();
-        void SetText(string field, string? value, bool isManual = true)
+        var manualFields = new List<string>();
+        FilterDefinition<GameDetails>? expected;
+        try
         {
-            if (value is null) return;
-            if (isManual) manualFields.Add(field);
-            fields[field] = string.IsNullOrWhiteSpace(value) ? new BsonString("$$REMOVE") : LibraryGame.Literal(value.Trim());
+            edit.Metadata(fields, manualFields, platforms.Current);
+            expected = await PrepareImages(gameId, edit, fields, manualFields, token);
+            if (edit.RestoreFields is { Length: > 0 } restore)
+            {
+                if (restore.Length > GameFieldSync.Editable.Length || restore.Distinct().Count() != restore.Length ||
+                    restore.Any(key => !GameFieldSync.Editable.Contains(key) || manualFields.Contains(key)))
+                    return BadRequest("Choose a saved override to restore and leave that field unchanged.");
+                expected &= GameFieldSync.CanRestore(restore);
+            }
+            GameFieldSync.Overrides(fields, manualFields, edit.RestoreFields);
         }
-        SetText("name", title);
-        SetText("platformName", edit.PlatformName);
-        SetText("shortDescription", edit.ShortDescription);
-        SetText("notes", edit.Notes, isManual: false);
+        catch (InvalidDataException error) { return BadRequest(error.Message); }
+        catch (IgdbUnavailableException error) { return Problem(error.Message, statusCode: StatusCodes.Status502BadGateway); }
         if (edit.SearchAliases is { } aliases)
         {
             var distinct = aliases.Select(alias => alias?.Trim()).OfType<string>()
@@ -472,11 +487,10 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
             });
         }
         if (fields.ElementCount == 0) return BadRequest("Enter a change to save.");
-        GameFieldSync.Overrides(fields, manualFields.Select(name => name.AsString));
         fields["LastModifiedTime"] = clock.GetUtcNow().UtcDateTime.ToString("o");
         fields["editRevision"] = NextRevision();
         var update = new PipelineUpdateDefinition<GameDetails>(new[] { new BsonDocument("$set", fields) });
-        return await Commit(gameId, edit.ExpectedRevision, update, token);
+        return await Commit(gameId, edit.ExpectedRevision, update, token, root, expected: expected);
     }
 
     [HttpPost("by-id/{id}/party-play")]
@@ -521,17 +535,6 @@ public abstract class VersionedEdit
 public sealed class GameTitleEdit : VersionedEdit
 {
     [StringLength(200)] public string? Name { get; set; }
-}
-
-public sealed class GameDetailsEdit : VersionedEdit
-{
-    public List<string?>? SearchAliases { get; set; }
-    public List<string>? RemoveNamedOwners { get; set; }
-    [StringLength(200)] public string? Name { get; set; }
-    [StringLength(80)] public string? PlatformName { get; set; }
-    [StringLength(4000)] public string? ShortDescription { get; set; }
-    [StringLength(12000)] public string? Notes { get; set; }
-    public List<OwnerLink>? OwnerLinks { get; set; }
 }
 
 public sealed class PartyPlayEdit : VersionedEdit
