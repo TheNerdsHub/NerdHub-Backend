@@ -19,21 +19,22 @@ public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts ale
         const int pageSize = 24;
         var map = platforms.Current;
         store = map.StoreKey(store);
+        search = search?.Trim();
         var rows = (await deals.Load(null, token)).Values;
-        var stores = rows.SelectMany(game => game.Offers.Select(item => item.Offer))
+        var stores = rows.SelectMany(game => game.Offers).Select(item => item.Offer)
             .Select(offer => map.ById(offer.StoreId) ?? map.Resolve(offer.Store, "store"))
             .OfType<PlatformEntry>().Where(entry => entry.Store && !entry.Hidden && !entry.Retired)
             .DistinctBy(entry => entry.Id).OrderBy(entry => entry.Order).ThenBy(entry => entry.Name)
             .Select(entry => entry.StoreLabel ?? entry.Name).ToArray();
         var matches = rows.Where(game => (!shared || game.Interested.Length > 1) &&
-                (string.IsNullOrWhiteSpace(search) || game.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrEmpty(search) || game.Name.Contains(search, StringComparison.OrdinalIgnoreCase)) &&
                 (!sales && string.IsNullOrEmpty(store) || game.Offers.Any(item =>
                     (string.IsNullOrEmpty(store) || map.StoreKey(item.Offer.Store, item.Offer.StoreId).Equals(store, StringComparison.OrdinalIgnoreCase)) &&
                     (!sales || item.Offer.Current && (item.Offer.Price?.DiscountPercent > 0 || item.Offer.Status == PriceObservation.Free)))))
-            .OrderByDescending(game => game.Interested.Length).ThenBy(game => game.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(game => game.AppId).ToArray();
-        return new(matches.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), matches.Length,
-            pageSize, stores, region.Currency, region.Country);
+            .ToArray();
+        var items = matches.OrderByDescending(game => game.Interested.Length).ThenBy(game => game.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(game => game.AppId).Skip((page - 1) * pageSize).Take(pageSize).ToArray();
+        return new(items, matches.Length, pageSize, stores, region.Currency, region.Country);
     }
 
     public sealed record WatchResponse(PriceWatchEdit Settings, PriceAlert[] Inbox, string CurrentCountry, string CurrentCurrency,

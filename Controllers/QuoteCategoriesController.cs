@@ -62,15 +62,26 @@ namespace NerdHub.Controllers
                     .SortByDescending(c => c.UpdatedAt).ThenByDescending(c => c.Id).FirstOrDefaultAsync();
                 category.Id = current?.Id ?? category.GuildId.PadLeft(24, '0');
                 category.CreatedAt = category.UpdatedAt = DateTime.UtcNow;
-                var previous = await _quoteCategories.FindOneAndUpdateAsync(
-                    row => row.Id == category.Id && row.GuildId == category.GuildId,
-                    Builders<QuoteCategory>.Update
-                        .SetOnInsert(row => row.CreatedAt, category.CreatedAt)
-                        .Set(row => row.CategoryId, category.CategoryId)
-                        .Set(row => row.CategoryName, category.CategoryName)
-                        .Set(row => row.ChannelType, category.ChannelType)
-                        .Set(row => row.UpdatedAt, category.UpdatedAt),
-                    new FindOneAndUpdateOptions<QuoteCategory> { IsUpsert = true, ReturnDocument = ReturnDocument.Before });
+                var filter = Builders<QuoteCategory>.Filter.Where(row => row.Id == category.Id && row.GuildId == category.GuildId);
+                var update = Builders<QuoteCategory>.Update
+                    .SetOnInsert(row => row.CreatedAt, category.CreatedAt)
+                    .Set(row => row.CategoryId, category.CategoryId)
+                    .Set(row => row.CategoryName, category.CategoryName)
+                    .Set(row => row.ChannelType, category.ChannelType)
+                    .Set(row => row.UpdatedAt, category.UpdatedAt);
+                QuoteCategory? previous;
+                try
+                {
+                    previous = await _quoteCategories.FindOneAndUpdateAsync(filter, update,
+                        new FindOneAndUpdateOptions<QuoteCategory> { IsUpsert = true, ReturnDocument = ReturnDocument.Before });
+                }
+                catch (MongoCommandException error) when (error.Code == 11000)
+                {
+                    // Another request can insert this _id after the upsert's lookup.
+                    // Retry only as an update of the same guild, never a second insert.
+                    previous = await _quoteCategories.FindOneAndUpdateAsync(filter, update);
+                    if (previous == null) throw;
+                }
                 if (previous != null)
                 {
                     category.CreatedAt = previous.CreatedAt;

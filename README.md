@@ -1,5 +1,7 @@
 # NerdHub-Backend
 
+[Member guide](https://github.com/TheNerdsHub/NerdHub-Docker/wiki/Member-guide) · [Full feature wiki](https://github.com/TheNerdsHub/NerdHub-Docker/wiki) · [Development notes for agents](AGENTS.md)
+
 This repository contains the .NET 10 backend for the NerdHub application. It serves as a RESTful API for managing game data, user information, and application versioning.
 
 The [product backlog and verification record](docs/nerdhub-backlog.md) covers the December 2026 changes, migration guides and remaining live checks.
@@ -103,7 +105,7 @@ against both TypeScript clients with `tests/check-contracts.mjs`.
     ```
     BACKEND_MONGO_URI="mongodb://root:root@localhost:27017/"
     BACKEND_STEAM_API_KEY="your-steam-api-key"
-    BACKEND_CORS_ORIGINS="http://localhost:3000,http://localhost:5173"
+    BACKEND_CORS_ORIGINS="http://localhost:5173"
     VERSION="dev-prerelease"
     ```
 
@@ -158,6 +160,10 @@ dotnet run
 
 The API will be available at `http://localhost:5172`. In Development the OpenAPI document
 is served at `/openapi/v1.json` and an interactive reference at `/scalar`.
+`/api/info` lists both routes only in Development. [Sample requests](NerdHub-Backend.http)
+check liveness, readiness, service information and the catalog. The default
+cross-origin client is Vite on port 5173. Set `BACKEND_CORS_ORIGINS` to a
+comma-separated list to allow other browser origins.
 
 ### Running the Tests
 
@@ -231,8 +237,16 @@ the NerdHub session and returns home. Other applications keep their sessions.
 `GET` and `PUT /api/profile` use the signed-in member's issuer and subject to select one
 profile. Send its `revision` with changes. Handles and links stay private unless a
 member opts in to sharing a platform with everyone signed in to this installation.
-Steam and Discord claims may suggest account IDs. Verified links require an
-administrator to check ownership. See [account linking and rollback](docs/account-linking.md).
+One signed-in administrator can link an existing Steam or Discord mapping to
+their own profile or someone else's in **Admin → Accounts → Link Profiles**.
+Selecting a Steam alt includes the primary and all its other alts. The same
+administrator can approve optional member requests under **Review Profile Links**.
+
+By default, the picker remembers people who sign in after this update. To list
+active direct members of an Authentik group before their first visit, set
+`Authentik__Token` and `Authentik__GroupId` on the API. Match
+`Authentik__SubjectMode` to the OIDC provider. See [account linking, provider
+setup and rollback](docs/account-linking.md) for the Docker settings and examples.
 
 ### Members who only use Discord
 
@@ -248,8 +262,10 @@ keys into the indexed `steamId` field, preserving document keys and alt links.
 
 ### Alternate Steam accounts
 
-In **Admin → Accounts**, add both Steam IDs and put the Discord ID on the primary
-account. On the other account, choose **Link as Alt** and select the primary. The
+In **Admin → Accounts**, add each Steam ID on its own row. Discord is optional.
+If the player uses Discord, keep that ID on the primary. On each extra account,
+choose **Link as Alt** and select the primary. After changing the group, use
+**Link Profile** to reconfirm affected profile links. The
 catalog and Game Night count the person once, and playtime shows the sum from
 their Steam accounts under the primary name. A game owned only by an alternate
 also appears when filtering by the primary owner.
@@ -294,6 +310,13 @@ The API groups the matches before taking a 48-card window. Each card includes
 `groupBy` keeps the flat list used by Discord. The server resolves each logger's
 Discord ID to a unique account nickname or username. The original submitter is the
 fallback when no unique mapping exists.
+
+The API can reuse the ordered IDs and group labels for successive pages of a
+signed-in search. The one-minute cache has a 16 MiB estimated budget and
+separates logins, filter sets and archive state. It tracks quote writes, speaker
+aliases, logger labels and the lifetime of the shared header snapshot. Page
+content and bulk selections still use live visibility checks. Other instances
+and direct database writes cannot invalidate in-process caches immediately.
 
 The following routes use the existing admin policy. With OIDC disabled, every browser
 has admin access. Enable OIDC to keep the archive private from ordinary site visitors.
@@ -509,6 +532,12 @@ and replaces the group shortlist. Members and Discord read it with
 
 ## Brackets
 
+**Before upgrading an existing site**, check the [saved picks migration guide](docs/bracket-identity.md).
+Personal sheets use the account identifier and sign-in provider. Stop old
+writers before enabling the new app. A bracket with unverified legacy entries
+keeps its results and standings but pauses signed-in picks until the original
+issuer is verified. Browser-only picks retain their existing cookie.
+
 Use **Brackets** to delete a saved master bracket or custom template. Deleting
 a master also removes its personal picks. Built-in templates remain available.
 `DELETE /api/brackets/{id}` requires a browser session with a CSRF token and,
@@ -525,6 +554,12 @@ matches that were cleared. The board uses a conditional GET with an ETag for its
 revision and lock state. Personal picks remain private.
 
 ## Steam and Update APIs
+
+Within one app process, `SteamHttp` admits a request immediately when idle,
+then spaces starts at least one second apart across operations and retries.
+Up to three slow requests can overlap. Concurrent jobs can spend longer queued.
+Library reconciliation indexes the run’s copies and observations by account
+before comparing complete library responses.
 
 Both Steam Store requests use `Steam__StoreCountry` and `Steam__StoreCurrency`
 (`us` and `USD` by default). The app stores Steam's original amounts, regional scope and
@@ -562,15 +597,22 @@ NerdHub marks it unavailable and hides the saved items until Steam returns a
 list again. Steam game pages load achievement definitions for the game. Members
 see progress only for linked owners of that Steam app, including players with
 zero unlocks. Only those owners can appear under **Players with Unavailable
-Progress**. Definitions are cached for one day and visible progress for ten minutes.
+Progress**. Editor links use the platform registry’s Steam identity, including
+reviewed aliases. Library imports preserve their original source. A different
+edition in the same merged title cannot confer progress for this Steam app.
+Definitions are cached for one day and visible progress for ten minutes.
 
 An edition needs a nonempty achievement list to show the panel. The browser defers
 player progress until the panel approaches the viewport or a member follows its link.
 
 `GET /api/wishlist-deals` compares synced wishlists and the exact editions' stored
-offers. Wishlist sync updates interest and sync times only. The sale filter uses
+offers. Linked alternate accounts count once per title under the primary
+player’s name. Individual account views stay separate. Freshness uses the oldest
+contributing account sync time. Alert checks ask MongoDB for only the requested
+wishlist items. Wishlist sync updates interest and sync times only. The sale filter uses
 the same regional, current observations as the catalog regardless of their age.
 Expired and last-known prices are labeled and excluded from sale results.
+
 ### Price alerts
 
 **Wishlists → Price Alerts → My Price Alerts** is a private history of the
@@ -579,11 +621,13 @@ member’s latest 100 matches. **Enable Price Alerts** turns on new matches.
 in Steam hundredths for the configured country and currency. NerdHub checks on
 save and every ten minutes, observing local quiet hours. Delivery requires an offer
 observed within 48 hours from Steam or a store explicitly listed as compatible with
-Steam in the native mode. New observations alone do not generate repeat matches.
+Steam in one native mode, including additional modes. Separate modes and mods
+cannot establish a pairing. The game must still appear on a synced wishlist.
+New observations alone do not generate repeat matches.
 Region changes pause delivery.
 
-**Send Discord DMs** is off by default. [Verify Discord](docs/account-linking.md)
-in My Profile first. The member must save `discordDm` with the current
+**Send Discord DMs** is off by default. [Link Discord](docs/account-linking.md)
+first. The member must save `discordDm` with the current
 `discordLinkRevision`. The API resolves the recipient from the verified account.
 Only new matches can be sent. Quiet hours apply to both destinations. To stop
 DMs even during a region change, use `DELETE /api/wishlist-deals/alerts/discord`.
@@ -601,14 +645,15 @@ Wishlist and achievement requests use the server’s `BACKEND_STEAM_API_KEY`.
 Steam still decides what the key can see. A Friends Only account appears with
 progress or a wishlist only when Steam returns it for that key.
 
-Admins can review failed lookups after library syncs and price updates.
-While a finished result is available, `POST /api/update-jobs/{operationId}/blacklist`
-accepts a JSON array of IDs from `failedToFetchGameDetails` for libraries or
-`storeLookupFailures` for prices. Only an explicit Steam `success: false` for
-an individual App ID qualifies for price review. This can be temporary. Check
-the store links before adding an ID. Failed requests, missing entries, malformed
-prices and unexpected currencies do not qualify. Older pricing jobs lack this
-distinction and require a fresh price update to use bulk review.
+Admins can review failed Steam lookups after library syncs, pending metadata
+refreshes and price updates. While a finished result is available,
+`POST /api/update-jobs/{operationId}/blacklist` accepts a JSON array of IDs
+from `storeLookupFailures`. Only an explicit Steam `success: false` for an
+individual App ID qualifies. This can be temporary. Check the store links
+before selecting an ID. Timeouts, missing entries, malformed replies and
+unexpected currencies do not qualify. Library syncs keep all failed metadata
+requests in `failedToFetchGameDetails` for retries. Run a fresh update to use
+bulk review if an older result lacks `storeLookupFailures`.
 
 Use `GET /api/Games/blacklist` to list sorted IDs and `POST /api/Games/blacklist`
 with a single positive JSON integer to add a verified ID manually. Both addition

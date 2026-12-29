@@ -4,6 +4,7 @@ using System.Text.Json;
 using AutoFixture.Xunit2;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using MongoDB.Driver.Core.Connections;
 using Moq;
 using NerdHub.Models;
 using SkiaSharp;
@@ -342,6 +343,44 @@ public sealed class EndpointPersistenceTests : IDisposable
         Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
         _host.Categories.Verify(collection => collection.InsertOneAsync(It.IsAny<QuoteCategory>(),
             It.IsAny<InsertOneOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(11000, true, HttpStatusCode.OK)]
+    [InlineData(11000, false, HttpStatusCode.InternalServerError)]
+    [InlineData(13, true, HttpStatusCode.InternalServerError)]
+    public async Task QuoteCategoryRetriesOnlyDuplicateKeysAndRequiresTheSameGuild(
+        int code, bool matchingGuild, HttpStatusCode expected)
+    {
+        var winner = new QuoteCategory
+        {
+            GuildId = "71", Id = "71".PadLeft(24, '0'), CategoryId = "72", CreatedAt = DateTime.UnixEpoch
+        };
+        var connection = new ConnectionId(new(new(), new DnsEndPoint("localhost", 27017)));
+        var error = new MongoCommandException(connection, "findAndModify failed",
+            new BsonDocument("findAndModify", "quote-categories"), new BsonDocument("code", code));
+        _host.Categories.SetupSequence(collection => collection.FindOneAndUpdateAsync(
+            It.IsAny<FilterDefinition<QuoteCategory>>(), It.IsAny<UpdateDefinition<QuoteCategory>>(),
+            It.IsAny<FindOneAndUpdateOptions<QuoteCategory, QuoteCategory>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(error).ReturnsAsync(matchingGuild ? winner : null!);
+
+        using var client = await _host.ClientAsync(Actor.Bot);
+        using var response = await client.PostAsJsonAsync("/api/QuoteCategories", new { guildId = "71", categoryId = "73" });
+        Assert.Equal(expected, response.StatusCode);
+        var writes = _host.Categories.Invocations.Where(call => call.Method.Name == "FindOneAndUpdateAsync").ToArray();
+        Assert.Equal(code == 11000 ? 2 : 1, writes.Length);
+        Assert.True(((FindOneAndUpdateOptions<QuoteCategory, QuoteCategory>)writes[0].Arguments[2]).IsUpsert);
+        if (writes.Length == 1) return;
+        var retry = writes[1].Arguments;
+        Assert.False((retry[2] as FindOneAndUpdateOptions<QuoteCategory, QuoteCategory>)?.IsUpsert ?? false);
+        var filter = ((FilterDefinition<QuoteCategory>)retry[0]).Render(EndpointHost.RenderArgs(_host.Categories));
+        Assert.Equal(winner.Id, filter["_id"].AsObjectId.ToString());
+        Assert.Equal(winner.GuildId, filter["guildId"].AsString);
+        Assert.Same(writes[0].Arguments[1], retry[1]);
+        if (!matchingGuild) return;
+        var saved = await response.Content.ReadFromJsonAsync<QuoteCategory>();
+        Assert.Equal(winner.CreatedAt, saved!.CreatedAt);
+        Assert.Equal("73", saved.CategoryId);
     }
 
     [Theory]

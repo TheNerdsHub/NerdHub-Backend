@@ -1,58 +1,27 @@
-using NerdHub.Models;
 using NerdHub.Services;
 
 namespace NerdHub.Tests;
 
 public class PriceConversionTests
 {
-    /// <summary>
-    /// The reported symptom: a CAD 26.99 game showed as "$3697.00" because the code
-    /// divided by the rate instead of multiplying, and printed cents as dollars.
-    /// </summary>
     [Fact]
-    public void ConvertsCadToUsdWithoutInflatingThePrice()
+    public void StoreOffersPreserveUsdCentsAndIgnoreForeignOrMixedCurrencies()
     {
-        var price = new PriceOverview
-        {
-            Currency = "CAD",
-            Initial = 2699,  // CAD 26.99, in cents
-            Final = 2699,
-            InitialFormatted = "CDN$ 26.99",
-            FinalFormatted = "CDN$ 26.99"
-        };
+        var usd = new StorePrices.Deal(new("GOG"), new(1970, "USD"), new(2699, "USD"), 27,
+            [new("Windows")], null, "https://www.gog.com/game/example");
+        var offers = StorePrices.Parse([
+            usd with { Price = new(50, "CAD"), Regular = new(100, "CAD") },
+            usd with { Price = new(99, "JPY") },
+            usd with { Price = new(199, "USD"), Regular = new(300, "EUR") },
+            usd
+        ], DateTimeOffset.UnixEpoch, new PlatformMap(PlatformSeed.Create()));
 
-        Assert.True(PriceConversion.TryConvertToUsd(price, 0.73m));
-
+        var price = Assert.Single(offers).Price;
         Assert.Equal("USD", price.Currency);
-        Assert.Equal(1970m, price.Final);          // still cents
-        Assert.Equal("$19.70", price.FinalFormatted); // dollars, for display
-        Assert.Equal("$19.70", price.InitialFormatted);
-    }
-
-    [Fact]
-    public void ConversionIsDirectionallyCorrectForWeakCurrencies()
-    {
-        // 1000 JPY is roughly USD 6.70 — it must get smaller, not larger.
-        var price = new PriceOverview { Currency = "JPY", Initial = 100000, Final = 100000 };
-
-        Assert.True(PriceConversion.TryConvertToUsd(price, 0.0067m));
-
-        Assert.Equal(670m, price.Final);
-        Assert.Equal("$6.70", price.FinalFormatted);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    [InlineData(1000)] // implausible; previously "corrected" by a magic 119.99 guard
-    public void RejectsImplausibleRatesAndLeavesThePriceAlone(decimal rate)
-    {
-        var price = new PriceOverview { Currency = "EUR", Initial = 1999, Final = 1999 };
-
-        Assert.False(PriceConversion.TryConvertToUsd(price, rate));
-
-        Assert.Equal("EUR", price.Currency);
-        Assert.Equal(1999m, price.Final);
+        Assert.Equal(2699m, price.Initial);
+        Assert.Equal(1970m, price.Final);
+        Assert.Equal("$26.99", price.InitialFormatted);
+        Assert.Equal("$19.70", price.FinalFormatted);
     }
 
     [Fact]

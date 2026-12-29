@@ -80,29 +80,19 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
 
         if (query.HasPartyFilters)
         {
-            var editions = await _games.Find(filters.Ne(game => game.PartyPlay, null))
-                .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.Id).Include(game => game.PartyPlay))
-                .ToListAsync(cancellationToken);
+            var party = await changes.Read("catalog-party-modes",
+                () => CatalogPartyIndex.Load(_games, platforms.Current, cancellationToken));
             if (query.PartyMode == "unverified")
             {
                 // Like the review queue, a confirmed profile on any edition marks
                 // the whole title as reviewed, including an explicit solo profile.
-                var reviewed = editions.Select(game => state.Root(game.Id)).ToHashSet();
+                var reviewed = party.Reviewed(state);
                 filter &= filters.Nin(game => game.Id, reviewed);
                 matchedGroups?.ExceptWith(reviewed);
             }
             else
             {
-                var connection = PartyPlay.NormalizeConnection(query.PartyConnection);
-                // One confirmed mode on one edition must satisfy every criterion.
-                var partyTitles = editions.Where(game => game.PartyPlay is { } profile &&
-                    PartyPlanner.Modes(profile).Any(mode =>
-                        (query.PartyPlayers is not int players || (players >= mode.MinPlayers && players <= mode.MaxPlayers)) &&
-                        (connection == null || mode.Connection == connection) &&
-                        (query.PartyMode == null || (mode.Mod == null ? "native" : "modded") == query.PartyMode) &&
-                        (!query.PartySingleCopy || mode.SingleCopy) &&
-                        (!query.PartyCrossplay || platforms.Current.Distinct(mode.Stores) is { Length: > 1 })))
-                    .Select(game => state.Root(game.Id)).ToHashSet();
+                var partyTitles = party.Matching(query, state);
                 filter &= filters.In(game => game.Id, partyTitles);
                 if (matchedGroups == null) matchedGroups = partyTitles;
                 else matchedGroups.IntersectWith(partyTitles);

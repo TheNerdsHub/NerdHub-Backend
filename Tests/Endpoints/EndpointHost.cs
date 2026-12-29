@@ -40,6 +40,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
     public Mock<IMongoCollection<QuoteCategory>> Categories { get; }
     public Mock<IMongoCollection<UserMapping>> Mappings { get; }
     public Mock<IMongoCollection<MemberConnections>> Connections { get; }
+    public Mock<IMongoCollection<MemberLogin>> Logins { get; }
     public Mock<IMongoCollection<UpdateJob>> Jobs { get; }
     public Mock<IMongoCollection<ScheduledTask>> Schedules { get; }
     public Mock<IMongoCollection<SteamWishlist>> Wishlists { get; }
@@ -87,6 +88,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Delete(suggestions, 0);
         var profiles = Collection<MemberProfile>(_gamesDb, "memberProfiles");
         Connections = Collection<MemberConnections>(_gamesDb, "memberConnections");
+        Logins = Collection<MemberLogin>(_gamesDb, "memberLogins");
         Find<MemberProfile, Dictionary<string, PlatformHandle>>(profiles);
         var platforms = Collection<PlatformDocument>(_gamesDb, "platforms");
         Find(platforms, new PlatformDocument("registry", 1, PlatformSeed.Create(), Collected: true));
@@ -156,6 +158,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         builder.ConfigureLogging(logging => logging.ClearProviders());
         builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(
             new Dictionary<string, string?> {
+                ["Authentik:Token"] = "", ["Authentik:GroupId"] = "", ["Authentik:SubjectMode"] = "",
                 ["Steam:ApiKey"] = "fixture-key", ["Version"] = "endpoint-tests",
                 ["ReleaseStatus:DiscordVersionUrl"] = "",
                 ["ImageProxy:Url"] = _imgproxy is null ? "" : "/images",
@@ -179,6 +182,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
                 registry.Publish(new PlatformDocument("registry", 1, PlatformSeed.Create(), Collected: true));
                 return registry;
             });
+            services.AddSingleton<ISteamRateLimiter>(_ => new SteamRateLimiter(delayBetweenRequests: TimeSpan.Zero));
             services.AddHttpClient("steam").ConfigurePrimaryHttpMessageHandler(() => new SteamHandler(this));
             if (_igdb is not null)
                 services.AddHttpClient("igdb").ConfigurePrimaryHttpMessageHandler(() => _igdb);
@@ -195,7 +199,7 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
     }
 
     public async Task<HttpClient> ClientAsync(Actor actor, bool csrf = true, string botToken = BotToken,
-        string? group = null)
+        string? group = null, string? issuer = null)
     {
         var client = CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -216,6 +220,8 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
                 CookieAuthenticationDefaults.AuthenticationScheme);
             if (group is not null)
                 identity.AddClaim(new Claim("groups", group));
+            if (issuer is not null)
+                identity.AddClaim(new Claim("iss", issuer));
             var properties = new AuthenticationProperties { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) };
             properties.SetString("sessionId", "test-session");
             var data = options.TicketDataFormat.Protect(new AuthenticationTicket(

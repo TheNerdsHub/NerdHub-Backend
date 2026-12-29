@@ -84,6 +84,7 @@ namespace NerdHub.Controllers
                     result.SkippedGamesCount,
                     result.FailedGamesCount,
                     result.FailedToFetchGameDetails,
+                    result.StoreLookupFailures,
                     result.SkippedNotInUpdateList,
                     result.SkippedDueToBlacklist
                 });
@@ -303,7 +304,7 @@ namespace NerdHub.Controllers
             var result = await _userMappingService.SetPrimaryAsync(steamId, primary, edit.Expected, edit.ExpectedPrimary, token);
             if (result == UserMappingService.LinkResult.Missing) return NotFound("A Steam account was not found.");
             if (result == UserMappingService.LinkResult.Conflict)
-                return Conflict("Choose an unlinked alternate and a primary account with a Discord ID. Refresh the account list if it changed.");
+                return Conflict("Choose an unlinked Steam alt without its own Discord ID and a different primary account. Refresh if the accounts changed.");
             changes.Publish();
             return NoContent();
         }

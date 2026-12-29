@@ -25,7 +25,7 @@ public sealed class SteamSocialTests : IDisposable
         {
             Appid = 620,
             OwnedBy = new OwnedBy { SteamId = [First, Second, "76561198000000003"], LibraryOwners = [new(First, "Steam")] },
-            OwnerLinks = [new(First, "GOG"), new(Second, "steam"), new("76561198000000003", "Epic")]
+            OwnerLinks = [new(First, "steam"), new(Second, "Steam Store"), new("76561198000000003", "Epic")]
         });
         EndpointHost.Find(_host.Mappings, new UserMapping { SteamId = First, Username = "Zoe" },
             new UserMapping { SteamId = Second, Username = "Alex" });
@@ -67,6 +67,66 @@ public sealed class SteamSocialTests : IDisposable
         Assert.Equal(new BsonArray { First, Second }, accounts);
         Assert.All(_host.SteamRequests, url => Assert.Equal("fixture-key",
             QueryHelpers.ParseQuery(new Uri(url).Query)["key"].ToString()));
+    }
+
+    [Fact]
+    public async Task ReviewedAliasesApplyToEditorLinksOnlyAndFollowRegistryChanges()
+    {
+        const string third = "76561198000000003";
+        EndpointHost.Find(_host.Games, new GameDetails
+        {
+            Appid = 620,
+            OwnedBy = new() { SteamId = [First, Second, third], LibraryOwners = [new(First, "PC library")] },
+            OwnerLinks = [new(Second, "PC library"), new(third, "Valve")]
+        });
+        await using var scope = _host.Services.CreateAsyncScope();
+        var social = scope.ServiceProvider.GetRequiredService<SteamSocialService>();
+        var registry = scope.ServiceProvider.GetRequiredService<PlatformRegistry>();
+        Assert.Empty((await social.GetSteamOwnersAsync(620, default))!);
+
+        var entries = registry.Current.Entries.Select(entry => entry.Id == "steam"
+            ? entry with { Name = "Valve", Aliases = ["PC library"] } : entry).ToArray();
+        registry.Publish(new PlatformDocument("registry", 2, entries));
+        Assert.Equal([Second, third], Assert.IsType<string[]>(await social.GetSteamOwnersAsync(620, default)));
+    }
+
+    [Fact]
+    public async Task RawSteamLinksUseTheLegacyMatchOnlyWhenNoMappingExists()
+    {
+        EndpointHost.Find(_host.Games, new GameDetails
+        {
+            Appid = 620, OwnedBy = new() { SteamId = [First, Second], LibraryOwners = [new(First, "Steam")] },
+            OwnerLinks = [new(Second, "steam")]
+        });
+        await using var scope = _host.Services.CreateAsyncScope();
+        var social = scope.ServiceProvider.GetRequiredService<SteamSocialService>();
+        var registry = scope.ServiceProvider.GetRequiredService<PlatformRegistry>();
+        registry.Publish(new PlatformDocument("registry", 2, []));
+        Assert.Equal([First, Second], Assert.IsType<string[]>(await social.GetSteamOwnersAsync(620, default)));
+        registry.Publish(new PlatformDocument("registry", 3, [new("other", "Steam") { Source = true }]));
+        Assert.Equal([First], Assert.IsType<string[]>(await social.GetSteamOwnersAsync(620, default)));
+    }
+
+    [Fact]
+    public async Task OnlyTheRequestedSteamEditionContributesOwners()
+    {
+        GameDetails[] editions =
+        [
+            new() { Appid = 620, OwnerLinks = [new(First, "Steam Store")] },
+            new() { Appid = 621, OwnerLinks = [new(Second, "Steam Store")] }
+        ];
+        _host.Games.Setup(collection => collection.FindAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+                It.IsAny<FindOptions<GameDetails, GameDetails>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((FilterDefinition<GameDetails> filter, FindOptions<GameDetails, GameDetails> _, CancellationToken _) =>
+            {
+                var appId = filter.Render(EndpointHost.RenderArgs(_host.Games))["appid"].AsInt32;
+                return EndpointHost.Cursor(editions.Where(game => game.Appid == appId).ToArray());
+            });
+        await using var scope = _host.Services.CreateAsyncScope();
+        var social = scope.ServiceProvider.GetRequiredService<SteamSocialService>();
+        Assert.Equal([Second], Assert.IsType<string[]>(await social.GetSteamOwnersAsync(621, default)));
+        Assert.Equal([First], Assert.IsType<string[]>(await social.GetSteamOwnersAsync(620, default)));
+        Assert.Null(await social.GetSteamOwnersAsync(622, default));
     }
 
     [Fact]

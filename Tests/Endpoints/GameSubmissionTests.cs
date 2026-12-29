@@ -91,7 +91,7 @@ public sealed class GameSubmissionTests
         if (state == "none") return;
         var now = DateTime.UtcNow;
         var link = new ProviderLink(state == "discord" ? "discord" : "steam", state == "discord" ? "42" : Alternate,
-            now, false, null, null, state == "pending" ? null : now,
+            now, false, state == "pending" ? null : now,
             state == "changed" ? ["steam:" + Alternate] : ["steam:" + Primary, "steam:" + Alternate, "discord:42"]);
         EndpointHost.Find(host.Connections, new MemberConnections("member", "private login", 1, [link], [],
             state == "unreserved" ? null : link.Group));
@@ -146,7 +146,7 @@ public sealed class GameSubmissionTests
         using var admin = await host.ClientAsync(Actor.Admin);
         EndpointHost.Find(host.Mappings, new UserMapping { Username = "Player", SteamId = Primary });
         var now = DateTime.UtcNow;
-        var link = new ProviderLink("steam", Primary, now, false, null, null, now, ["steam:" + Primary]);
+        var link = new ProviderLink("steam", Primary, now, false, now, ["steam:" + Primary]);
         EndpointHost.Find(host.Connections, new MemberConnections("admin", "login", 1, [link], [], link.Group));
         using var form = Form();
         form.Add(new StringContent("true"), "AddMe");

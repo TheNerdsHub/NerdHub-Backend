@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace NerdHub.Services;
 
 /// <summary>
@@ -12,8 +14,8 @@ namespace NerdHub.Services;
 public interface ISteamRateLimiter
 {
     /// <summary>
-    /// Acquires a slot, waits out the inter-request delay, and returns a handle that
-    /// releases the slot when disposed.
+    /// Reserves a slot and waits until the next permitted start across all callers.
+    /// Dispose the handle when the request finishes to return the slot.
     /// </summary>
     Task<IDisposable> AcquireAsync(CancellationToken cancellationToken = default);
 }
@@ -21,12 +23,15 @@ public interface ISteamRateLimiter
 public sealed class SteamRateLimiter : ISteamRateLimiter, IDisposable
 {
     private readonly SemaphoreSlim _slots;
+    private readonly SemaphoreSlim _starts = new(1, 1);
+    private readonly Stopwatch _sinceStart = new();
     private readonly TimeSpan _delayBetweenRequests;
 
     public SteamRateLimiter(int maxConcurrentRequests = 3, TimeSpan? delayBetweenRequests = null)
     {
-        _slots = new SemaphoreSlim(maxConcurrentRequests, maxConcurrentRequests);
         _delayBetweenRequests = delayBetweenRequests ?? TimeSpan.FromSeconds(1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(_delayBetweenRequests, TimeSpan.Zero, nameof(delayBetweenRequests));
+        _slots = new SemaphoreSlim(maxConcurrentRequests, maxConcurrentRequests);
     }
 
     public async Task<IDisposable> AcquireAsync(CancellationToken cancellationToken = default)
@@ -35,7 +40,7 @@ public sealed class SteamRateLimiter : ISteamRateLimiter, IDisposable
 
         try
         {
-            await Task.Delay(_delayBetweenRequests, cancellationToken);
+            await WaitForStartAsync(cancellationToken);
         }
         catch
         {
@@ -46,7 +51,30 @@ public sealed class SteamRateLimiter : ISteamRateLimiter, IDisposable
         return new Lease(_slots);
     }
 
-    public void Dispose() => _slots.Dispose();
+    // Serialize admission only. Slow requests can overlap while each holds its own slot.
+    private async Task WaitForStartAsync(CancellationToken token)
+    {
+        await _starts.WaitAsync(token);
+        try
+        {
+            while (_sinceStart.IsRunning)
+            {
+                var remaining = _delayBetweenRequests - _sinceStart.Elapsed;
+                if (remaining <= TimeSpan.Zero) break;
+                // Task.Delay truncates fractional milliseconds and timers can wake early.
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), token);
+            }
+            token.ThrowIfCancellationRequested();
+            _sinceStart.Restart();
+        }
+        finally { _starts.Release(); }
+    }
+
+    public void Dispose()
+    {
+        _starts.Dispose();
+        _slots.Dispose();
+    }
 
     private sealed class Lease(SemaphoreSlim slots) : IDisposable
     {

@@ -1,6 +1,18 @@
 @NerdHub_Backend_HostAddress = http://localhost:5172
 
-GET {{NerdHub_Backend_HostAddress}}/weatherforecast/
+GET {{NerdHub_Backend_HostAddress}}/api/Version/health
+Accept: application/json
+
+###
+GET {{NerdHub_Backend_HostAddress}}/api/Version/ready
+Accept: application/json
+
+###
+GET {{NerdHub_Backend_HostAddress}}/api/info
+Accept: application/json
+
+###
+GET {{NerdHub_Backend_HostAddress}}/api/catalog?page=1&includeTotal=false
 Accept: application/json
 
 ###

@@ -12,6 +12,7 @@ public sealed class EndpointContractTests : IDisposable
     private const string SteamId = "76561198000000001";
     private const string RequestLink = """{"provider":"discord","accountId":"42","revision":0,"action":"request","sessionId":"test-session"}""";
     private const string ReviewLink = """{"provider":"discord","accountId":"42","revision":1,"action":"reject","sessionId":"test-session","memberId":"missing","confirmed":true}""";
+    private const string AssignLinks = """{"sessionId":"test-session","source":"signins","confirmed":true,"assignments":[]}""";
 
     internal const string ScheduleBody = """
         {"task":{"kind":"prices"},"frequency":"hours","intervalHours":6,
@@ -35,6 +36,8 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/profile/connections", "session", 204, RequestLink },
         { "GET", "/api/profile/connections/review", "admin", 200, null },
         { "POST", "/api/profile/connections/review", "admin", 409, ReviewLink },
+        { "GET", "/api/profile/connections/directory", "admin", 200, null },
+        { "POST", "/api/profile/connections/assign", "admin", 400, AssignLinks },
         { "PUT", "/api/profile", "session", 200, """{"displayName":"New name","revision":0,"platforms":{}}""" },
         { "GET", "/api/session", "public", 200, null },
         { "GET", "/api/session/login", "public", 302, null },
@@ -279,6 +282,7 @@ public sealed class EndpointContractTests : IDisposable
     [InlineData("PUT", "/api/profile", """{"displayName":"New name","revision":0,"platforms":{}}""")]
     [InlineData("POST", "/api/profile/connections", RequestLink)]
     [InlineData("POST", "/api/profile/connections/review", ReviewLink)]
+    [InlineData("POST", "/api/profile/connections/assign", AssignLinks)]
     [InlineData("DELETE", "/api/wishlist-deals/alerts/discord", null)]
     [InlineData("POST", "/api/session/logout", null)]
     [InlineData("POST", "/api/update-jobs", """{"kind":"prices"}""")]

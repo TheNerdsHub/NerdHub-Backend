@@ -1,6 +1,3 @@
-using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -137,15 +134,4 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
     }
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-}
-
-internal static class MemberKey
-{
-    internal static string For(ClaimsPrincipal user, IConfiguration settings)
-    {
-        var subject = user.FindFirstValue("sub") ?? throw new InvalidOperationException("A member subject is required.");
-        var issuer = user.FindFirstValue("iss") ?? settings["Auth:Authority"]
-            ?? throw new InvalidOperationException("A member issuer is required.");
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{issuer.Length}:{issuer}{subject}")));
-    }
 }

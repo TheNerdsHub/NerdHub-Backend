@@ -37,11 +37,13 @@ public sealed class QuoteNames(IMongoClient client, UserMappingService mappings)
 public sealed class QuoteLabels
 {
     private readonly Dictionary<string, string> _speakers;
+    internal long AliasRevision { get; }
     public IReadOnlyDictionary<string, string> Loggers { get; }
     public bool HasAliases => _speakers.Count != 0;
 
     public QuoteLabels(QuoteAliases aliases, IEnumerable<UserMapping> accounts)
     {
+        AliasRevision = aliases.Revision;
         // Keep the original edges for Undo, but resolve chains just once per request.
         var edges = aliases.Rules.ToDictionary(rule => rule.Source, rule => rule.Target, StringComparer.OrdinalIgnoreCase);
         _speakers = new(StringComparer.OrdinalIgnoreCase);

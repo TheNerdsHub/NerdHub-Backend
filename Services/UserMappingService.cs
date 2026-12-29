@@ -77,7 +77,9 @@ namespace NerdHub.Services
 
             var target = filter.Eq(account => account.SteamId, primary);
             if (expectedPrimary != null) target &= Unchanged(expectedPrimary);
-            var anchor = await _userMappings.UpdateOneAsync(target & LinkedDiscordAccounts &
+            // Steam grouping also works without Discord. Reserving the primary
+            // first prevents simultaneous edits from making a chain or cycle.
+            var anchor = await _userMappings.UpdateOneAsync(target &
                 filter.In(account => account.PrimarySteamId, [null, primary]),
                 update.Set(account => account.PrimarySteamId, primary), cancellationToken: token);
             if (anchor.MatchedCount == 0)

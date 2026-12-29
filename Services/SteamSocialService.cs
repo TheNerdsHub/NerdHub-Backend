@@ -12,7 +12,7 @@ namespace NerdHub.Services;
 public sealed class SteamSocialService(
     IMongoClient mongo, SteamHttp steam, UserMappingService users, IConfiguration configuration,
     IHttpClientFactory clients, SteamStoreRegion region, IMemoryCache cache, IProgressTracker progress,
-    ILogger<SteamSocialService> logger)
+    PlatformRegistry platforms, ILogger<SteamSocialService> logger)
 {
     private static readonly SemaphoreSlim[] CacheLocks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
     private static readonly TimeSpan SchemaLifetime = TimeSpan.FromDays(1);
@@ -130,8 +130,14 @@ public sealed class SteamSocialService(
                 .Include(game => game.LibrarySource).Include(game => game.OwnedBy).Include(game => game.OwnerLinks))
             .FirstOrDefaultAsync(token);
         if (game is null) return null;
-        return GameOwnershipMerge.LibraryLinks(game).Concat(game.OwnerLinks ?? [])
-            .Where(GameOwnershipMerge.IsSteam).Select(link => link.SteamId).Distinct().ToArray();
+        // Editor links retain the spelling entered by the editor. Imported
+        // copies identify their actual provider even if an alias is reassigned.
+        var map = platforms.Current;
+        bool IsSteamEditorLink(OwnerLink link) => map.Resolve(link.Platform) is { } entry
+            ? entry.Id == "steam" : GameOwnershipMerge.IsSteam(link);
+        return GameOwnershipMerge.LibraryLinks(game).Where(GameOwnershipMerge.IsSteam)
+            .Concat((game.OwnerLinks ?? []).Where(IsSteamEditorLink))
+            .Select(link => link.SteamId).Distinct().ToArray();
     }
 
     public async Task<SteamAchievementProgress[]> GetProgressAsync(int appId, string[] owners, CancellationToken token)

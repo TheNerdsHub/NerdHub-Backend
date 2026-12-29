@@ -98,6 +98,28 @@ public class UserMappingEditTests
     }
 
     [Fact]
+    public async Task SteamOnlyPrimaryReservesItselfAndOnlyAcceptsAnUnlinkedAlt()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        EndpointHost.Find(host.Mappings, new UserMapping { SteamId = Alt, Username = "Player" });
+        host.Mappings.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<UserMapping>>(),
+                It.IsAny<UpdateDefinition<UserMapping>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        using var response = await admin.PutAsJsonAsync($"/api/Games/accounts/{Alt}/primary", new { primarySteamId = Steam });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var filters = host.Mappings.Invocations.Where(call => call.Method.Name == "UpdateOneAsync")
+            .Select(call => ((FilterDefinition<UserMapping>)call.Arguments[0]).Render(EndpointHost.RenderArgs(host.Mappings)))
+            .ToArray();
+        Assert.Equal(2, filters.Length);
+        Assert.Equal(Steam, filters[0]["steamId"].AsString);
+        Assert.False(filters[0].Contains("discordId"));
+        Assert.Equal(new BsonArray { BsonNull.Value, Steam }, filters[0]["primarySteamId"]["$in"]);
+        Assert.Equal(Alt, filters[1]["steamId"].AsString);
+        Assert.Equal(new BsonArray { BsonNull.Value, "" }, filters[1]["discordId"]["$in"]);
+    }
+
+    [Fact]
     public async Task AChangedPrimaryCannotReceiveAnAlternateFromAnOutdatedDialog()
     {
         using var host = new EndpointHost();

@@ -13,6 +13,8 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
     internal DateTime Now => clock.GetUtcNow().UtcDateTime;
     internal Task<MemberConnections?> Find(string id, CancellationToken token) =>
         _connections.Find(record => record.Id == id).FirstOrDefaultAsync(token)!;
+    internal Task<List<MemberConnections>> All(CancellationToken token) =>
+        _connections.Find(_ => true).ToListAsync(token);
 
     internal static bool ValidId(string provider, string id) => provider switch
     {
@@ -27,23 +29,56 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
 
     internal static Mapping? Resolve(IReadOnlyList<UserMapping> rows, string provider, string id)
     {
-        var matches = rows.Where(row => provider == "steam" ? row.SteamId == id : row.DiscordId == id).ToArray();
-        if (matches.Length != 1) return null;
-        var primary = matches[0];
-        if (primary.AlternateOf is { } parent)
+        var key = $"{provider}:{id}";
+        return Groups(rows).FirstOrDefault(group => group.Keys.Contains(key));
+    }
+
+    // Reviews and assignments resolve many providers against the same snapshot.
+    internal sealed class MappingIndex
+    {
+        internal Mapping[] All { get; }
+        private readonly Dictionary<string, Mapping> _byKey;
+
+        internal MappingIndex(IReadOnlyList<UserMapping> rows)
         {
-            var parents = rows.Where(row => row.SteamId == parent && row.AlternateOf == null).ToArray();
-            if (parents.Length != 1) return null;
-            primary = parents[0];
+            All = Groups(rows).ToArray();
+            _byKey = All.SelectMany(group => group.Keys.Select(key => (key, group)))
+                .ToDictionary(item => item.key, item => item.group);
         }
+
+        internal Mapping? Find(string key) => _byKey.GetValueOrDefault(key);
+        internal Mapping? Find(ProviderLink link) => Find($"{link.Provider}:{link.AccountId}");
+    }
+
+    // Build the picker from one snapshot. An alternate is always part of its
+    // primary mapping, never a second selectable owner.
+    private static IEnumerable<Mapping> Groups(IReadOnlyList<UserMapping> rows)
+    {
+        var alts = rows.Where(row => row.AlternateOf != null).ToLookup(row => row.AlternateOf);
+        var steam = rows.Where(row => !string.IsNullOrEmpty(row.SteamId)).ToLookup(row => row.SteamId);
+        var discord = rows.Where(row => !string.IsNullOrEmpty(row.DiscordId)).ToLookup(row => row.DiscordId);
+        foreach (var primary in rows.Where(row => row.AlternateOf == null))
+        {
+            if (primary.DiscordId is { Length: > 0 } id && (!ValidId("discord", id) || discord[id].Count() != 1))
+                continue;
+            var mapping = Group(primary, alts[primary.SteamId]);
+            if (mapping is { Keys.Length: > 0 } && mapping.Steam.All(account =>
+                    ValidId("steam", account.SteamId) && steam[account.SteamId].Count() == 1 &&
+                    (account.SteamId == primary.SteamId || !alts.Contains(account.SteamId))))
+                yield return mapping;
+        }
+    }
+
+    private static Mapping? Group(UserMapping primary, IEnumerable<UserMapping> alternates)
+    {
         List<LinkedSteamAccount> steam = [];
         if (primary.SteamId is { Length: > 0 } main)
         {
-            steam.Add(new(main, primary.Username));
-            foreach (var alt in rows.Where(row => row.AlternateOf == main).OrderBy(row => row.SteamId, StringComparer.Ordinal))
+            steam.Add(new(main, primary.Username, primary.Nickname));
+            foreach (var alt in alternates.OrderBy(row => row.SteamId, StringComparer.Ordinal))
             {
                 if (string.IsNullOrEmpty(alt.SteamId) || !string.IsNullOrEmpty(alt.DiscordId)) return null;
-                steam.Add(new(alt.SteamId, alt.Username));
+                steam.Add(new(alt.SteamId, alt.Username, alt.Nickname));
             }
         }
         List<string> keys = steam.Select(account => $"steam:{account.SteamId}").ToList();
@@ -71,7 +106,7 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
         }
 
         internal bool Mismatch(string provider, string id, Mapping? mapping) =>
-            Ambiguous || (provider == "steam" ? Steam : Discord) is { } hint && hint != id ||
+            Ambiguous || mapping == null && (provider == "steam" ? Steam : Discord) is { } hint && hint != id ||
             mapping != null && (Steam != null && mapping.Steam.Length > 0 && !mapping.Keys.Contains($"steam:{Steam}") ||
                 Discord != null && mapping.Primary.DiscordId is { Length: > 0 } existing && existing != Discord);
     }
@@ -83,17 +118,17 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
         var links = record?.Links ?? [];
         var rows = links.Length != 0 || hints is { Steam: not null, Discord: not null }
             ? await users.GetAllUserMappingsAsync(token) : [];
+        var groups = new MappingIndex(rows);
         var mismatch = hints.Ambiguous || hints is { Steam: { } steamHint, Discord: not null } &&
-            hints.Mismatch("steam", steamHint, Resolve(rows, "steam", steamHint));
+            hints.Mismatch("steam", steamHint, groups.Find($"steam:{steamHint}"));
         List<PersonalLink> status = [];
         Mapping? steam = null, discord = null;
         foreach (var link in links)
         {
-            var mapping = Resolve(rows, link.Provider, link.AccountId);
+            var mapping = groups.Find(link);
             mismatch |= hints.Mismatch(link.Provider, link.AccountId, mapping);
             var changed = link.VerifiedAt != null && !Current(link, mapping);
-            status.Add(new(link.Provider, link.AccountId, link.VerifiedAt, changed,
-                link.ExpiresAt > Now ? link.Code : null, link.ExpiresAt));
+            status.Add(new(link.Provider, link.AccountId, link.VerifiedAt, changed));
             if (changed || link.VerifiedAt == null) continue;
             if (link.Provider == "steam") steam = mapping;
             else discord = mapping;
@@ -125,15 +160,21 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
     }
 
     internal static string? Blocked(ProviderLink link, MemberConnections owner, Mapping? mapping,
-        IReadOnlyList<UserMapping> rows, DateTime now)
+        MappingIndex groups)
     {
         if (link.VerifiedAt != null)
-            return Current(link, mapping) ? null : "Mapping changed. Revoke and verify the new group.";
-        if (link.ExpiresAt <= now) return "Request expired. Reject it and ask the member to start again.";
+            return Current(link, mapping) ? null : "Mapping changed. Reconfirm the group in Link Profiles, or revoke the old link if this account moved.";
         if (mapping == null) return "No unique mapping. Check the ID in Linked Accounts and refresh.";
-        foreach (var other in owner.Links.Where(item => item.VerifiedAt != null))
+        foreach (var other in owner.Links)
         {
-            if (!Current(other, Resolve(rows, other.Provider, other.AccountId)))
+            if (other.VerifiedAt == null)
+            {
+                if (mapping.Keys.Any(key => key.StartsWith(other.Provider + ':', StringComparison.Ordinal)) &&
+                    !mapping.Keys.Contains($"{other.Provider}:{other.AccountId}"))
+                    return "This profile has a different pending request. Check Review Profile Links first.";
+                continue;
+            }
+            if (!Current(other, groups.Find(other)))
                 return "Review this member’s changed mapping first.";
             if (!other.Group!.SequenceEqual(mapping.Keys) &&
                 (mapping.Keys.Any(key => key.StartsWith(other.Provider + ':', StringComparison.Ordinal)) ||
@@ -143,20 +184,19 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
         return null;
     }
 
-    internal async Task<ConnectionQueueItem[]> ReviewQueue(string actorId, CancellationToken token)
+    internal async Task<ConnectionQueueItem[]> ReviewQueue(CancellationToken token)
     {
-        var records = await _connections.Find(_ => true).ToListAsync(token);
-        var rows = await users.GetAllUserMappingsAsync(token);
+        var records = await All(token);
+        var groups = new MappingIndex(await users.GetAllUserMappingsAsync(token));
         var owners = records.SelectMany(owner => (owner.OwnershipKeys ?? []).Select(key => (key, owner.Id)))
             .ToDictionary(item => item.key, item => item.Id);
         ReviewLink DescribeLink(MemberConnections record, ProviderLink link)
         {
-            var mapping = Resolve(rows, link.Provider, link.AccountId);
-            var blocked = Blocked(link, record, mapping, rows, Now);
-            if (link.VerifiedAt == null && actorId == record.Id) blocked = "A different administrator must verify your account.";
+            var mapping = groups.Find(link);
+            var blocked = Blocked(link, record, mapping, groups);
             if (mapping?.Keys.Any(key => owners.TryGetValue(key, out var id) && id != record.Id) == true)
                 blocked = "Another member owns this mapping. Investigate before revoking any link.";
-            return new(link.Provider, link.AccountId, link.RequestedAt, link.ExpiresAt, link.VerifiedAt,
+            return new(link.Provider, link.AccountId, link.RequestedAt, link.VerifiedAt,
                 mapping?.Keys ?? [], mapping?.Primary.Username, link.ClaimMismatch, blocked);
         }
         return records.OrderByDescending(record => record.Links.Any(link => link.VerifiedAt == null))
@@ -165,19 +205,26 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
                 record.History.Reverse().Take(20).ToArray())).ToArray();
     }
 
+    // Linking both accounts is one revision and one ownership check, with an
+    // audit entry for each provider the administrator selected.
     internal static MemberConnections Changed(MemberConnections record, string actorId, string login, DateTime now,
-        string action, ProviderLink link)
+        string action, params ProviderLink[] updates)
     {
-        var links = record.Links.Where(item => item.Provider != link.Provider).ToList();
-        if (action is "request" or "approve") links.Add(link);
+        var providers = updates.Select(link => link.Provider).ToHashSet(StringComparer.Ordinal);
+        if (updates.Length is < 1 or > 2 || providers.Count != updates.Length)
+            throw new ArgumentException("Supply one update per selected provider.", nameof(updates));
+        var links = record.Links.Where(item => !providers.Contains(item.Provider)).ToList();
+        if (action is "request" or "approve" or "assign") links.AddRange(updates);
         var keys = links.SelectMany(item => item.Group ?? []).Distinct().ToArray();
+        var events = updates.Select(link =>
+            new ConnectionEvent(now, actorId, login, action, link.Provider, link.AccountId, link.Group));
         return record with
         {
             Revision = record.Revision + 1,
             Login = actorId == record.Id ? login : record.Login,
             Links = links.ToArray(),
             OwnershipKeys = keys.Length == 0 ? null : keys,
-            History = [.. record.History, new(now, actorId, login, action, link.Provider, link.AccountId, link.Group)]
+            History = [.. record.History, .. events]
         };
     }
 

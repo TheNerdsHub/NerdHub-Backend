@@ -71,18 +71,18 @@ public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
             job.Kind is not (UpdateJobKind.Libraries or UpdateJobKind.Prices or UpdateJobKind.PendingMetadata))
             return Conflict("Choose a finished library sync, price update, or pending Steam metadata refresh.");
 
-        var options = JsonDefaults.CreateResponseOptions();
-        var eligible = job.Kind == UpdateJobKind.Libraries
-            ? JsonSerializer.Deserialize<UpdateOwnedGamesResult>(job.ResultJson, options)?.FailedToFetchGameDetails
-            : JsonSerializer.Deserialize<UpdateGamePricesResult>(job.ResultJson, options)?.StoreLookupFailures;
-        var failed = eligible?.ToHashSet() ?? [];
+        // Older library results only recorded retryable IDs. They cannot prove eligibility.
+        var failed = JsonSerializer.Deserialize<StoreReview>(job.ResultJson, JsonDefaults.CreateResponseOptions())
+            ?.StoreLookupFailures;
         var selected = appIds.Distinct().ToArray();
-        if (selected.Length == 0 || selected.Any(id => id <= 0 || !failed.Contains(id)))
+        if (failed is null || selected.Length == 0 || selected.Any(id => id <= 0 || !failed.Contains(id)))
             return BadRequest("Select only App IDs eligible for review in this update.");
 
         var added = await steam.BlacklistAppsAsync(selected, token);
         return Ok(new { added, alreadyListed = selected.Length - added });
     }
+
+    private sealed record StoreReview(HashSet<int>? StoreLookupFailures = null);
 
     [HttpGet("{operationId}")]
     public async Task<IActionResult> Status(string operationId, CancellationToken token)

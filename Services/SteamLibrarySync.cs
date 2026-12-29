@@ -25,8 +25,10 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
             throw new InvalidOperationException("A Steam Web API key is required to import libraries.");
 
         var started = clock.GetUtcNow().UtcDateTime;
-        var complete = new HashSet<string>();
+        var seen = accounts.ToDictionary(account => account, _ => new HashSet<int>());
+        var statuses = new Dictionary<string, string>();
         var owners = new Dictionary<int, Dictionary<string, UserPlaytimeData?>>();
+        var selectedIds = selected?.Order().ToArray();
         for (var index = 0; index < accounts.Length; index++)
         {
             var account = accounts[index];
@@ -37,19 +39,20 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
                     ["steamid"] = ulong.Parse(account, System.Globalization.CultureInfo.InvariantCulture),
                     ["include_played_free_games"] = true
                 };
-                if (selected is { Count: > 0 }) input["appids_filter"] = selected.Order().ToArray();
+                if (selectedIds is not null) input["appids_filter"] = selectedIds;
                 var query = Uri.EscapeDataString(JsonSerializer.Serialize(input));
                 var url = $"https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key={Uri.EscapeDataString(apiKey)}&input_json={query}";
                 var body = await http.GetAsync(client, url, operationId, token);
                 var library = JsonSerializer.Deserialize<SteamOwnedGamesResponse>(body, SteamJson.Options)?.Response;
                 if (library?.GameCount is null && (library?.Games?.Count ?? 0) == 0)
-                    result.InaccessibleLibraries.Add(account);
+                    statuses[account] = "Private";
                 else if (library?.Games is null || library.Games.Count == 0)
-                    result.EmptyLibraries.Add(account);
+                    statuses[account] = "Empty";
                 else
                 {
-                    if (LibraryReconciliation.Complete(library, selected is { Count: > 0 })) complete.Add(account);
-                    else if (selected is not { Count: > 0 }) result.PartialLibraries.Add(account);
+                    statuses[account] = LibraryReconciliation.Complete(library, selected is not null) ? "Complete"
+                        : selected is not null ? "Filtered" : "Partial";
+                    var accountGames = seen[account];
                     foreach (var entry in library.Games)
                     {
                         if (entry?.AppId is not (> 0) || selected is not null && !selected.Contains(entry.AppId.Value))
@@ -57,22 +60,30 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
                         if (!owners.TryGetValue(entry.AppId.Value, out var accountsForGame))
                             owners[entry.AppId.Value] = accountsForGame = [];
                         accountsForGame[account] = entry.PlaytimeForever is not null ? entry.ToPlaytimeData() : null;
+                        accountGames.Add(entry.AppId.Value);
                     }
                 }
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
             {
                 logger.LogWarning(ex, "Could not import the Steam library for {SteamId}.", account);
-                result.FailedLibraries.Add(account);
+                statuses[account] = "Failed";
             }
 
+            switch (statuses[account])
+            {
+                case "Failed": result.FailedLibraries.Add(account); break;
+                case "Private": result.InaccessibleLibraries.Add(account); break;
+                case "Empty": result.EmptyLibraries.Add(account); break;
+                case "Partial": result.PartialLibraries.Add(account); break;
+            }
             progress.SetProgress(operationId, 10 * (index + 1) / accounts.Length, "Fetching Owned Games",
                 $"Checked {index + 1} of {accounts.Length} Steam libraries.");
         }
 
         var blacklist = await steam.GetBlacklistAsync(token);
-        var eligible = owners.Values.SelectMany(entry => entry.Keys).Distinct().ToArray();
-        var before = await reconciliation.Owned(eligible, token, selected);
+        var eligible = accounts.Where(account => seen[account].Count > 0).ToArray();
+        var before = LibraryReconciliation.SteamCopies(await reconciliation.Owned(eligible, token, selected), accounts);
         result.TotalGamesCount = owners.Count;
         var processed = 0;
         var filter = Builders<GameDetails>.Filter;
@@ -98,7 +109,12 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
                 GameDetails? metadata = null;
                 if (!hasGame || overrideExisting || current?.NeedsSteamMetadata == true)
                 {
-                    try { (metadata, _) = await steam.FetchGameDetailsAsync(client, appId, operationId, token); }
+                    try
+                    {
+                        var lookup = await steam.FetchGameDetailsAsync(client, appId, operationId, token);
+                        metadata = lookup.Game;
+                        if (lookup.StoreLookupFailed) result.StoreLookupFailures.Add(appId);
+                    }
                     catch (Exception ex) when (!token.IsCancellationRequested)
                     { logger.LogWarning(ex, "Could not retrieve Store metadata for {AppId}.", appId); }
                     if (metadata is null)
@@ -145,23 +161,12 @@ public sealed class SteamLibrarySync(IMongoClient mongo, IConfiguration config, 
                 $"Processed {processed} of {owners.Count} distinct games.");
         }
 
-        var after = await reconciliation.Owned(eligible, token, selected);
+        var after = LibraryReconciliation.SteamCopies(await reconciliation.Owned(eligible, token, selected), accounts);
+        var failed = result.FailedToFetchGameDetails.ToHashSet();
         foreach (var account in accounts)
         {
-            var seen = owners.Where(entry => entry.Value.ContainsKey(account)).Select(entry => entry.Key).ToHashSet();
-            var previous = before.Where(game => LibraryReconciliation.SteamCopy(game, account)).ToArray();
-            var known = previous.Select(game => game.Id).ToHashSet();
-            var saved = after.Where(game => LibraryReconciliation.SteamCopy(game, account) &&
-                seen.Contains(game.Appid!.Value) && !blacklist.Contains(game.Appid.Value)).ToArray();
-            var added = saved.Where(game => !known.Contains(game.Id)).Select(game => game.Id).ToArray();
-            var status = result.FailedLibraries.Contains(account) ? "Failed"
-                : result.InaccessibleLibraries.Contains(account) ? "Private"
-                : result.EmptyLibraries.Contains(account) ? "Empty"
-                : result.FailedToFetchGameDetails.Any(seen.Contains) || saved.Length != seen.Count(id => !blacklist.Contains(id)) ? "Partial"
-                : complete.Contains(account) ? "Complete"
-                : selected is { Count: > 0 } ? "Filtered" : "Partial";
-            var absent = status != "Complete" ? [] : previous.Where(game =>
-                !seen.Contains(game.Appid!.Value) && !blacklist.Contains(game.Appid.Value)).Select(game => game.Id).ToArray();
+            var (status, added, absent) = LibraryReconciliation.SteamChanges(
+                statuses[account], seen[account], before[account], after[account], blacklist, failed);
             await reconciliation.Record(account, "Steam", started, status, added, absent, token);
         }
         return result;

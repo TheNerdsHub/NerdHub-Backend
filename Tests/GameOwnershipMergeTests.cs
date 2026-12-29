@@ -1,211 +1,137 @@
+using System.Net.Http.Json;
+using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Bson;
+using MongoDB.Driver;
+using Moq;
 using NerdHub.Models;
 using NerdHub.Services;
+using NerdHub.Tests.Endpoints;
 
 namespace NerdHub.Tests;
 
-/// <summary>
-/// Regression tests for the two data-loss bugs: a details refresh used to drop playtime,
-/// and an override run used to drop every owner not named in the request.
-/// </summary>
+[Collection("mongo-mapping")]
 public class GameOwnershipMergeTests
 {
     private const string Alice = "76561198000000001";
     private const string Bob = "76561198000000002";
 
-    private static GameDetails StoredGameOwnedByBoth() => new()
+    private static GameDetails StoredGame() => new()
     {
         Appid = 220,
-        Name = "Half-Life 2",
-        OwnedBy = new OwnedBy { SteamId = [Alice, Bob] },
-        PlaytimeByUser = new Dictionary<string, UserPlaytimeData>
+        OwnedBy = new() { SteamId = [Alice, Bob] },
+        OwnerLinks = [new(Bob, "Epic")],
+        PlaytimeByUser = new()
         {
-            [Alice] = new() { PlaytimeForever = 600, RtimeLastPlayed = 1700000000 },
-            [Bob] = new() { PlaytimeForever = 120, RtimeLastPlayed = 1600000000 }
+            [Alice] = new() { PlaytimeForever = 600 },
+            [Bob] = new() { PlaytimeForever = 120 }
         }
     };
 
-    /// <summary>Bug #2: update-game-info wiped PlaytimeByUser for every user.</summary>
     [Fact]
-    public void RefreshingMetadataKeepsPlaytimeAndOwnership()
+    public void MetadataRefreshLeavesIdentityOwnershipAndPlaytimeOutOfTheWrite()
     {
-        var stored = StoredGameOwnedByBoth();
-        var refreshed = new GameDetails { Appid = 220, Name = "Half-Life 2 (updated)" };
-
-        var merged = GameOwnershipMerge.PreserveLocalState(refreshed, stored);
-
-        Assert.Equal("Half-Life 2 (updated)", merged.Name);
-        Assert.Equal([Alice, Bob], merged.OwnedBy!.SteamId);
-        Assert.Equal(600, merged.PlaytimeByUser![Alice].PlaytimeForever);
-        Assert.Equal(120, merged.PlaytimeByUser[Bob].PlaytimeForever);
+        var incoming = StoredGame();
+        incoming.Name = "Updated title";
+        var fields = SteamService.MetadataFields(incoming);
+        Assert.Equal("Updated title", fields["name"]["$cond"][1]["$literal"].AsString);
+        foreach (var local in new[] { "_id", "appid", "ownedBy", "ownerLinks", "PlaytimeByUser" })
+            Assert.False(fields.Contains(local));
     }
 
-    /// <summary>
-    /// _id is immutable. Freshly-mapped Steam metadata arrives with a newly generated
-    /// identity, so a refresh that did not carry the stored one across would be rejected
-    /// by the server on replace.
-    /// </summary>
-    [Fact]
-    public void RefreshingMetadataKeepsTheStoredIdentity()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NewAndOverriddenGamesMergeOnlyTheRequestedOwnersPlaytime(bool existing)
     {
-        var stored = StoredGameOwnedByBoth();
-        var refreshed = new GameDetails { Appid = 220, Name = "Half-Life 2" };
+        using var host = new EndpointHost();
+        if (existing) EndpointHost.Find(host.Games, StoredGame());
+        var write = Assert.Single(await Sync(host, 999, refresh: existing));
+        var args = EndpointHost.RenderArgs(host.Games);
+        Assert.True(write.IsUpsert);
+        Assert.Equal(new BsonDocument("appid", 220), write.Filter.Render(args));
+        var fields = write.Update.Render(args).AsBsonArray[0]["$set"].AsBsonDocument;
+        Assert.Equal("Updated title", fields["name"]["$cond"][1]["$literal"].AsString);
+        Assert.False(fields.Contains("_id"));
+        Assert.False(fields.Contains("ownerLinks"));
 
-        Assert.NotEqual(stored.Id, refreshed.Id); // distinct before the merge
-
-        var merged = GameOwnershipMerge.PreserveLocalState(refreshed, stored);
-
-        Assert.Equal(stored.Id, merged.Id);
-    }
-
-    [Fact]
-    public void RefreshingAGameThatIsNotStoredYetKeepsTheFetchedData()
-    {
-        var refreshed = new GameDetails { Appid = 220, Name = "Half-Life 2" };
-
-        var merged = GameOwnershipMerge.PreserveLocalState(refreshed, existing: null);
-
-        Assert.Equal(220, merged.Appid);
-        Assert.Equal("Half-Life 2", merged.Name);
-    }
-
-    /// <summary>
-    /// Bug #3: an override run for Alice alone rebuilt ownedBy from scratch and erased Bob.
-    /// </summary>
-    [Fact]
-    public void OverrideRunForOneUserDoesNotEraseOtherOwners()
-    {
-        var stored = StoredGameOwnedByBoth();
-        var refreshed = new GameDetails { Appid = 220, Name = "Half-Life 2" };
-
-        // Simulates the override path: fresh metadata, then apply only Alice's ownership.
-        GameOwnershipMerge.PreserveLocalState(refreshed, stored);
-        GameOwnershipMerge.ApplyOwnership(
-            refreshed,
-            appId: 220,
-            ownedGamesBySteamId: new Dictionary<string, List<int>> { [Alice] = [220] },
-            playtimeBySteamId: new Dictionary<string, Dictionary<int, UserPlaytimeData>>
-            {
-                [Alice] = new() { [220] = new UserPlaytimeData { PlaytimeForever = 999 } }
-            });
-
-        Assert.Contains(Bob, refreshed.OwnedBy!.SteamId!);
-        Assert.Equal(120, refreshed.PlaytimeByUser![Bob].PlaytimeForever);
-        Assert.Equal(999, refreshed.PlaytimeByUser[Alice].PlaytimeForever);
+        var owners = fields["ownedBy"]["$mergeObjects"];
+        Assert.Equal("$ownedBy", owners[0].AsString);
+        var ids = owners[1]["steamId"]["$setUnion"];
+        Assert.Equal("$ownedBy.steamId", ids[0]["$ifNull"][0].AsString);
+        Assert.Equal(new BsonArray { Alice }, ids[1].AsBsonArray);
+        var playtime = fields["PlaytimeByUser"]["$mergeObjects"];
+        Assert.Equal("$PlaytimeByUser", playtime[0].AsString);
+        Assert.Equal(Alice, Assert.Single(playtime[1].AsBsonDocument.Names));
+        var entry = playtime[1][Alice]["$mergeObjects"];
+        Assert.Equal(999, entry[0]["$literal"]["playtime_forever"].AsInt32);
+        Assert.Equal("$manualPlaytimeMinutes." + Alice, entry[1]["playtime_forever"]["$ifNull"][0].AsString);
     }
 
     [Fact]
-    public void AddsANewOwnerWithoutDisturbingExistingOnes()
+    public async Task ImportAddsASteamCopyAlongsideAnEditorLinkEvenWithoutPlaytime()
     {
-        var game = new GameDetails
+        using var host = new EndpointHost();
+        var game = StoredGame();
+        game.OwnedBy!.LibraryOwners = [new(Bob, "Steam")];
+        game.OwnerLinks = [new(Alice, "Epic")];
+        EndpointHost.Find(host.Games, game);
+
+        var write = Assert.Single(await Sync(host, minutes: null));
+        var fields = write.Update.Render(EndpointHost.RenderArgs(host.Games)).AsBsonArray[0]["$set"].AsBsonDocument;
+        Assert.False(write.IsUpsert);
+        Assert.False(fields.Contains("PlaytimeByUser"));
+        Assert.False(fields.Contains("ownerLinks"));
+        var copies = fields["ownedBy"]["$mergeObjects"][1]["libraryOwners"]["$setUnion"];
+        Assert.Equal("$ownedBy.libraryOwners", copies[0]["$map"]["input"]["$ifNull"][0].AsString);
+        var added = Assert.Single(copies[1]["$literal"].AsBsonArray);
+        Assert.Equal(new OwnerLink(Alice, "Steam").ToBsonDocument(), added.AsBsonDocument);
+
+        game.OwnedBy.LibraryOwners.Add(new(Alice, "Steam"));
+        Assert.Equal(["Epic", "Steam"], GameOwnershipMerge.Platforms([game])[Alice]);
+        Assert.Empty(await Sync(host, minutes: null));
+    }
+
+    [Fact]
+    public async Task ChangedPlaytimeTriggersAWriteWhileUnchangedOrManuallyOverriddenTimeDoesNot()
+    {
+        using var host = new EndpointHost();
+        var game = StoredGame();
+        EndpointHost.Find(host.Games, game);
+        Assert.Empty(await Sync(host, 600));
+        Assert.Single(await Sync(host, 700));
+        game.ManualPlaytimeMinutes = new() { [Alice] = 600 };
+        Assert.Empty(await Sync(host, 700));
+    }
+
+    [Fact]
+    public async Task ImportSkipsGamesOutsideTheRequestedSelection()
+    {
+        using var host = new EndpointHost();
+        Assert.Empty(await Sync(host, 100, selected: [440]));
+        Assert.Single(host.SteamRequests);
+    }
+
+    private static async Task<List<UpdateOneModel<GameDetails>>> Sync(EndpointHost host, int? minutes,
+        bool refresh = false, List<int>? selected = null)
+    {
+        host.SteamResponse = uri => new HttpResponseMessage
         {
-            Appid = 220,
-            OwnedBy = new OwnedBy { SteamId = [Alice] },
-            PlaytimeByUser = new Dictionary<string, UserPlaytimeData>
-            {
-                [Alice] = new() { PlaytimeForever = 600 }
-            }
+            Content = uri.AbsolutePath.EndsWith("/appdetails", StringComparison.Ordinal)
+                ? new StringContent("""{"220":{"success":true,"data":{"name":"Updated title","steam_appid":220}}}""")
+                : JsonContent.Create(new { response = new
+                    { game_count = 1, games = new[] { new { appid = 220, playtime_forever = minutes } } } })
         };
-
-        var changed = GameOwnershipMerge.ApplyOwnership(
-            game, 220,
-            new Dictionary<string, List<int>> { [Bob] = [220] },
-            new Dictionary<string, Dictionary<int, UserPlaytimeData>>
-            {
-                [Bob] = new() { [220] = new UserPlaytimeData { PlaytimeForever = 5 } }
-            });
-
-        Assert.True(changed);
-        Assert.Equal([Alice, Bob], game.OwnedBy!.SteamId);
-        Assert.Equal(600, game.PlaytimeByUser![Alice].PlaytimeForever);
-    }
-
-    [Fact]
-    public void SteamSyncAddsAStoreForAnExistingLinkedOwnerOnlyOnce()
-    {
-        var game = new GameDetails
-        {
-            Appid = 220,
-            OwnedBy = new OwnedBy { SteamId = [Alice, Bob], LibraryOwners = [new(Alice, "Steam")] },
-            OwnerLinks = [new(Bob, "Epic")]
-        };
-        var steam = new Dictionary<string, List<int>> { [Bob] = [220] };
-        var times = new Dictionary<string, Dictionary<int, UserPlaytimeData>>();
-
-        var refreshed = GameOwnershipMerge.PreserveLocalState(new GameDetails { Appid = 220 }, game);
-        Assert.True(GameOwnershipMerge.ApplyOwnership(refreshed, 220, steam, times));
-        Assert.False(GameOwnershipMerge.ApplyOwnership(refreshed, 220, steam, times));
-        Assert.Equal([Alice, Bob], refreshed.OwnedBy!.SteamId);
-        var platforms = GameOwnershipMerge.Platforms([refreshed]);
-        Assert.Equal(["Steam"], platforms[Alice]);
-        Assert.Equal(["Epic", "Steam"], platforms[Bob]);
-    }
-
-    [Fact]
-    public void UsersWhoDoNotOwnTheGameAreNotAdded()
-    {
-        var game = new GameDetails { Appid = 220 };
-
-        var changed = GameOwnershipMerge.ApplyOwnership(
-            game, 220,
-            new Dictionary<string, List<int>> { [Alice] = [440, 570] },
-            new Dictionary<string, Dictionary<int, UserPlaytimeData>>());
-
-        Assert.False(changed);
-        Assert.Empty(game.OwnedBy!.SteamId!);
-    }
-
-    /// <summary>
-    /// The old code flagged every game as changed on every run, rewriting the whole
-    /// collection each time even when nothing had actually moved.
-    /// </summary>
-    [Fact]
-    public void UnchangedPlaytimeIsNotReportedAsAChange()
-    {
-        var game = StoredGameOwnedByBoth();
-
-        var changed = GameOwnershipMerge.ApplyOwnership(
-            game, 220,
-            new Dictionary<string, List<int>> { [Alice] = [220] },
-            new Dictionary<string, Dictionary<int, UserPlaytimeData>>
-            {
-                [Alice] = new() { [220] = new UserPlaytimeData { PlaytimeForever = 600, RtimeLastPlayed = 1700000000 } }
-            });
-
-        Assert.False(changed);
-    }
-
-    [Fact]
-    public void IncreasedPlaytimeIsReportedAsAChange()
-    {
-        var game = StoredGameOwnedByBoth();
-
-        var changed = GameOwnershipMerge.ApplyOwnership(
-            game, 220,
-            new Dictionary<string, List<int>> { [Alice] = [220] },
-            new Dictionary<string, Dictionary<int, UserPlaytimeData>>
-            {
-                [Alice] = new() { [220] = new UserPlaytimeData { PlaytimeForever = 700, RtimeLastPlayed = 1700000001 } }
-            });
-
-        Assert.True(changed);
-        Assert.Equal(700, game.PlaytimeByUser![Alice].PlaytimeForever);
-    }
-
-    [Fact]
-    public void HandlesGamesWithNoOwnershipRecordedYet()
-    {
-        var game = new GameDetails { Appid = 220, OwnedBy = null, PlaytimeByUser = null };
-
-        var changed = GameOwnershipMerge.ApplyOwnership(
-            game, 220,
-            new Dictionary<string, List<int>> { [Alice] = [220] },
-            new Dictionary<string, Dictionary<int, UserPlaytimeData>>
-            {
-                [Alice] = new() { [220] = new UserPlaytimeData { PlaytimeForever = 10 } }
-            });
-
-        Assert.True(changed);
-        Assert.Equal([Alice], game.OwnedBy!.SteamId);
-        Assert.Equal(10, game.PlaytimeByUser![Alice].PlaytimeForever);
+        var writes = new List<UpdateOneModel<GameDetails>>();
+        host.Games.Setup(games => games.BulkWriteAsync(It.IsAny<IEnumerable<WriteModel<GameDetails>>>(),
+                It.IsAny<BulkWriteOptions>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<WriteModel<GameDetails>>, BulkWriteOptions, CancellationToken>(
+                (models, _, _) => writes.AddRange(models.Cast<UpdateOneModel<GameDetails>>()))
+            .ReturnsAsync(new BulkWriteResult<GameDetails>.Acknowledged(1, 1, 0, 0, 1, [], []));
+        await using var scope = host.Services.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<SteamLibrarySync>();
+        var result = await service.UpdateOwnedGamesAsync(Alice, refresh, selected, "test");
+        Assert.Empty(result.FailedLibraries);
+        Assert.Empty(result.FailedToFetchGameDetails);
+        return writes;
     }
 }

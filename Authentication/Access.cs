@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
+using NerdHub.Services;
 
 namespace NerdHub.Authentication;
 
@@ -68,13 +69,16 @@ public static class Access
                     return Task.CompletedTask;
                 };
                 // Opaque, non-credential scope for browser drafts. Cookie renewal retains it.
-                options.Events.OnSigningIn = context =>
+                options.Events.OnSigningIn = async context =>
                 {
                     context.Properties.Items["sessionId"] = Guid.NewGuid().ToString("N");
                     // Authentik file prompts may contain an entire data URI. Never
                     // carry those bytes in the browser authentication cookie.
-                    if (context.Principal != null) FilterPictures(context.Principal);
-                    return Task.CompletedTask;
+                    if (context.Principal == null) return;
+                    FilterPictures(context.Principal);
+                    if (oidcEnabled && !string.IsNullOrWhiteSpace(context.Principal.FindFirstValue("sub")))
+                        await context.HttpContext.RequestServices.GetRequiredService<MemberDirectory>()
+                            .Remember(context.Principal, context.HttpContext.RequestAborted);
                 };
                 options.Events.OnValidatePrincipal = context =>
                 {

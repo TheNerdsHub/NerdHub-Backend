@@ -12,8 +12,10 @@ namespace NerdHub.Models
         public List<string> PartialLibraries { get; set; } = [];
         public List<string> FailedLibraries { get; set; } = [];
 
-        public List<int> FailedToFetchGameDetails { get; set; } = new List<int>();
-        public List<int> SkippedNotInUpdateList { get; set; } = new List<int>();
-        public List<int> SkippedDueToBlacklist { get; set; } = new List<int>();
+        // Retry all failed metadata requests. Only explicit per-app negatives qualify for bulk review.
+        public List<int> FailedToFetchGameDetails { get; set; } = [];
+        public List<int> StoreLookupFailures { get; set; } = [];
+        public List<int> SkippedNotInUpdateList { get; set; } = [];
+        public List<int> SkippedDueToBlacklist { get; set; } = [];
     }
 }

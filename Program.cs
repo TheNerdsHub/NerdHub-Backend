@@ -147,7 +147,14 @@ builder.Services.AddHostedService<PriceAlertWorker>();
 // Register UserMappingService
 builder.Services.AddScoped<UserMappingService>();
 builder.Services.AddScoped<AccountConnections>();
+builder.Services.AddScoped<ProfileAssignments>();
+builder.Services.AddScoped<MemberDirectory>();
+builder.Services.AddScoped<AuthentikDirectory>();
+builder.Services.AddHttpClient("authentik", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+    .RemoveAllLoggers();
 builder.Services.AddScoped<QuoteNames>();
+builder.Services.AddSingleton<QuoteOrderCache>();
 builder.Services.AddScoped<DailySelection>();
 // Registered explicitly rather than relying on the container honouring an optional
 // constructor parameter — the singleton is created lazily, so a resolution failure would
@@ -157,7 +164,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 // Register ProgressTracker
 builder.Services.AddSingleton<IProgressTracker, ProgressTracker>();
 
-// Creates the partial unique index that enforces Steam app id uniqueness now that it is
+// Creates the sparse unique index that enforces Steam app id uniqueness now that it is
 // no longer the primary key. Startup fails loudly if this cannot be established.
 builder.Services.AddHostedService<MongoIndexInitializer>();
 
@@ -170,11 +177,11 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
     {
-        // Get CORS origins from environment variable, fallback to default dev origins
+        // The local SvelteKit server uses Vite's default port.
         var corsOrigins = builder.Configuration["Cors:Origins"];
-        var allowedOrigins = !string.IsNullOrEmpty(corsOrigins) 
-            ? corsOrigins.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(o => o.Trim()).ToArray()
-            : new[] { "http://localhost:3000", "http://localhost:5173" };
+        string[] allowedOrigins = !string.IsNullOrWhiteSpace(corsOrigins)
+            ? corsOrigins.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            : ["http://localhost:5173"];
             
         policy.WithOrigins(allowedOrigins)
               .AllowAnyHeader()
@@ -189,14 +196,20 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
+// Advertise documentation only when the corresponding routes are mounted.
+var infoEndpoints = new Dictionary<string, string>
+{
+    ["games"] = "/api/catalog",
+    ["quotes"] = "/api/Quotes/page",
+    ["health"] = "/api/Version/health",
+    ["readiness"] = "/api/Version/ready"
+};
 if (app.Environment.IsDevelopment())
 {
-    // OpenAPI document at /openapi/v1.json, interactive reference at /scalar.
-    // Deliberately not mounted at "/" so the service-info endpoint below
-    // behaves identically in every environment.
     app.MapOpenApi();
     app.MapScalarApiReference();
+    infoEndpoints["openapi"] = "/openapi/v1.json";
+    infoEndpoints["reference"] = "/scalar";
 }
 
 app.UseForwardedHeaders();
@@ -233,22 +246,13 @@ app.Use(async (context, next) =>
     await next(context);
 });
 
-// Service info / liveness at the root.
 app.MapGet("/api/info", (IConfiguration configuration) => new
 {
     service = "NerdHub API",
     version = configuration["Version"] ?? "unknown",
     status = "running",
     timestamp = DateTime.UtcNow,
-    endpoints = new
-    {
-        openapi = "/openapi/v1.json",
-        reference = "/scalar",
-        games = "/api/catalog",
-        quotes = "/api/Quotes/page",
-        health = "/api/Version/health",
-        readiness = "/api/Version/ready"
-    }
+    endpoints = infoEndpoints
 }).WithName("GetApiInfo");
 
 app.MapControllers();

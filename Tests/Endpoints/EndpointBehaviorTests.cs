@@ -85,9 +85,51 @@ public sealed class EndpointBehaviorTests : IDisposable
         };
         EndpointHost.Find(_host.Jobs, job);
         using var client = await _host.ClientAsync(Actor.Admin);
-        using var response = await client.PostAsJsonAsync($"/api/update-jobs/{job.Id}/blacklist", new[] { 123, 456 });
+        var id = kind == UpdateJobKind.Libraries ? 123 : 456;
+        using var response = await client.PostAsJsonAsync($"/api/update-jobs/{job.Id}/blacklist", new[] { id });
         Assert.Equal(expected, (int)response.StatusCode);
         _host.Blacklist.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task LibraryRetryIncludesAllFailuresButOnlyExplicitStoreNegativesCanBeBlacklisted()
+    {
+        _host.SteamResponse = uri => new HttpResponseMessage
+        {
+            Content = new StringContent(System.Web.HttpUtility.ParseQueryString(uri.Query)["appids"] switch
+            {
+                null => """{"response":{"game_count":4,"games":[{"appid":101},{"appid":102},{"appid":103},{"appid":104}]}}""",
+                "101" => throw new TimeoutException(),
+                "102" => "{",
+                "103" => """{"999":{"success":false}}""",
+                "104" => """{"104":{"success":false}}""",
+                _ => throw new InvalidOperationException()
+            })
+        };
+        using var client = await _host.ClientAsync(Actor.Admin);
+        using var response = await client.PostAsJsonAsync("/api/Games/update-owned-games", SteamId);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<UpdateOwnedGamesResult>();
+        Assert.NotNull(result);
+        Assert.Equal(4, result.FailedGamesCount);
+        Assert.Equal([101, 102, 103, 104], result.FailedToFetchGameDetails);
+        Assert.Equal([104], result.StoreLookupFailures);
+
+        var job = new UpdateJob
+        {
+            Kind = UpdateJobKind.Libraries, SteamIds = SteamId, Progress = new() { Progress = 100, Phase = "Failed" },
+            ResultJson = await response.Content.ReadAsStringAsync()
+        };
+        Assert.Equal(result.FailedToFetchGameDetails, Assert.Single(UpdateRecovery.Plan(job)).AppIds);
+        EndpointHost.Find(_host.Jobs, job);
+        var route = $"/api/update-jobs/{job.Id}/blacklist";
+        using var invalid = await client.PostAsJsonAsync(route, new[] { 101, 104 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        _host.Blacklist.Setup(collection => collection.BulkWriteAsync(It.IsAny<IEnumerable<WriteModel<BlacklistedAppId>>>(),
+            It.IsAny<BulkWriteOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BulkWriteResult<BlacklistedAppId>.Acknowledged(1, 1, 0, 0, 0, [], []));
+        using var valid = await client.PostAsJsonAsync(route, new[] { 104 });
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
     }
 
     [Theory]

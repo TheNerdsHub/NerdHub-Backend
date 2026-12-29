@@ -12,35 +12,50 @@ public static class QuoteGrouping
 {
     public static List<QuotePlacement> Order(IEnumerable<QuoteHeader> headers, QuoteQuery query, QuoteLabels labels)
     {
-        var selected = labels.Speakers(query.Persons.Select(person => person.Trim()));
-        var rows = headers.Select(header => header with
-        {
-            Persons = labels.Speakers(header.Persons),
-            Submitter = labels.Logger(header.DiscordUserId, header.Submitter)
-        });
+        string Logger(QuoteHeader row) => labels.Logger(row.DiscordUserId, row.Submitter);
+        string? FirstSpeaker(QuoteHeader row) => row.Persons.Count == 0 ? null : labels.Speaker(row.Persons[0]);
         var sorted = query.Sort switch
         {
-            "submitter" => rows.OrderBy(row => row.Submitter, StringComparer.OrdinalIgnoreCase),
-            "quotedPersons" => rows.OrderBy(row => row.Persons.FirstOrDefault(), StringComparer.OrdinalIgnoreCase),
-            _ => rows.OrderBy(row => row.Timestamp)
+            "submitter" => headers.OrderBy(Logger, StringComparer.OrdinalIgnoreCase),
+            "quotedPersons" => headers.OrderBy(FirstSpeaker, StringComparer.OrdinalIgnoreCase),
+            _ => headers.OrderBy(row => row.Timestamp)
         };
         var ordered = sorted.ThenBy(row => row.Id, StringComparer.Ordinal);
         var entries = query.Descending ? ordered.Reverse() : ordered.AsEnumerable();
         if (query.GroupBy is null) return entries.Select(row => new QuotePlacement(row.Id, null)).ToList();
 
-        IEnumerable<string> Groups(QuoteHeader row) => query.GroupBy switch
+        IEnumerable<(string Label, string Id)> Placements()
         {
-            "channel" => [string.IsNullOrEmpty(row.Channel) ? "Unknown Channel" : row.Channel],
-            "submitter" => [string.IsNullOrEmpty(row.Submitter) ? "Unknown" : row.Submitter],
-            _ when row.Persons.Count == 0 => ["Unknown"],
-            _ when selected.Count == 0 => row.Persons,
-            _ => row.Persons.Where(name => selected.Contains(name, StringComparer.OrdinalIgnoreCase))
-        };
+            var selected = query.Persons.Select(name => labels.Speaker(name.Trim())).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in entries)
+            {
+                if (query.GroupBy == "channel")
+                    yield return (string.IsNullOrEmpty(row.Channel) ? "Unknown Channel" : row.Channel, row.Id);
+                else if (query.GroupBy == "submitter")
+                {
+                    var logger = Logger(row);
+                    yield return (string.IsNullOrEmpty(logger) ? "Unknown" : logger, row.Id);
+                }
+                else if (row.Persons.Count == 0)
+                    yield return ("Unknown", row.Id);
+                else
+                {
+                    // Reuse one set to collapse aliases in each conversation.
+                    seen.Clear();
+                    foreach (var original in row.Persons)
+                    {
+                        var name = labels.Speaker(original);
+                        if ((selected.Count == 0 || selected.Contains(name)) && seen.Add(name))
+                            yield return (name, row.Id);
+                    }
+                }
+            }
+        }
 
         // GroupBy preserves both the first appearance of each group and the order within
         // it. A conversation appears once per participating speaker, once in the total.
-        var groups = entries.SelectMany(row => Groups(row).Select(label => (label, row.Id)))
-            .GroupBy(item => item.label, StringComparer.OrdinalIgnoreCase);
+        var groups = Placements().GroupBy(item => item.Label, item => item.Id, StringComparer.OrdinalIgnoreCase);
         if (query.Sort == QuoteQuery.SortByQuoteCount)
             groups = (query.Descending ? groups.OrderByDescending(group => group.Count()) : groups.OrderBy(group => group.Count()))
                 .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
@@ -52,7 +67,7 @@ public static class QuoteGrouping
         return groups.SelectMany(group =>
         {
             var info = new QuoteGroup(group.Key, group.Count());
-            return group.Select(item => new QuotePlacement(item.Id, info));
+            return group.Select(id => new QuotePlacement(id, info));
         }).ToList();
     }
 }

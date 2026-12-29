@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using NerdHub.Services;
 
 namespace NerdHub.Tests;
@@ -89,15 +90,85 @@ public class SteamRateLimiterTests
     }
 
     [Fact]
-    public async Task AppliesTheInterRequestDelay()
+    public async Task ConcurrentStartsAreSpacedEvenWhenAllThreeSlotsAreFree()
     {
-        var limiter = new SteamRateLimiter(1, TimeSpan.FromMilliseconds(80));
+        var interval = TimeSpan.FromMilliseconds(80);
+        using var limiter = new SteamRateLimiter(3, interval);
+        var elapsed = Stopwatch.StartNew();
+        var first = limiter.AcquireAsync();
+        Assert.True(first.IsCompletedSuccessfully);
+        using var firstLease = await first;
 
-        var sw = Stopwatch.StartNew();
-        using var lease = await limiter.AcquireAsync();
-        sw.Stop();
+        var second = limiter.AcquireAsync();
+        var third = limiter.AcquireAsync();
+        using var secondLease = await second.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(elapsed.Elapsed >= interval);
+        using var thirdLease = await third.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(elapsed.Elapsed >= interval * 2);
+    }
 
-        Assert.True(sw.ElapsedMilliseconds >= 60,
-            $"Expected the pacing delay to be applied, waited only {sw.ElapsedMilliseconds}ms.");
+    [Fact]
+    public async Task ASlowRequestAlreadyCoversTheDelayBeforeTheNextStart()
+    {
+        using var limiter = new SteamRateLimiter(1, TimeSpan.FromMilliseconds(40));
+        using (await limiter.AcquireAsync()) await Task.Delay(60);
+
+        var next = limiter.AcquireAsync();
+        Assert.True(next.IsCompletedSuccessfully);
+        (await next).Dispose();
+    }
+
+    [Fact]
+    public async Task CancellationWhileWaitingForTheTimerGateOrSlotReturnsAllReservations()
+    {
+        using var limiter = new SteamRateLimiter(3, TimeSpan.FromMilliseconds(150));
+        using var first = await limiter.AcquireAsync();
+        using var timer = new CancellationTokenSource();
+        using var gate = new CancellationTokenSource();
+        using var slot = new CancellationTokenSource();
+        var waitingOnTimer = limiter.AcquireAsync(timer.Token);
+        var waitingOnGate = limiter.AcquireAsync(gate.Token);
+        var waitingOnSlot = limiter.AcquireAsync(slot.Token);
+        slot.Cancel();
+        gate.Cancel();
+        timer.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waitingOnSlot);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waitingOnGate);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waitingOnTimer);
+
+        using var second = await limiter.AcquireAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        using var third = await limiter.AcquireAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task AZeroRetryAfterStillObservesTheSharedStartInterval()
+    {
+        var interval = TimeSpan.FromMilliseconds(80);
+        using var limiter = new SteamRateLimiter(1, interval);
+        var steam = new SteamHttp(limiter, new ProgressTracker(TimeProvider.System));
+        var handler = new RetryOnceHandler();
+        using var client = new HttpClient(handler);
+
+        var elapsed = Stopwatch.StartNew();
+        var body = await steam.GetAsync(client, "https://steam.invalid/", null, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("ok", body);
+        Assert.Equal(2, handler.Attempts);
+        Assert.True(elapsed.Elapsed >= interval);
+    }
+
+    private sealed class RetryOnceHandler : HttpMessageHandler
+    {
+        public int Attempts { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (++Attempts == 1)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Headers = { RetryAfter = new(TimeSpan.Zero) }
+                });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") });
+        }
     }
 }

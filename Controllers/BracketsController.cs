@@ -154,10 +154,13 @@ public sealed class BracketsController(IMongoClient client, TimeProvider clock, 
         return result.MatchedCount == 0 ? Stale() : Ok(Detail(bracket));
     }
 
-    // Open installations have no account identity. Scope picks to this browser.
-    private string SheetId(string id)
+    private string? MemberId => User.FindFirstValue("sub") == null ? null : MemberKey.For(User, settings);
+
+    private string SheetId(string id, string? member)
     {
-        if (User.FindFirstValue("sub") is { } subject) return $"{id}:user:{subject}";
+        if (member != null) return $"{id}:member:{member}";
+
+        // Open installations have no account identity. Scope picks to this browser.
         const string cookie = "NerdHub.Picks";
         if (!Guid.TryParseExact(Request.Cookies[cookie], "N", out var browser))
         {
@@ -181,15 +184,14 @@ public sealed class BracketsController(IMongoClient client, TimeProvider clock, 
             return Conflict("Standings are available after the pick deadline.");
         var prefix = id + ":";
         var sheets = await _picks.Find(p => p.Id.StartsWith(prefix)).ToListAsync(ct);
-        return Ok(BracketDraw.Score(bracket, sheets, SheetId(id)));
+        return Ok(BracketDraw.Score(bracket, sheets, SheetId(id, MemberId)));
     }
 
-    private async Task<string> PlayerLabel(CancellationToken ct)
+    private async Task<string> PlayerLabel(string? memberId, CancellationToken ct)
     {
-        if (User.FindFirstValue("sub") != null)
+        if (memberId != null)
         {
-            var key = MemberKey.For(User, settings);
-            var profile = await _profiles.Find(member => member.Id == key).FirstOrDefaultAsync(ct);
+            var profile = await _profiles.Find(member => member.Id == memberId).FirstOrDefaultAsync(ct);
             if (!string.IsNullOrWhiteSpace(profile?.DisplayName)) return profile.DisplayName;
         }
         // Never send subjects, email addresses or browser identifiers to fellow players.
@@ -208,7 +210,20 @@ public sealed class BracketsController(IMongoClient client, TimeProvider clock, 
     {
         var bracket = await GetBracket(id, null, ct);
         if (bracket == null || bracket.Teams.Length == 0) return NotFound();
-        var key = SheetId(id);
+        var member = MemberId;
+        if (member != null)
+        {
+            // A subject alone cannot establish ownership. Pause the whole bracket's
+            // member picks until the operator verifies the original issuer. Looking
+            // up a specific subject would reveal whether it had participated.
+            var legacy = id + ":user:";
+            if (await _picks.Find(p => p.Id.StartsWith(legacy)).Project(p => p.Id).FirstOrDefaultAsync(ct) != null)
+            {
+                if (choice != null) return Conflict("Picks are paused until an administrator verifies earlier entries.");
+                return Ok(new { migrationPending = true, revision = 0, matches = Array.Empty<BracketMatch>() });
+            }
+        }
+        var key = SheetId(id, member);
         var sheet = await _picks.Find(p => p.Id == key).FirstOrDefaultAsync(ct)
             ?? new BracketPicks { Id = key, Winners = new string?[bracket.Size - 1] };
         if (choice != null)
@@ -219,7 +234,7 @@ public sealed class BracketsController(IMongoClient client, TimeProvider clock, 
                 return BadRequest("Choose one of the two teams in your matchup.");
 
             if (bracket.PickDeadline.HasValue && sheet.DisplayName == null)
-                sheet.DisplayName = await PlayerLabel(ct);
+                sheet.DisplayName = await PlayerLabel(member, ct);
             if (bracket.PickDeadline <= Now) return Conflict("Picks are closed for this bracket.");
             sheet.Winners = winners;
             sheet.Revision++;

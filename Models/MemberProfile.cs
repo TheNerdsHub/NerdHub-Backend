@@ -48,4 +48,5 @@ public sealed record LinkedAccounts(string? SteamId, string Username, string? Di
     public LinkedSteamAccount[]? SteamAccounts { get; init; }
 }
 
-public sealed record LinkedSteamAccount(string SteamId, string Username);
+public sealed record LinkedSteamAccount(string SteamId, string Username,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Nickname = null);

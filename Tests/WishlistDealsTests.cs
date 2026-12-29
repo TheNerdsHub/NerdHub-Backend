@@ -122,6 +122,42 @@ public class WishlistDealsTests
     }
 
     [Fact]
+    public void AnotherNativeModeCanConfirmCrossplayThroughBothStoreAliases()
+    {
+        var game = Game();
+        game.PartyPlay = game.PartyPlay! with
+        {
+            Stores = ["Steam"],
+            AdditionalModes = [new(2, 3, false, "lan") { Stores = ["Steam Store", "GOG.com"] }]
+        };
+        Assert.Equal("GOG", Assert.Single(Check(Watch, game).Inbox).Store);
+    }
+
+    [Fact]
+    public void SeparateNativeModesAndModOnlyCrossplayCannotQualifyASeller()
+    {
+        var game = Game();
+        game.PartyPlay = new(2, 4, false, new(6, false) { Stores = ["Steam", "GOG"] })
+        {
+            Stores = ["Steam", "Epic"],
+            AdditionalModes = [new(2, 3, false, "online") { Stores = ["Epic", "GOG"] }]
+        };
+        Assert.False(WishlistDeals.Offers(game, Region, Now, Platforms).Single(row => row.Offer.Store == "GOG").Compatible);
+        Assert.Equal("Steam", Assert.Single(Check(Watch, game).Inbox).Store);
+    }
+
+    [Fact]
+    public void NativeSteamOfferStaysEligibleWithoutAnyRegistryEntries()
+    {
+        var empty = new PlatformMap([]);
+        var offers = WishlistDeals.Offers(Game(), Region, Now, empty);
+        Assert.Equal("steam", Assert.Single(offers, row => row.Compatible).Offer.StoreId);
+        var saved = PriceAlerts.Evaluate(Watch,
+            new() { [42] = new(42, "Test", true, ["Player"], Now, offers) }, Now, Region, empty);
+        Assert.Equal("Steam", Assert.Single(saved.Inbox).Store);
+    }
+
+    [Fact]
     public void AnObservationTimeChangeDoesNotNotifyTwice()
     {
         var game = Game();

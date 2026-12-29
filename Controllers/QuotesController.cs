@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Text;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using NerdHub.Authentication;
 using MongoDB.Bson;
@@ -21,6 +22,7 @@ namespace NerdHub.Controllers
         private readonly ILogger<QuotesController> _logger;
         private readonly IMemoryCache _cache;
         private readonly QuoteNames _names;
+        private readonly QuoteOrderCache _orders;
         private readonly DailySelection _daily;
 
         // The website searches the entire installation unless a server is selected.
@@ -50,11 +52,12 @@ namespace NerdHub.Controllers
                 new StringOrRegularExpression(new BsonRegularExpression(@"\A" + Regex.Escape(person.Trim()) + @"\z", "i"))));
 
         public QuotesController(IMongoClient client, ILogger<QuotesController> logger, IMemoryCache cache, QuoteNames names,
-            DailySelection daily)
+            QuoteOrderCache orders, DailySelection daily)
         {
             _logger = logger;
             _cache = cache;
             _names = names;
+            _orders = orders;
             _daily = daily;
             var database = client.GetDatabase("NH-Quotes");
             _quotes = database.GetCollection<Quote>("quotes");
@@ -159,8 +162,21 @@ namespace NerdHub.Controllers
                 (query.Sort == "quotedPersons" && names.HasAliases))
             {
                 var all = ReferenceEquals(filter, archive);
-                var headers = all ? await Headers(guild, archived, cancellationToken) : await ReadHeaders(filter, cancellationToken);
-                var order = QuoteGrouping.Order(headers, query, names);
+                // Header eviction can happen before the next local write. An order
+                // built from old headers must not outlive the snapshot it describes.
+                var snapshot = all ? await Headers(guild, archived, cancellationToken) : null;
+                var revision = snapshot?.Revision ?? CurrentRevision;
+                var session = Access.IsBot(User) ? null :
+                    (await HttpContext.AuthenticateAsync()).Properties?.GetString("sessionId");
+                var key = QuoteOrderCache.Key(User, session, snapshot?.Id ?? revision, archived, query, names);
+                var result = _orders.Get(key);
+                if (result == null)
+                {
+                    var headers = snapshot?.Items ?? await ReadHeaders(filter, cancellationToken);
+                    result = new(headers.Count, QuoteGrouping.Order(headers, query, names));
+                    if (_cache.Get<Guid>(FilterRevision) == revision) _orders.Store(key, result);
+                }
+                var (total, order) = result;
                 var window = order.Skip(skip).Take(QuoteQuery.PageSize).ToList();
                 var selected = window.Count == 0 ? [] : await _quotes
                     .Find(filter & filters.In(q => q.Id, window.Select(item => item.Id))).ToListAsync(cancellationToken);
@@ -168,8 +184,8 @@ namespace NerdHub.Controllers
                 var items = window.Where(item => byId.ContainsKey(item.Id))
                     .Select(item => names.Display(byId[item.Id], item.Group)).ToList();
                 var includeTotal = query.IncludeTotal || (skip > 0 && window.Count == 0);
-                return new QuotePage(items, includeTotal ? headers.Count : null, order.Count > (long)skip + window.Count,
-                    !includeTotal ? null : all ? headers.Count : await _quotes.CountDocumentsAsync(archive, cancellationToken: cancellationToken),
+                return new QuotePage(items, includeTotal ? total : null, order.Count > (long)skip + window.Count,
+                    !includeTotal ? null : all ? total : await _quotes.CountDocumentsAsync(archive, cancellationToken: cancellationToken),
                     includeTotal ? order.Count : null);
             }
 
@@ -220,11 +236,12 @@ namespace NerdHub.Controllers
             QuoteFilters(guildId, true, cancellationToken);
 
         internal const string FilterRevision = "quote-filter-revision";
+        private Guid CurrentRevision => _cache.GetOrCreate(FilterRevision, _ => Guid.NewGuid());
 
         private async Task<IActionResult> QuoteFilters(string? guildId, bool archived, CancellationToken cancellationToken)
         {
             if (Resolve(guildId, out var guild) is { } invalid) return invalid;
-            var headers = await Headers(guild, archived, cancellationToken);
+            var headers = (await Headers(guild, archived, cancellationToken)).Items;
             var names = await _names.Load(cancellationToken);
             static string[] Distinct(IEnumerable<string> labels) => labels.Where(label => !string.IsNullOrEmpty(label))
                 .Distinct().Order(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -240,19 +257,22 @@ namespace NerdHub.Controllers
             _quotes.Find(scope).Project(q => new QuoteHeader(q.Id!, q.Timestamp, q.QuotedPersons,
                 q.Submitter, q.DiscordUserId, q.ChannelName)).ToListAsync(token);
 
-        private sealed record CachedHeaders(Guid Revision, List<QuoteHeader> Items);
+        private sealed record CachedHeaders(Guid Revision, List<QuoteHeader> Items)
+        {
+            public Guid Id { get; } = Guid.NewGuid();
+        }
 
-        private async Task<List<QuoteHeader>> Headers(string? guild, bool archived, CancellationToken token)
+        private async Task<CachedHeaders> Headers(string? guild, bool archived, CancellationToken token)
         {
             // Share one lightweight projection between filters and the unfiltered grid.
             // A bulk edit can span servers. Invalidate all scopes, including in-flight reads.
             var key = ("quote-headers", guild, archived);
-            var revision = _cache.GetOrCreate(FilterRevision, _ => Guid.NewGuid());
-            if (_cache.TryGetValue<CachedHeaders>(key, out var cached) && cached?.Revision == revision) return cached.Items;
-            var headers = await ReadHeaders(Visible(guild, archived), token);
-            if (headers.Count > 0 && _cache.Get<Guid>(FilterRevision) == revision)
-                _cache.Set(key, new CachedHeaders(revision, headers), TimeSpan.FromMinutes(5));
-            return headers;
+            var revision = CurrentRevision;
+            if (_cache.TryGetValue<CachedHeaders>(key, out var cached) && cached?.Revision == revision) return cached;
+            var snapshot = new CachedHeaders(revision, await ReadHeaders(Visible(guild, archived), token));
+            if (snapshot.Items.Count > 0 && _cache.Get<Guid>(FilterRevision) == revision)
+                _cache.Set(key, snapshot, TimeSpan.FromMinutes(5));
+            return snapshot;
         }
 
         [Authorize(Policy = Access.MemberOrBot)]

@@ -31,8 +31,43 @@ public sealed class LibraryReconciliation(IMongoClient client)
             .Include(game => game.PlatformName).Include(game => game.OwnedBy)).ToListAsync(token)).ToArray();
     }
 
-    internal static bool SteamCopy(GameDetails game, string owner) => game.Appid > 0 &&
-        GameOwnershipMerge.LibraryLinks(game).Any(link => link.SteamId == owner && GameOwnershipMerge.IsSteam(link));
+    // Index each snapshot once. A merged edition can carry several links for the same account.
+    internal static Dictionary<string, Dictionary<ObjectId, int>> SteamCopies(
+        IEnumerable<GameDetails> games, IEnumerable<string> accounts)
+    {
+        var copies = accounts.ToDictionary(account => account, _ => new Dictionary<ObjectId, int>());
+        foreach (var game in games)
+        {
+            if (game.Appid is not > 0) continue;
+            foreach (var link in GameOwnershipMerge.LibraryLinks(game))
+                if (link.SteamId is not null && copies.TryGetValue(link.SteamId, out var owned) &&
+                    GameOwnershipMerge.IsSteam(link))
+                    owned[game.Id] = game.Appid.Value;
+        }
+        return copies;
+    }
+
+    internal static (string Status, ObjectId[] Added, ObjectId[] Missing) SteamChanges(string status,
+        HashSet<int> seen, Dictionary<ObjectId, int> before, Dictionary<ObjectId, int> after,
+        IReadOnlySet<int> blacklist, IReadOnlySet<int> failed)
+    {
+        if (status is "Failed" or "Private" or "Empty") return (status, [], []);
+
+        var saved = 0;
+        var added = new List<ObjectId>();
+        foreach (var (id, appId) in after)
+        {
+            if (!seen.Contains(appId) || blacklist.Contains(appId)) continue;
+            saved++;
+            if (!before.ContainsKey(id)) added.Add(id);
+        }
+        if (saved != seen.Count(id => !blacklist.Contains(id)) || seen.Any(failed.Contains)) status = "Partial";
+        var missing = status == "Complete"
+            ? before.Where(item => !seen.Contains(item.Value) && !blacklist.Contains(item.Value))
+                .Select(item => item.Key).ToArray()
+            : [];
+        return (status, added.ToArray(), missing);
+    }
 
     internal static LibraryReview Next(LibraryReview? prior, string owner, string source, DateTime at,
         string status, IEnumerable<ObjectId> added, IEnumerable<ObjectId> missing)

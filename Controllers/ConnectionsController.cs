@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -10,7 +9,8 @@ namespace NerdHub.Controllers;
 
 [ApiController, Authorize, Route("api/profile/connections")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class ConnectionsController(AccountConnections accounts, UserMappingService users, IConfiguration settings, PriceAlerts alerts)
+public sealed class ConnectionsController(AccountConnections accounts, UserMappingService users, IConfiguration settings,
+    PriceAlerts alerts, ProfileAssignments assignments)
     : ControllerBase
 {
     private const string Stale = "These links changed. Refresh before trying again.";
@@ -38,7 +38,7 @@ public sealed class ConnectionsController(AccountConnections accounts, UserMappi
                 var rows = await users.GetAllUserMappingsAsync(token);
                 var mapping = AccountConnections.Resolve(rows, change.Provider, change.AccountId);
                 var warning = AccountConnections.Hints.From(User).Mismatch(change.Provider, change.AccountId, mapping);
-                link = new(change.Provider, change.AccountId, now, warning, RandomNumberGenerator.GetHexString(12), now.AddHours(24));
+                link = new(change.Provider, change.AccountId, now, warning);
                 break;
             case "cancel":
             case "disconnect":
@@ -56,7 +56,34 @@ public sealed class ConnectionsController(AccountConnections accounts, UserMappi
     }
 
     [HttpGet("review"), Authorize(Policy = Access.Admin)]
-    public Task<ConnectionQueueItem[]> Reviews(CancellationToken token) => accounts.ReviewQueue(ActorId, token);
+    public Task<ConnectionQueueItem[]> Reviews(CancellationToken token) => accounts.ReviewQueue(token);
+
+    [HttpGet("directory"), Authorize(Policy = Access.Admin)]
+    public async Task<AssignmentDirectory> Directory(CancellationToken token) =>
+        (await assignments.Read(User, token)).Describe();
+
+    [HttpPost("assign"), Authorize(Policy = Access.Admin), RequestSizeLimit(256 * 1024)]
+    public async Task<ActionResult<AssignmentResult>> Assign(AssignmentRequest request, CancellationToken token)
+    {
+        if (!await CurrentSession(request.SessionId)) return Conflict(SessionChanged);
+        if (!request.Confirmed || request.Source is not ("signins" or "authentik") ||
+            request.Assignments is not { Length: > 0 and <= 100 })
+            return BadRequest("Review and confirm up to 100 profile assignments.");
+        var members = new HashSet<string>();
+        var accountsInBatch = new HashSet<string>();
+        foreach (var edit in request.Assignments)
+        {
+            if (edit == null || edit.Revision is < 0 or long.MaxValue ||
+                edit.Providers is not { Length: 1 or 2 } || edit.Providers.Any(name => name is not ("steam" or "discord")) ||
+                edit.Providers.Distinct().Count() != edit.Providers.Length ||
+                edit.Group is not { Length: > 0 } || edit.Group.Any(string.IsNullOrWhiteSpace))
+                return BadRequest("Select a mapped account and at least one available provider.");
+            if (!members.Add(edit.MemberId) || edit.Group.Any(key => !accountsInBatch.Add(key)))
+                return BadRequest("Select each profile and each account group only once.");
+        }
+        try { return await assignments.Assign(User, request, token); }
+        catch (ProfileAssignments.Conflict error) { return Conflict(error.Message); }
+    }
 
     [HttpPost("review"), Authorize(Policy = Access.Admin), RequestSizeLimit(32 * 1024)]
     public async Task<IActionResult> Review(ConnectionReview review, CancellationToken token)
@@ -71,17 +98,14 @@ public sealed class ConnectionsController(AccountConnections accounts, UserMappi
         switch (review.Action)
         {
             case "approve":
-                if (actor == record.Id) return Forbid();
                 if (link.VerifiedAt != null) return Conflict(Stale);
-                var rows = await users.GetAllUserMappingsAsync(token);
-                var mapping = AccountConnections.Resolve(rows, link.Provider, link.AccountId);
-                if (AccountConnections.Blocked(link, record, mapping, rows, accounts.Now) is { } problem)
+                var groups = new AccountConnections.MappingIndex(await users.GetAllUserMappingsAsync(token));
+                var mapping = groups.Find(link);
+                if (AccountConnections.Blocked(link, record, mapping, groups) is { } problem)
                     return Conflict(problem);
                 if (mapping == null || review.Group == null || !mapping.Keys.SequenceEqual(review.Group))
                     return Conflict("The mapped accounts changed. Refresh and review them again.");
-                if (link.Code == null || !string.Equals(link.Code, review.Code?.Trim(), StringComparison.OrdinalIgnoreCase))
-                    return BadRequest("Enter the current code received from the provider account.");
-                link = link with { VerifiedAt = accounts.Now, Code = null, ExpiresAt = null, Group = mapping.Keys };
+                link = link with { VerifiedAt = accounts.Now, Group = mapping.Keys };
                 break;
             case "reject":
             case "revoke":

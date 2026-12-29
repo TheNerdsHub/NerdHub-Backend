@@ -58,7 +58,7 @@ public sealed partial class PriceAlerts
     {
         var link = DiscordConfigured ? await connections.VerifiedDiscord(watch.Member, token) : null;
         if (link == null || link.Revision != edit.DiscordLinkRevision)
-            throw new InvalidDataException("Verify your Discord account in Profile and reload Price Alerts before opting in.");
+            throw new InvalidDataException("Check your Discord link in Profile and reload Price Alerts before opting in.");
         // A new account or re-verification requires fresh consent and never
         // inherits a previous recipient's pending messages or inbox history.
         return watch.Settings.DiscordDm && Matches(watch.Discord, link) &&
