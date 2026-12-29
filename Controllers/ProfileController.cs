@@ -76,8 +76,8 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
         var map = registry.Current;
         var previous = change.Revision == 0 ? null :
             await _profiles.Find(p => p.Id == MemberId).FirstOrDefaultAsync(token);
-        // Existing clients replace all enabled fields. Preserve hidden values, and any fields
-        // enabled after the editor opened, without accepting changes to disabled platforms.
+        // A disabled field keeps its handle, but the member can still withdraw consent
+        // from a draft opened before the platform configuration changed.
         var platforms = PreservedHandles(previous, change, map);
         foreach (var (platform, link) in change.Platforms)
         {
@@ -118,11 +118,23 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
     }
 
     internal static Dictionary<string, PlatformHandle> PreservedHandles(
-        MemberProfile? previous, ProfileEdit change, PlatformMap map) =>
-        previous?.Platforms.Where(pair => map.ById(pair.Key)?.HasRole("profile") != true ||
-            change.PlatformRevision is { } revision && revision != map.Revision && !change.Platforms.ContainsKey(pair.Key))
-            .ToDictionary(pair => pair.Key, pair =>
-                change.ClearHiddenShares ? pair.Value with { Shared = false } : pair.Value) ?? [];
+        MemberProfile? previous, ProfileEdit change, PlatformMap map)
+    {
+        Dictionary<string, PlatformHandle> preserved = [];
+        if (previous == null) return preserved;
+        var registryChanged = change.PlatformRevision is { } revision && revision != map.Revision;
+        foreach (var (key, saved) in previous.Platforms)
+        {
+            var submitted = change.Platforms.TryGetValue(key, out var draft);
+            if (map.ById(key)?.HasRole("profile") == true && (!registryChanged || submitted)) continue;
+            // Re-enabling a field must not republish a cleared or replaced handle.
+            // An unchanged draft or an omitted field keeps its previous visibility.
+            var withdrawn = change.ClearHiddenShares || submitted &&
+                (draft is not { Shared: true } || Clean(draft.Username) != saved.Username || Clean(draft.Url) != saved.Url);
+            preserved[key] = withdrawn ? saved with { Shared = false } : saved;
+        }
+        return preserved;
+    }
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

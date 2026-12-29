@@ -21,7 +21,7 @@ NerdHub keeps two separate choices in **My Profile**. A verified link connects a
 
 The audience is **everyone signed in to this installation**, across Discord servers. Use **Edit Profile** to opt in per platform, review **Member Preview**, then save. Both the username and URL are visible when present. Choose a display name suitable for that audience. Members supply these values themselves.
 
-**Find Members** searches shared profiles by display name. Expand a result to copy a handle or open a link. Clearing the field, unchecking sharing or using **Make All Private** and saving withdraws it from subsequent responses. **Make All Private** also covers disabled platforms. Disabled fields otherwise retain their settings, including visibility if re-enabled. Previously copied handles cannot be recalled.
+**Find Members** searches shared profiles by display name. Expand a result to copy a handle or open a link. Clearing the field, unchecking sharing or using **Make All Private** and saving withdraws it from subsequent responses. **Make All Private** also covers disabled platforms. If a platform is disabled while you edit it, saving preserves its earlier value and makes it private if you changed the value or unchecked sharing. An untouched disabled field retains its visibility when re-enabled. Previously copied handles cannot be recalled.
 
 `GET /api/profile/members?name=player&page=1` returns up to 25 cards and a `hasMore` flag. Each card contains only `displayName` and the enabled, shared platform values. The directory excludes empty profiles, login claims, email, profile keys, account IDs and verification history. Personal profile and review routes require sign-in, including on trusted-network installations. Browser writes also require a CSRF token.
 

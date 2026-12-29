@@ -84,4 +84,28 @@ public class ProfilePrivacyTests
         using var invalid = await member.GetAsync("/api/profile/members?page=-1");
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
+
+    [Theory]
+    [InlineData("Player", "https://example.org", true, true)]
+    [InlineData("Player", "https://example.org", false, false)]
+    [InlineData("Player", null, true, false)]
+    [InlineData("Other", "https://example.org", true, false)]
+    [InlineData(null, null, true, false)]
+    public void DisablingDuringAnEditPreservesTheHandleAndHonorsWithdrawals(
+        string? username, string? url, bool share, bool stillShared)
+    {
+        var saved = new PlatformHandle("Player", "https://example.org") { Shared = true };
+        var member = new MemberProfile("member", 1, "Player", new() { ["discord"] = saved });
+        var disabled = new PlatformMap(Map.Entries.Select(entry =>
+            entry.Id == "discord" ? entry with { ShowOnProfile = false } : entry).ToArray(), 2);
+        var change = new ProfileEdit(1, "Player", new()
+        {
+            ["discord"] = new(username, url) { Shared = share }
+        }) { PlatformRevision = 1 };
+        var kept = ProfileController.PreservedHandles(member, change, disabled);
+        Assert.Equal(saved with { Shared = stillShared }, kept["discord"]);
+        Assert.Equal(stillShared, ProfileController.SharedCard(member with { Platforms = kept }, Map) != null);
+        var alreadyPrivate = member with { Platforms = new() { ["discord"] = saved with { Shared = false } } };
+        Assert.False(ProfileController.PreservedHandles(alreadyPrivate, change, disabled)["discord"].Shared);
+    }
 }
