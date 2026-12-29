@@ -181,16 +181,19 @@ public static class Access
 
     internal static string ReturnPath(string? value)
     {
-        if (string.IsNullOrEmpty(value) || value.Length > 4096 || value.Any(c => c < '!' || c > '~') ||
+        if (string.IsNullOrEmpty(value) || value[0] != '/' || value.Length > 4096 || value.Any(c => c < '!' || c > '~') ||
             !RedirectHttpResult.IsLocalUrl(value) || value.Contains('\\')) return "/";
         // Match real browser routes only. Never send a member to an API endpoint,
         // another login challenge or a path interpreted differently after decoding.
         var path = value.Split('?', '#')[0];
         if (path is "/" or "/games" or "/quotes" or "/wishlists" or "/profile" or "/admin" or "/game-night" or "/brackets")
             return value;
-        var parts = path.Split('/');
-        return parts.Length == 3 && parts[1] is "games" or "brackets" && parts[2].Length > 0 &&
-            parts[2].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? value : "/";
+        // Both detail routes accept MongoDB IDs. Only games also support
+        // numeric Steam app IDs, with the same bounds as the detail loader.
+        if (path.Split('/') is not ["", "games" or "brackets", var id]) return "/";
+        if (id.Length == 24 && id.All(char.IsAsciiHexDigit)) return value;
+        return path.StartsWith("/games/", StringComparison.Ordinal) && id.All(char.IsAsciiDigit) &&
+            int.TryParse(id, out var appId) && appId > 0 ? value : "/";
     }
 
     internal static string? ProfileUrl(string? value) =>
