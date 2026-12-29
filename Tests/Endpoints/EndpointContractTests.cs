@@ -131,6 +131,9 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Quotes/selection/visible", "admin", 200, null },
         { "GET", "/api/Quotes/speakers", "admin", 200, null },
         { "PUT", "/api/Quotes/speakers", "admin", 400, """{"source":"missing","target":"missing","revision":0}""" },
+        { "GET", "/api/Quotes/{id}/speakers", "admin", 404, null },
+        { "POST", "/api/Quotes/{id}/speakers/preview", "admin", 404, """{"revision":0,"aliasRevision":0,"speakers":[]}""" },
+        { "PATCH", "/api/Quotes/{id}/speakers", "admin", 409, """{"revision":0,"token":"stale"}""" },
         { "PUT", "/api/Quotes/archive", "admin", 200, """{"ids":["0123456789abcdef01234567"],"archived":true}""" },
         { "GET", "/api/Quotes/random", "member-bot", 404, null },
         { "GET", "/api/Quotes/daily", "member-bot", 404, null },
@@ -254,6 +257,8 @@ public sealed class EndpointContractTests : IDisposable
     [InlineData("POST", "/api/Quotes", """{"quoteText":"Blocked"}""")]
     [InlineData("PUT", "/api/Quotes/archive", """{"ids":["0123456789abcdef01234567"],"archived":true}""")]
     [InlineData("PUT", "/api/Quotes/speakers", """{"source":"Alex","target":"Alexander","revision":0}""")]
+    [InlineData("POST", "/api/Quotes/0123456789abcdef01234567/speakers/preview", """{"revision":0,"aliasRevision":0,"speakers":[]}""")]
+    [InlineData("PATCH", "/api/Quotes/0123456789abcdef01234567/speakers", """{"revision":0,"token":"stale"}""")]
     [InlineData("DELETE", "/api/Quotes/0123456789abcdef01234567", null)]
     [InlineData("DELETE", "/api/brackets/0123456789abcdef01234567", null)]
     [InlineData("POST", "/api/Games/get-usernames", "[]")]

@@ -3,8 +3,8 @@ using NerdHub.Models;
 
 namespace NerdHub.Services;
 
-// Quote documents keep their original bylines and speakers. Name changes are resolved
-// on read, including for older quotes, later Discord captures and archived entries.
+// Merges resolve names on read across the whole library. A one-quote correction
+// changes the stored speakers without touching these rules or the submitter.
 public sealed class QuoteNames(IMongoClient client, UserMappingService mappings)
 {
     private readonly IMongoCollection<QuoteAliases> _aliases =

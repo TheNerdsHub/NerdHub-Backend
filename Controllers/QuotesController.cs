@@ -219,7 +219,7 @@ namespace NerdHub.Controllers
         public Task<IActionResult> GetArchivedFilters([FromQuery] string? guildId, CancellationToken cancellationToken) =>
             QuoteFilters(guildId, true, cancellationToken);
 
-        private const string FilterRevision = "quote-filter-revision";
+        internal const string FilterRevision = "quote-filter-revision";
 
         private async Task<IActionResult> QuoteFilters(string? guildId, bool archived, CancellationToken cancellationToken)
         {
