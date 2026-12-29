@@ -13,7 +13,8 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Authorize(Policy = Access.AdminOrBot)]
 [Route("api/game-lookup")]
-public sealed class GameLookupController(IMongoClient client, UserMappingService users, GameMerges merges, PartyPlanner planner) : ControllerBase
+public sealed class GameLookupController(IMongoClient client, UserMappingService users, GameMerges merges,
+    PartyPlanner planner, PlatformRegistry platforms) : ControllerBase
 {
     private readonly IMongoCollection<GameDetails> _games = client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
     private static readonly FilterDefinitionBuilder<GameDetails> Games = Builders<GameDetails>.Filter;
@@ -58,8 +59,9 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
     [ProducesResponseType<GameLookupResponse>(200)]
     public async Task<IActionResult> Random([FromQuery] string? genre, [FromQuery] string? platform, CancellationToken token)
     {
-        var query = SteamService.BuildListFilter(new GameListQuery { Genre = genre, Platform = platform });
         var state = await merges.Read(token);
+        var query = await SteamService.BuildListFilter(new GameListQuery { Genre = genre, Platform = platform },
+            _games, platforms.Current, state, token);
         var selected = await merges.Catalog(state).Match(query).Sample(1)
             .Project<GameDetails>(DetailProjection).FirstOrDefaultAsync(token);
         return selected is null ? NotFound() : await DescribeResult(selected, state, token);
@@ -143,8 +145,17 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
         identities.Collapse(game);
         var accounts = (game.OwnedBy?.SteamId ?? []).Distinct(StringComparer.Ordinal)
             .Select(identities.MemberFor).OfType<SteamAccount>();
+        var map = platforms.Current;
+        var systems = game.Platforms?.ToBsonDocument();
+        var labels = map.Entries.Where(entry => entry.System && systems?.GetValue(entry.Id, false).AsBoolean == true)
+            .Select(entry => entry.SystemLabel ?? entry.Name)
+            .Concat((game.Editions ?? []).Select(edition => edition.PlatformName).Prepend(game.PlatformName)
+                .OfType<string>().Where(name => !string.IsNullOrWhiteSpace(name))
+                .Select(name => map.Resolve(name, "platform") is { } entry ? entry.SystemLabel ?? entry.Name : name))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return new(new GameDetailResponse(game, includeOwners: true), accounts.ToDictionary(account => account.SteamId,
-            account => string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname));
+            account => string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname),
+            PlatformLabels: labels);
     }
 }
 
@@ -166,6 +177,7 @@ public sealed class SharedGameLookup
 
 public sealed record GameName(string? Name, int? Appid);
 public sealed record GameLookupResponse(GameDetailResponse? Game = null,
-    Dictionary<string, string>? OwnerLabels = null, GameName[]? Matches = null, bool? HasMore = null);
+    Dictionary<string, string>? OwnerLabels = null, GameName[]? Matches = null, bool? HasMore = null,
+    string[]? PlatformLabels = null);
 public sealed record SharedGameResponse(SteamAccount[] Users, List<string> Unresolved, int PartySize,
     int TargetSize, PartyCandidate[] Games, int Total);

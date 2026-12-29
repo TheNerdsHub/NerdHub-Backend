@@ -3,6 +3,8 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
+using MongoDB.Driver;
+using Moq;
 using NerdHub.Controllers;
 using NerdHub.Models;
 using NerdHub.Services;
@@ -12,6 +14,44 @@ namespace NerdHub.Tests;
 
 public class PlatformTests
 {
+    [Fact]
+    public async Task GameListsAndRandomPicksMatchConfiguredAliasesAndMergedManualCopiesOnly()
+    {
+        using var host = new EndpointHost();
+        host.Games.Setup(collection => collection.DistinctAsync(It.IsAny<FieldDefinition<GameDetails, string>>(),
+            It.IsAny<FilterDefinition<GameDetails>>(), It.IsAny<DistinctOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => EndpointHost.Cursor(["other", "Some-System", "S.S.", "Unmapped"]));
+        var entry = new PlatformEntry("console", "Some System") { Platform = true, Aliases = ["ss"] };
+        var map = new PlatformMap([entry]);
+        var state = new GameMergeState();
+        async Task<BsonDocument> Filter(string label) =>
+            (await SteamService.BuildListFilter(new GameListQuery { Platform = label }, host.Games.Object,
+                map, state, default)).Render(EndpointHost.RenderArgs(host.Games));
+        Assert.Equal(new BsonArray { "Some-System", "S.S." }, (await Filter("SS"))["platformName"]["$in"]);
+        Assert.Equal(new BsonArray { "Unmapped" }, (await Filter("unmapped"))["platformName"]["$in"]);
+        Assert.Empty((await Filter("$unknown"))["platformName"]["$in"].AsBsonArray);
+
+        var alias = ObjectId.GenerateNewId();
+        var root = ObjectId.GenerateNewId();
+        state.Parents.Add(alias.ToString(), root);
+        EndpointHost.Find<GameDetails, ObjectId>(host.Games, alias);
+        Assert.Equal(root, (await Filter("SS"))["$or"][1]["_id"]["$in"][0].AsObjectId);
+    }
+
+    [Fact]
+    public async Task BotLookupUsesSystemLabelsAndDoesNotConfuseSourcesWithPlatforms()
+    {
+        using var host = new EndpointHost();
+        EndpointHost.Find(host.Games, new GameDetails
+        {
+            Appid = 42, Name = "Game", PlatformName = "PC (Windows)", LibrarySource = "Xbox",
+            Platforms = new Platforms { Windows = true, Linux = true }
+        });
+        using var client = await host.ClientAsync(Actor.Bot);
+        var result = await client.GetFromJsonAsync<JsonElement>("/api/game-lookup?appId=42");
+        Assert.Equal(["Windows", "Linux"], result.GetProperty("platformLabels").Deserialize<string[]>()!);
+    }
+
     [Fact]
     public void MigrationRetainsAllLegacyNamesAndAddsTheProfileFields()
     {

@@ -17,11 +17,12 @@ namespace NerdHub.Services
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly SteamStoreRegion _region;
         private readonly GameMerges _merges;
+        private readonly PlatformRegistry _platforms;
         private static readonly JsonSerializerOptions SteamJsonOptions = SteamJson.Options;
 
         public SteamService(IMongoClient client, ILogger<SteamService> logger,
             IProgressTracker progressTracker, IHttpClientFactory httpClientFactory, SteamHttp http,
-            SteamStoreRegion region, GameMerges merges)
+            SteamStoreRegion region, GameMerges merges, PlatformRegistry platforms)
         {
             _logger = logger;
             _progressTracker = progressTracker;
@@ -29,6 +30,7 @@ namespace NerdHub.Services
             _http = http;
             _region = region;
             _merges = merges;
+            _platforms = platforms;
             var database = client.GetDatabase("NH-Games");
             _games = database.GetCollection<GameDetails>("games");
             _blacklistedAppIdsCollection = database.GetCollection<BlacklistedAppId>("appBlacklist");
@@ -245,7 +247,7 @@ namespace NerdHub.Services
             try
             {
                 var state = await _merges.Read(cancellationToken);
-                var filter = BuildListFilter(query);
+                var filter = await BuildListFilter(query, _games, _platforms.Current, state, cancellationToken);
                 if (state.Parents.Count > 0) filter &= state.Roots;
 
                 // Sorted by _id rather than appid. _id is always indexed, whereas an
@@ -278,7 +280,8 @@ namespace NerdHub.Services
             }
         }
 
-        internal static FilterDefinition<GameDetails> BuildListFilter(GameListQuery query)
+        internal static async Task<FilterDefinition<GameDetails>> BuildListFilter(GameListQuery query,
+            IMongoCollection<GameDetails> games, PlatformMap map, GameMergeState state, CancellationToken token)
         {
             var builder = Builders<GameDetails>.Filter;
             var filters = new List<FilterDefinition<GameDetails>>();
@@ -292,16 +295,31 @@ namespace NerdHub.Services
                         new MongoDB.Bson.BsonRegularExpression($"^{System.Text.RegularExpressions.Regex.Escape(query.Genre)}$", "i"))));
             }
 
-            // The Discord bot has always sent these; they were silently ignored.
-            var platformFilter = query.Platform?.ToLowerInvariant() switch
+            if (!string.IsNullOrWhiteSpace(query.Platform))
             {
-                "windows" => builder.Eq(g => g.Platforms!.Windows, true),
-                "mac" => builder.Eq(g => g.Platforms!.Mac, true),
-                "linux" => builder.Eq(g => g.Platforms!.Linux, true),
-                _ => null
-            };
-
-            if (platformFilter is not null) filters.Add(platformFilter);
+                var entry = map.Resolve(query.Platform, "platform") ?? map.Resolve(query.Platform, "system");
+                // Resolve the spellings actually in the library (including punctuation variants).
+                // A free-text unknown can match only the same raw label, never the entire library.
+                using var cursor = await games.DistinctAsync<string>("platformName",
+                    builder.Type("platformName", BsonType.String), cancellationToken: token);
+                var names = (await cursor.ToListAsync(token)).Where(name => entry != null
+                    ? map.Resolve(name, "platform")?.Id == entry.Id
+                    : string.Equals(name, query.Platform.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+                var filter = builder.In(game => game.PlatformName, names);
+                if (entry?.System == true)
+                {
+                    // Only validated registry IDs may form a Steam system field path.
+                    var system = builder.Eq("platforms." + entry.Id, true);
+                    filter = names.Length > 0 ? filter | system : system;
+                }
+                if (state.Parents.Count > 0)
+                {
+                    var alias = builder.In(game => game.Id, state.Parents.Keys.Select(ObjectId.Parse));
+                    var matches = await games.Find(alias & filter).Project(game => game.Id).ToListAsync(token);
+                    if (matches.Count > 0) filter |= builder.In(game => game.Id, matches.Select(state.Root).Distinct());
+                }
+                filters.Add(filter);
+            }
 
             return filters.Count == 0 ? builder.Empty : builder.And(filters);
         }
