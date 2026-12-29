@@ -2,6 +2,8 @@
 
 This repository contains the .NET 10 backend for the NerdHub application. It serves as a RESTful API for managing game data, user information, and application versioning.
 
+The [product backlog and verification record](docs/nerdhub-backlog.md) covers the December 2026 changes, migration guides and remaining live checks.
+
 ## Features
 
 - **Game Management**: Endpoints for fetching and managing game details.
