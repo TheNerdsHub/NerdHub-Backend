@@ -10,7 +10,7 @@ namespace NerdHub.Controllers;
 
 [ApiController, Authorize, Route("api/profile/connections")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class ConnectionsController(AccountConnections accounts, UserMappingService users, IConfiguration settings)
+public sealed class ConnectionsController(AccountConnections accounts, UserMappingService users, IConfiguration settings, PriceAlerts alerts)
     : ControllerBase
 {
     private const string Stale = "These links changed. Refresh before trying again.";
@@ -50,7 +50,9 @@ public sealed class ConnectionsController(AccountConnections accounts, UserMappi
             default: return BadRequest("Unknown account action.");
         }
         var next = AccountConnections.Changed(record, id, Login, now, change.Action, link);
-        return await accounts.Save(next, token) ? NoContent() : Conflict(Stale);
+        if (!await accounts.Save(next, token)) return Conflict(Stale);
+        if (change.Action == "disconnect") await alerts.Detach(next.Id, link, token);
+        return NoContent();
     }
 
     [HttpGet("review"), Authorize(Policy = Access.Admin)]
@@ -88,7 +90,9 @@ public sealed class ConnectionsController(AccountConnections accounts, UserMappi
             default: return BadRequest("Unknown review action.");
         }
         var next = AccountConnections.Changed(record, actor, Login, accounts.Now, review.Action, link);
-        return await accounts.Save(next, token) ? NoContent() :
-            Conflict("This review changed or another member owns a linked account. Refresh and investigate before revoking.");
+        if (!await accounts.Save(next, token))
+            return Conflict("This review changed or another member owns a linked account. Refresh and investigate before revoking.");
+        if (review.Action == "revoke") await alerts.Detach(next.Id, link, token);
+        return NoContent();
     }
 }

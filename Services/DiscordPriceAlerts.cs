@@ -39,6 +39,21 @@ public sealed partial class PriceAlerts
     private static bool Matches(DiscordDelivery? delivery, AccountConnections.DiscordLink? link) =>
         delivery != null && link != null && delivery.AccountId == link.AccountId && delivery.VerifiedAt == link.VerifiedAt;
 
+    // Drop pending deliveries even when the bot is offline. Scope the write
+    // to the removed verification so a later consent cannot be revoked here.
+    // Claim still checks the live link independently of this cleanup.
+    internal async Task Detach(string member, ProviderLink removed, CancellationToken token)
+    {
+        if (removed.Provider != "discord" || removed.VerifiedAt is not DateTime verified) return;
+        await _watches.UpdateOneAsync(watch => watch.Member == member &&
+                watch.Discord!.AccountId == removed.AccountId && watch.Discord.VerifiedAt == verified,
+            Builders<PriceWatch>.Update.Unset(watch => watch.Discord)
+                .Unset(watch => watch.DiscordIssue)
+                .Unset(watch => watch.Settings.DiscordDm)
+                .Inc(watch => watch.Settings.Revision, 1L)
+                .Inc(watch => watch.Version, 1L), cancellationToken: token);
+    }
+
     private async Task<DiscordDelivery> Subscription(PriceWatch watch, PriceWatchEdit edit, CancellationToken token)
     {
         var link = DiscordConfigured ? await connections.VerifiedDiscord(watch.Member, token) : null;
