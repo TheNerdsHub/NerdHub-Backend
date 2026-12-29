@@ -27,6 +27,7 @@ public sealed record ProfileEdit(
 {
     public long? PlatformRevision { get; init; }
     public bool MakeAllPrivate { get; init; }
+    public bool ClearHiddenShares { get; init; }
 }
 
 public sealed record MemberProfile(

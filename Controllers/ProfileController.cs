@@ -121,7 +121,8 @@ public sealed class ProfileController(IMongoClient mongo, IConfiguration setting
         MemberProfile? previous, ProfileEdit change, PlatformMap map) =>
         previous?.Platforms.Where(pair => map.ById(pair.Key)?.HasRole("profile") != true ||
             change.PlatformRevision is { } revision && revision != map.Revision && !change.Platforms.ContainsKey(pair.Key))
-            .ToDictionary() ?? [];
+            .ToDictionary(pair => pair.Key, pair =>
+                change.ClearHiddenShares ? pair.Value with { Shared = false } : pair.Value) ?? [];
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

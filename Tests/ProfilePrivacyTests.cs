@@ -49,6 +49,23 @@ public class ProfilePrivacyTests
     }
 
     [Fact]
+    public void SelectingOnePlatformAfterMakingEverythingPrivatePreservesOnlyHiddenValues()
+    {
+        var member = new MemberProfile("member", 1, "Player", new()
+        {
+            ["steam"] = new("123", null) { Shared = true },
+            ["discord"] = new("private", null) { Shared = true }
+        });
+        var map = new PlatformMap(Map.Entries.Select(entry =>
+            entry.Id == "discord" ? entry with { ShowOnProfile = false } : entry).ToArray());
+        var change = new ProfileEdit(1, "Player", new() { ["steam"] = member.Platforms["steam"] });
+        Assert.True(ProfileController.PreservedHandles(member, change, map)["discord"].Shared);
+        var hidden = ProfileController.PreservedHandles(member, change with { ClearHiddenShares = true }, map);
+        Assert.Equal(new PlatformHandle("private", null), Assert.Single(hidden).Value);
+        Assert.True(change.Platforms["steam"].Shared);
+    }
+
+    [Fact]
     public async Task OptInSurvivesSaveUntilWithdrawnOrCleared()
     {
         using var host = new EndpointHost();
