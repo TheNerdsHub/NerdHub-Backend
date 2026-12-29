@@ -80,6 +80,8 @@ public class GameDetails
 
     public string? Type { get; set; }
     public string? Name { get; set; }
+    [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? SearchAliases { get; set; }
     public string? RequiredAge { get; set; }
     public bool? IsFree { get; set; }
     public string? ControllerSupport { get; set; }

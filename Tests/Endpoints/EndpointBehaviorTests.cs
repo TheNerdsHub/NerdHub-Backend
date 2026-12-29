@@ -211,8 +211,11 @@ public sealed class EndpointBehaviorTests : IDisposable
         Assert.Contains(clauses["$or"].SelectMany(group => group.AsBsonArray),
             alternative => alternative.AsBsonDocument.TryGetValue("appid", out var match) && match.IsBsonNull);
         Assert.DoesNotContain("$toString", rendered.ToString());
-        Assert.Equal(new BsonRegularExpression(System.Text.RegularExpressions.Regex.Escape(literal), "i"),
-            Assert.Single(clauses["name"]));
+        var pattern = new BsonRegularExpression(System.Text.RegularExpressions.Regex.Escape(literal), "i");
+        var alternatives = clauses["$or"].SelectMany(group => group.AsBsonArray).ToArray();
+        foreach (var field in new[] { "name", "searchAliases" })
+            Assert.Contains(alternatives, alternative =>
+                alternative.AsBsonDocument.TryGetValue(field, out var match) && pattern.Equals(match));
         Assert.Equal(onlyOnSale, clauses.Contains("priceOverview.discountPercent"));
     }
 

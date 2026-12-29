@@ -186,6 +186,7 @@ namespace NerdHub.Services
             document.Remove("appid");
             document.Remove("ownedBy");
             document.Remove("ownerLinks");
+            document.Remove("searchAliases");
             document.Remove("PlaytimeByUser");
             document.Remove("partyPlay");
             if (game.PriceObservation?.Status == PriceObservation.Failed)

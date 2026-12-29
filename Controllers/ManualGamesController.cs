@@ -427,6 +427,14 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         SetText("platformName", edit.PlatformName);
         SetText("shortDescription", edit.ShortDescription);
         SetText("notes", edit.Notes, isManual: false);
+        if (edit.SearchAliases is { } aliases)
+        {
+            var distinct = aliases.Select(alias => alias?.Trim()).OfType<string>()
+                .Where(alias => alias.Length != 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (distinct.Length > 32 || distinct.Any(alias => alias.Length > 200 || alias.Any(char.IsControl)))
+                return BadRequest("Enter up to 32 search aliases of up to 200 characters each, one per line.");
+            fields["searchAliases"] = LibraryGame.Literal(new BsonArray(distinct));
+        }
         if (edit.OwnerLinks is { } links)
         {
             if (links.Count > MaxOwners) return BadRequest($"Add up to {MaxOwners} owner links.");
@@ -516,6 +524,7 @@ public sealed class GameTitleEdit : VersionedEdit
 
 public sealed class GameDetailsEdit : VersionedEdit
 {
+    public List<string?>? SearchAliases { get; set; }
     public List<string>? RemoveNamedOwners { get; set; }
     [StringLength(200)] public string? Name { get; set; }
     [StringLength(80)] public string? PlatformName { get; set; }

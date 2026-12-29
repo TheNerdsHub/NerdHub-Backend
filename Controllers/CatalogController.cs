@@ -53,7 +53,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
             {
                 var pattern = System.Text.RegularExpressions.Regex.Escape(search);
                 var byName = new BsonRegularExpression(pattern, "i");
-                var searchFilter = filters.Regex(game => game.Name, byName);
+                var searchFilter = filters.Regex(game => game.Name, byName) | filters.Regex("searchAliases", byName);
                 if (search.All(char.IsAsciiDigit))
                 {
                     searchFilter |= new BsonDocument("$expr", new BsonDocument("$regexMatch", new BsonDocument
