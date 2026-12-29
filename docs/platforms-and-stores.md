@@ -13,6 +13,11 @@ ownership labels in `NH-Games.platformObservations` and marks the collection
 pass complete. This work leaves game IDs, owner records, playtime, profile
 handles and prices in place. Include both collections in database backups.
 
+If the first collection pass was interrupted, the next start collects the
+labels again and preserves the existing entries. Once the `collected`
+marker is set, restart skips this scan. The admin review page still checks
+current records alongside the saved observations.
+
 An empty entries array is a saved decision. Restarts and upgrades reuse the
 saved revision, even when it has no entries. A failed database read cannot
 create a new configuration. If a browser request fails, use **Retry**.
@@ -76,3 +81,9 @@ the database every 30 seconds. Preview tokens last ten minutes in the API
 process that generated them. On multi-replica deployments, route preview
 and confirmation to the same process. An expired or missing token requires
 a new preview.
+
+To rehearse the upgrade, run `./tests/e2e/run.sh --platform-upgrade` from
+the NerdHub-Docker checkout. It uses a disposable database, recreates both
+containers and verifies alias removal, repeat scans and an intentionally
+empty list. Read `platform-upgrade.log` in the test artifacts for startup
+and memory measurements.
