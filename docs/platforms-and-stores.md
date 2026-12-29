@@ -52,6 +52,11 @@ source. A verified listing still needs product or URL evidence. An Xbox
 source alone does not indicate console support. Grouping PS4 and PS5 under
 PlayStation keeps their individual IDs and compatibility decisions.
 
+Older records may infer a player's copy from the edition label. Editing
+that label or linking Steam for the first time records the original copy
+before changing the edition. Check the player's actual platforms in
+**Edit Game** before adding or removing a copy.
+
 ## Edit a service
 
 - Choose a stable lowercase ID once. Renaming retains the previous name as
@@ -63,7 +68,8 @@ PlayStation keeps their individual IDs and compatibility decisions.
   preserves saved handles. Discord and Plex can be profile-only services.
 - **Retire Entry** keeps existing references while removing the choice from
   pickers and Profile. **Remove Unused Entry** checks current references
-  again on save.
+  again on save. Saved provider defaults also count, even if an override
+  clears a label or link. This lets **Restore** recover the original value.
 - **Provider and Merge Rules** controls store domains, pricing eligibility,
   provider platform names and the suffixes used to suggest possible merges.
   Suggestions require an explicit merge. Provider IDs and Playnite import
