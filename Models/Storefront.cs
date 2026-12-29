@@ -35,14 +35,26 @@ public sealed record Storefront(string Name, string? ProductId, string? Url, int
 
     // Older documents only have a label. A verified product keeps its own platform evidence.
     // A generic website can use the edition's platform to disambiguate a shared store domain.
-    internal Storefront Resolved(PlatformMap map, string? editionPlatform = null)
+    internal Storefront Resolved(PlatformMap map, string? editionPlatform = null, bool selectedByAdmin = false)
     {
         var platform = ProviderPlatform ?? (ProductId == null ? editionPlatform : null);
-        var entry = map.Resolve(ProviderSource ?? Name, "store", platform) ?? map.ById(StoreId);
+        // An explicit choice in Store Links identifies the seller, even when a
+        // shared provider domain would default to a different seller on this PC.
+        var entry = selectedByAdmin
+            ? map.ById(StoreId) ?? map.Resolve(Name, "store")
+            : map.Resolve(ProviderSource ?? Name, "store", platform) ?? map.ById(StoreId);
         if (entry != null)
             return this with { Name = entry.StoreLabel ?? entry.Name, StoreId = entry.Id,
                 Group = entry.Group ?? "", Priority = entry.Order };
         return map.Retailers is { Retired: false } group ? this with { Group = group.Group!, Priority = group.Order } : this;
+    }
+
+    internal static Storefront[]? ForEdition(GameDetails game, PlatformMap map)
+    {
+        var manual = game.ManualFields?.Contains("storefronts") == true;
+        return game.Storefronts?.Select(link => link.Resolved(map, game.PlatformName, manual))
+            .DistinctBy(link => (link.StoreId, link.Name, link.ProductId, link.Url))
+            .OrderBy(link => link.Priority).ToArray();
     }
 }
 

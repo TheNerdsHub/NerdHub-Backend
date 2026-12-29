@@ -97,6 +97,50 @@ public class StorePricesTests
     }
 
     [Fact]
+    public void ExplicitSellersStayDistinctWhenTheEditionAndProviderWouldResolveDifferently()
+    {
+        var now = DateTime.UtcNow;
+        var map = new PlatformMap(Platforms.Entries.Select(entry => entry.Id == "xbox"
+            ? entry with { StoreLabel = "Console Shop", Order = 110 } : entry).ToArray());
+        var game = new GameDetails
+        {
+            PlatformName = "PC", ManualFields = ["storefronts"],
+            Storefronts = [
+                Storefront.Create(Platforms, "Xbox", null, null, "https://xbox.com/console")!,
+                Storefront.Create(Platforms, "Microsoft", null, null, "https://microsoft.com/pc")!
+            ]
+        };
+        var rows = GameOffers.Describe(game, Region, now, map).Listings!;
+        Assert.Equal(["microsoft", "xbox"], rows.Select(row => row.Store.StoreId));
+        Assert.Equal("Console Shop", rows[1].Store.Name);
+        Assert.Equal("https://xbox.com/console", rows[1].Store.Url);
+        game.PlatformName = "Xbox One";
+        Assert.Equal(["microsoft", "xbox"],
+            GameOffers.Describe(game, Region, now, map).Listings!.Select(row => row.Store.StoreId));
+    }
+
+    [Theory]
+    [InlineData(true, false, "priced")]
+    [InlineData(false, true, "stale")]
+    [InlineData(false, false, "expired")]
+    public void ManualOrVerifiedProductLinksSurviveAnOldDealDestination(bool manual, bool stale, string status)
+    {
+        var now = DateTime.UtcNow;
+        var game = new GameDetails
+        {
+            ManualFields = manual ? ["storefronts"] : [],
+            Storefronts = [new("GOG", "123", "https://gog.com/product", 2)],
+            UsPrices = new(now, stale, [new(new("GOG", null, "https://gog.com/old", 2),
+                new() { Currency = "USD", Final = 99 }, status == "expired" ? now : null)])
+        };
+        var row = Assert.Single(GameOffers.Describe(game, Region, now, Platforms).Listings!);
+        Assert.Equal("https://gog.com/product", row.Store.Url);
+        Assert.Equal("123", row.Store.ProductId);
+        Assert.Equal(status, row.Offer!.Status);
+        Assert.Equal(status == "priced", game.BestOffer != null);
+    }
+
+    [Fact]
     public void SelectedEditionSuppliesAllListingsAndOnlyItsActivePricesCompete()
     {
         var now = DateTime.UtcNow;

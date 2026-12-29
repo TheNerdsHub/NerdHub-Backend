@@ -60,6 +60,7 @@ internal static class GameOffers
     private static StoreListing[] Listings(GameDetails game, GameOffer[] observations, PlatformMap map)
     {
         var rows = new Dictionary<string, StoreListing>(StringComparer.OrdinalIgnoreCase);
+        var manual = game.ManualFields?.Contains("storefronts") == true;
         static string? Link(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
             uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && uri.IsWellFormedOriginalString()
                 ? uri.AbsoluteUri : null;
@@ -70,6 +71,14 @@ internal static class GameOffers
             if (rows.TryGetValue(key, out var previous))
             {
                 if (offer == null && previous.Store.Url != null) return;
+                // Keep a corrected destination even when the provider still knows
+                // an old link. Steam app IDs always have their own canonical URL.
+                if (offer != null && previous.Store.Url != null && (manual || !offer.Current) &&
+                    !(offer.StoreId == "steam" && game.Appid > 0))
+                {
+                    rows[key] = previous with { Offer = offer };
+                    return;
+                }
                 link ??= previous.Store.Url;
             }
             if (link == null && offer == null) return;
@@ -98,8 +107,7 @@ internal static class GameOffers
         {
             game.PartyPlay = game.PartyPlay?.Normalized(map);
             game.Editions = game.Editions?.Select(e => e with { PartyPlay = e.PartyPlay?.Normalized(map) }).ToArray();
-            selected.Storefronts = selected.Storefronts?.Select(store => store.Resolved(map, selected.PlatformName))
-                .OrderBy(store => store.Priority).ToArray();
+            selected.Storefronts = Storefront.ForEdition(selected, map);
             if (selected.UsPrices is { } prices)
                 selected.UsPrices = prices with
                 {

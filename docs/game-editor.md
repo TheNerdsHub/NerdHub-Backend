@@ -9,6 +9,7 @@ Open the game, choose **Edit Game**, then check **Edition to Edit**. The record 
 - Example — clear Summary and change Developers, then run a Steam metadata refresh. The summary remains empty and the corrected credits stay in place. **Restore Summary** and **Save Changes** bring back the latest Steam summary. The developer correction remains.
 - **Search Aliases** and **Game Notes** are local to the edition. Notes are public. Neither is overwritten by a provider. An alias such as `L4D2` helps visitors find a game without changing its title. Catalog search also checks aliases of merged entries and returns each matching title once. Numeric searches still prioritize an exact Steam app ID.
 - Use **Platforms & Stores** to resolve unknown spellings and control names by context. A platform describes where the edition runs. A library source identifies the import. A storefront requires listing evidence. A change to a displayed source leaves the original import key and existing copies intact. See [platforms and stores](platforms-and-stores.md) and [storefront examples](storefronts/README.md).
+- **Store Links** keeps the chosen store ID when the display name or platform changes. Select both Microsoft Store and Xbox only if you have distinct product links for both. An edited link takes precedence over a provider's deal URL in that row. Steam editions always use their exact app link. Price, expiry and eligibility still come from catalog observations.
 
 ## Sources and validation
 

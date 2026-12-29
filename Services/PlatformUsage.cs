@@ -49,7 +49,7 @@ public sealed class PlatformUsage(IMongoClient client)
         var fields = Builders<GameDetails>.Projection.Include(g => g.Name).Include(g => g.Appid)
             .Include(g => g.LibrarySource).Include(g => g.LibraryGameKey).Include(g => g.PlatformName)
             .Include(g => g.OwnerLinks).Include(g => g.OwnedBy!.LibraryOwners).Include(g => g.PartyPlay)
-            .Include(g => g.Storefronts).Include(g => g.UsPrices).Include(g => g.Platforms);
+            .Include(g => g.Storefronts).Include(g => g.ManualFields).Include(g => g.UsPrices).Include(g => g.Platforms);
         var results = new Dictionary<string, PlatformObservation>();
         using var cursor = await games.Find(FilterDefinition<GameDetails>.Empty)
             .Project<GameDetails>(fields).ToCursorAsync(token);
@@ -69,9 +69,12 @@ public sealed class PlatformUsage(IMongoClient client)
                 Add("source", game.LibrarySource, game.PlatformName);
                 foreach (var copy in game.OwnedBy?.LibraryOwners ?? []) Add("source", copy.Platform, game.PlatformName);
                 foreach (var copy in game.OwnerLinks ?? []) Add("copy", copy.Platform);
-                foreach (var store in game.Storefronts ?? [])
-                    Add("store", store.ProviderSource ?? store.Name,
-                        store.ProviderPlatform ?? (store.ProductId == null ? game.PlatformName : null));
+                // Manual links already reference stable store IDs. Their display
+                // labels are not provider spellings that need to be remapped.
+                if (game.ManualFields?.Contains("storefronts") != true)
+                    foreach (var store in game.Storefronts ?? [])
+                        Add("store", store.ProviderSource ?? store.Name,
+                            store.ProviderPlatform ?? (store.ProductId == null ? game.PlatformName : null));
                 foreach (var offer in game.UsPrices?.Offers ?? [])
                     Add("store", offer.Store.ProviderSource ?? offer.Store.Name, offer.Store.ProviderPlatform);
                 if (game.PartyPlay == null) continue;

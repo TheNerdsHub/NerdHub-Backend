@@ -31,6 +31,7 @@ public sealed partial class ManualGamesController
         if (game == null) return NotFound();
         // Keep editions separate, including the accounts and supported systems the combined view merges.
         game.OwnerPlatforms = GameOwnershipMerge.Platforms([game]);
+        game.Storefronts = Storefront.ForEdition(game, platforms.Current);
         var defaults = new Dictionary<string, JsonElement?>();
         if (game.ProviderDefaults is { ElementCount: > 0 } stored)
         {
