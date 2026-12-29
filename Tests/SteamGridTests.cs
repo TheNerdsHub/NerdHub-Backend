@@ -41,6 +41,23 @@ public class SteamGridTests
     }
 
     [Fact]
+    public async Task DocumentedGridWithoutDimensionsOrMimeCannotBeSelectedFromItsUrl()
+    {
+        // The published 2.10.0 Grid schema allows this response. Request filters
+        // and a filename alone cannot verify the returned image's size or type.
+        var transport = new Stub([new
+        {
+            id = 20, score = 3, style = "alternate", tags = Array.Empty<string>(),
+            url = "https://unverified.example/920x430.png", thumb = Header.thumb,
+            author = new { name = "Artist" }
+        }]);
+        using var client = new HttpClient(transport);
+        var results = await new SteamGrid(client, "fixture").ForSteam(550, SteamGrid.Slot.Header, default);
+        Assert.Empty(results);
+        Assert.Single(transport.Paths);
+    }
+
+    [Fact]
     public async Task TitleMatchesNeedConfirmationAndASeparatePortraitQuery()
     {
         var transport = new Stub([new { id = 123, name = "Title", verified = true, release_date = 123456 }]);
