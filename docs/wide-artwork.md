@@ -29,14 +29,59 @@ Use [the server-side client](../Services/IgdbClient.cs) with the linked game ID.
 
 ## Reproduce the catalog review
 
-1. From a signed-in admin session with IGDB configured, save the JSON response from `GET /api/Games/metadata/artwork`. Each page covers up to 20 linked editions. Pass the previous `next` value as `?after=…` for another page. For a particular edition use `?id=…` with the NerdHub document ID alone. Do not export cookies or authorization headers.
+1. From a signed-in admin session with IGDB configured, save the JSON response from `GET /api/Games/metadata/artwork`. Each page covers up to 20 linked editions. Pass the previous `next` value as `?after=…` for another page. To select specific editions, repeat `id` with up to 20 distinct NerdHub document IDs and omit `after`. See the [exact sample request](#repeat-the-exact-selection). Do not export cookies or authorization headers.
 2. Open [artwork-preview.html](artwork-preview.html) locally, choose the saved pages together, and select a sample of 20 distinct linked titles across PC and consoles. Keep the same IDs on rechecks. The page counts each selected edition once under its best IGDB option and reports eligibility separately. An unmatched ID and a game without any usable images both contribute to **No usable art**. Verify the link before calling either an IGDB coverage gap.
 3. Click a title and choose **Load this edition’s images**. The report sends no requests on load or file import. Its optional previews request only known IGDB or Steam image paths, without a referrer. The page shows the current header, up to three suitable landscapes ranked by crop loss across sources, and the cover. Inspect the image IDs, loaded resolution, logo, language and framing at all three sizes. Check local uploads in the editor.
 4. For Minecraft, compare `headerImage` with the linked cover ID and check manual flags before calling a portrait an imported cover. For Left 4 Dead 2, verify the exact edition, Steam app ID 550 and a working header. A `steam` status protects a known host and does not test image availability. Never infer ownership from aspect ratio or title.
 5. Review `replace` rows only. `manual`, `steam` and `unverified` need no batch action. `missing` has no usable suggestion. `unchanged` already matches. A dry run never writes. After an approved change, rerun on the same IDs and ensure that edition leaves `replace`. On provider failure, expect an error and compare the earlier header and revision with the stored values.
 6. Choose **Download proposed changes** to save the selected replacements and empty slots as `nerdhub-artwork-review.json`. Each proposal identifies the edition, name, platform, IGDB game, previous and proposed image IDs, source, dimensions and whether it came from a fixture. The file omits image URLs and protected or unverified slots. Keep real reports private. The file is marked `reviewOnly` and cannot update the library. Confirm individual changes in the [game editor](game-editor.md).
 
-**Status on 29 December 2026.** The signed-out catalog and game requests returned HTTP 403 and no local IGDB credentials were available. Live coverage counts, artwork identities for the two examples, logo comparisons and a production change list remain unverified. No live artwork was changed.
+## Public sample on 29 December 2026
+
+**All 20 selected headers were IGDB covers.** I selected ten Windows and ten console titles that had a cover URL and a linked IGDB ID. The signed-out browser loaded each at 264 × 352. No detail response in this sample included a screenshot or a manual override list. The public data describes what was on screen. It cannot establish what other images IGDB offers, who picked a cover or which images are safe to replace. The selection deliberately favors portraits.
+
+On the [live catalog](https://hub.thenerds.cc/games), [Minecraft](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceabf6) used [IGDB cover coa77e](https://images.igdb.com/igdb/image/upload/t_cover_big/coa77e.jpg) for IGDB game 121. The centered portrait occupied about 35% of the card width. The title was intact but small, with wide margins. [Left 4 Dead 2](https://hub.thenerds.cc/games/550) used a working [Steam header for app 550](https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/550/header.jpg?t=1772742214) at 460 × 215. It filled the slot and the complete logo was legible. Keep that header. It is the comparison case outside the 20 IGDB titles.
+
+| Live viewport | Slot in CSS pixels | Minecraft image | Left 4 Dead 2 image |
+| --- | ---: | ---: | ---: |
+| 1280 × 720 catalog | 236 × 110 | 83 × 110 | 236 × 110 |
+| 375 × 812 catalog | 328 × 153 | 115 × 153 | 328 × 153 |
+| Desktop details | 460 × 215 | 161 × 215 | 460 × 215 |
+
+The browser used `object-fit: contain`. Sizes are rounded. Cropping that portrait to fill would discard about 65% of its height, including the title at the top. Use the separate [Xbox 360 edition](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceabf7) for the console comparison.
+
+| Linked edition | Platform | IGDB game | Current image |
+| --- | --- | ---: | --- |
+| [Minecraft](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceabf6) | Windows | 121 | `coa77e` |
+| [3 out of 10, EP 1: "Welcome To Shovelworks"](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9a5) | Windows | 136509 | `co2eo2` |
+| [Akalabeth: World of Doom](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9bd) | Windows | 131719 | `co5xgi` |
+| [Alan Wake 2](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9bf) | Windows | 185246 | `co6jar` |
+| [Alan Wake Remastered](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9c0) | Windows | 167611 | `co65aa` |
+| [Asgard's Wrath](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9d3) | Windows | 115031 | `co980d` |
+| [Betrayer](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9f4) | Windows | 7711 | `co2h9l` |
+| [Bio Menace](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9f8) | Windows | 8491 | `co507b` |
+| [Dink Smallwood HD](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceaa93) | Windows | 272807 | `co79d6` |
+| [Football Manager 2021](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceaaec) | Windows | 139077 | `co2hkv` |
+| [Minecraft: Xbox 360 Edition](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceabf7) | Xbox 360 | 94029 | `cobh6x` |
+| [ACE COMBAT 6 - FIRES OF LIBERATION](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9b3) | Xbox 360, One, Series | 5476 | `co2sal` |
+| [ASTRO BOT Rescue Mission](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9dd) | PlayStation 4 | 102129 | `cocjqn` |
+| [ASTRO's PLAYROOM](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9df) | PlayStation 5 | 134597 | `co9hb4` |
+| [Back to the Future: The Game - 30th Anniversary Edition](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9e6) | Xbox One | 41592 | `co8jbr` |
+| [Beyond Good & Evil HD](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6cea9f5) | Xbox 360, One, Series | 20437 | `co8i88` |
+| [Bloodborne](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceaa0b) | PlayStation 4 | 7334 | `cob99l` |
+| [Burnout Paradise](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceaa22) | Xbox 360, One, Series | 620 | `co28p7` |
+| [Crackdown](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceaa55) | Xbox 360, One, Series | 2896 | `co1w65` |
+| [Dance Central Spotlight](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceaa6a) | Xbox One | 19901 | `co1ws9` |
+
+### Repeat the exact selection
+
+Once the matching API is deployed with IGDB enabled, open this relative path on that installation as an administrator. It reads the public sample's exact NerdHub editions in one batch. A missing or unlinked edition returns 409. Check that the IGDB IDs still match the table before comparing results. The endpoint sorts by edition ID.
+
+```text
+/api/Games/metadata/artwork?id=6b2a1243fe2d43ade6ceabf6&id=6b2a1243fe2d43ade6cea9a5&id=6b2a1243fe2d43ade6cea9bd&id=6b2a1243fe2d43ade6cea9bf&id=6b2a1243fe2d43ade6cea9c0&id=6b2a1243fe2d43ade6cea9d3&id=6b2a1243fe2d43ade6cea9f4&id=6b2a1243fe2d43ade6cea9f8&id=6b2a1243fe2d43ade6ceaa93&id=6b2a1243fe2d43ade6ceaaec&id=6b2a1243fe2d43ade6ceabf7&id=6b2a1243fe2d43ade6cea9b3&id=6b2a1243fe2d43ade6cea9dd&id=6b2a1243fe2d43ade6cea9df&id=6b2a1243fe2d43ade6cea9e6&id=6b2a1243fe2d43ade6cea9f5&id=6b2a1243fe2d43ade6ceaa0b&id=6b2a1243fe2d43ade6ceaa22&id=6b2a1243fe2d43ade6ceaa55&id=6b2a1243fe2d43ade6ceaa6a
+```
+
+The admin query has only been tested against local fixtures. The signed-out site recovered from an initial HTTP 403, but no authorized IGDB API credentials were available locally and the public IGDB game page and press kit returned a challenge. Live alternative counts, the top three landscapes and a list of eligible production changes remain open. No live artwork was changed.
 
 ## Isolated sample
 
@@ -52,7 +97,11 @@ The three eligible landscapes on the first edition loaded at 920 × 430, 1200 ×
 
 **Keep SteamGridDB disabled.** The [official client](https://github.com/SteamGridDB/node-steamgriddb) describes a key from account preferences and bearer authentication. The [SDK source](https://github.com/SteamGridDB/node-steamgriddb/blob/master/src/index.ts) documents grid lookups. A [Minecraft collection](https://www.steamgriddb.com/collection/19991) includes 920 × 430 and 600 × 900 art. [Other grid listings](https://www.steamgriddb.com/game/10255/grids/2) also show 460 × 215. These examples establish that the formats exist. They give no evidence about the source of NerdHub’s current Minecraft image.
 
-The [asset browser](https://www.steamgriddb.com/game/38365/heroes/2) and [changelog](https://changelog.steamgriddb.com/) show static and animated choices, format and content filters. The public [API v2](https://www.steamgriddb.com/api/v2), [terms](https://www.steamgriddb.com/terms) and [FAQ](https://www.steamgriddb.com/faq) pages returned no readable body during this review. The wire parameters and complete size list below use a [secondary API reference](https://context7.com/websites/steamgriddb_api_v2) and need confirmation against a live account.
+**Permission remains unresolved.** The [general terms](https://www.steamgriddb.com/terms) displayed on 29 December 2026 carry an effective date of 31 July 2019. They restrict access to personal, noncommercial use, restrict automation and require written permission for redistribution. The [API documentation](https://www.steamgriddb.com/api/v2) describes authenticated clients. Neither that reference nor the [FAQ](https://www.steamgriddb.com/faq) established permission for NerdHub to fetch artwork automatically, retain copies, transform them and serve them to multiple people. Seek explicit coverage for those uses before enabling the source.
+
+**Technical findings.** The official [OpenAPI description](https://www.steamgriddb.com/static/openapi.yml) displayed in the API reference, version 2.10.0, confirms bearer authentication, game and platform grid lookups, comma-separated dimensions and MIME filters, animation types and the three content filters below. A multi-game platform query returns only the top-voted grid per game and may return HTTP 207. Use individual lookups when a reviewer needs alternatives.
+
+The documented grid response includes an author, tags, an image URL and a thumbnail. It does not guarantee image dimensions or MIME type. The [offline schema test](../Tests/SteamGridTests.cs) checks that such a record yields no selectable image, even when the filename looks suitable. An approved integration would still need to establish those properties from a verified response or validated bytes.
 
 The [prototype](../Services/SteamGrid.cs) has no application registration, route, environment setting, database writes or image downloads. Its [offline tests](../Tests/SteamGridTests.cs) use a mock HTTP handler.
 
