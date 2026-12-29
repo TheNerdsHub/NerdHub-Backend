@@ -86,6 +86,22 @@ public class PlatformTests
     }
 
     [Fact]
+    public void PlayniteManufacturerLabelsKeepEachConsoleGenerationSeparate()
+    {
+        var map = new PlatformMap(PlatformSeed.Create());
+        foreach (var label in new[] { "Sony PlayStation 3", "Sony PlayStation 4", "Sony PlayStation 5",
+            "Microsoft Xbox 360", "Microsoft Xbox One", "Microsoft Xbox Series" })
+        {
+            var name = label[(label.IndexOf(' ') + 1)..];
+            if (name == "Xbox Series") name = "Xbox Series X/S";
+            Assert.Equal(map.Resolve(name, "platform")!.Id, map.Resolve(label, "platform")!.Id);
+        }
+        Assert.Equal("xbox", map.Resolve("Microsoft Store", "store", "Microsoft Xbox One")?.Id);
+        Assert.NotEqual(map.Id("Sony PlayStation 4"), map.Id("Sony PlayStation 5"));
+        Assert.Null(map.Resolve("Microsoft Xbox 360, Microsoft Xbox One, Microsoft Xbox Series", "platform"));
+    }
+
+    [Fact]
     public void AliasesAreScopedAndConflictsAreRejectedAfterNormalization()
     {
         var sony = new PlatformEntry("sony", "Sony") { Platform = true, Source = true, Aliases = ["PS"] };
