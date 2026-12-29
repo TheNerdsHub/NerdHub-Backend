@@ -15,6 +15,7 @@ public sealed class WishlistDeals(IMongoClient mongo, UserMappingService users, 
         .Include(game => game.Appid).Include(game => game.Name).Include(game => game.PriceOverview)
         .Include(game => game.IsFree).Include(game => game.PriceObservation).Include(game => game.UsPrices)
         .Include(game => game.ManualFields).Include("storefronts.name").Include("storefronts.storeId").Include("storefronts.url")
+        .Include(game => game.ExcludedStoreIds)
         .Include(game => game.PartyPlay!.Solo).Include(game => game.PartyPlay!.Stores)
         .Include(game => game.PartyPlay!.MinPlayers).Include(game => game.PartyPlay!.MaxPlayers)
         .Include("partyPlay.additionalModes.minPlayers").Include("partyPlay.additionalModes.maxPlayers")

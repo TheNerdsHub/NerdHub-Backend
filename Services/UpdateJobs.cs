@@ -21,10 +21,16 @@ public sealed class UpdateJobs(
 
     public async Task<string> EnqueueAsync(UpdateJob job, CancellationToken cancellationToken)
     {
-        // Keep the pre-upgrade key for jobs without narrowed recovery targets.
-        var payload = job.GameIds is null
-            ? JsonSerializer.SerializeToUtf8Bytes(new { job.Kind, job.SteamIds, job.OverrideExisting, job.AppIds, job.BatchSize })
-            : JsonSerializer.SerializeToUtf8Bytes(new { job.Kind, job.SteamIds, job.OverrideExisting, job.AppIds, job.BatchSize, job.GameIds });
+        // Keep existing deduplication keys stable across upgrades. Limiting a run
+        // to games without links must leave an all-games refresh independent.
+        var payload = job.Kind switch
+        {
+            UpdateJobKind.Availability => JsonSerializer.SerializeToUtf8Bytes(new { job.Kind, job.MissingOnly, job.GameIds }),
+            _ when job.GameIds is null => JsonSerializer.SerializeToUtf8Bytes(new
+                { job.Kind, job.SteamIds, job.OverrideExisting, job.AppIds, job.BatchSize }),
+            _ => JsonSerializer.SerializeToUtf8Bytes(new
+                { job.Kind, job.SteamIds, job.OverrideExisting, job.AppIds, job.BatchSize, job.GameIds })
+        };
         job.ActiveKey = Convert.ToHexString(SHA256.HashData(payload));
         try
         {
@@ -126,8 +132,24 @@ public sealed class UpdateJobs(
     {
         using var lease = new UpdateLease(job, _jobs, clock, logger, stoppingToken);
         if (lease.Token.IsCancellationRequested) return;
-        progress.SetProgress(job.Id, 0, "Starting", "Starting update.");
+
+        async Task FinishAsync(ProgressInfo final, string json)
+        {
+            if (!await lease.WriteAsync(Terminal(final, json, clock.GetUtcNow().UtcDateTime)) &&
+                !stoppingToken.IsCancellationRequested)
+                await FinishCancellationAsync(job, stoppingToken);
+        }
+
         await using var scope = scopes.CreateAsyncScope();
+        // Credentials may have been removed since the schedule was saved.
+        if (job.Kind == UpdateJobKind.Availability && !scope.ServiceProvider.GetRequiredService<IgdbClient>().Enabled)
+        {
+            var unavailable = new ProgressInfo { Progress = 100, Phase = "Failed", Message = UpdateJobRequest.IgdbRequired };
+            await FinishAsync(unavailable, JsonSerializer.Serialize(new { error = unavailable.Message }));
+            return;
+        }
+
+        progress.SetProgress(job.Id, 0, "Starting", "Starting update.");
         async Task<object> Execute()
         {
             try { return await RunAsync(scope.ServiceProvider, job, lease.Token); }
@@ -156,13 +178,7 @@ public sealed class UpdateJobs(
         {
             var result = await work;
             resultJson = JsonSerializer.Serialize(result, JsonDefaults.CreateResponseOptions());
-            var phase = CompletionPhase(result);
-            completion = new ProgressInfo { Progress = 100, Phase = phase, Message = phase switch
-            {
-                "Failed" => "The update could not refresh any of the affected records.",
-                "Partial" => "Update completed with some failed or inaccessible records.",
-                _ => "Update completed."
-            } };
+            completion = Completion(result);
         }
         catch (Exception exception)
         {
@@ -171,14 +187,12 @@ public sealed class UpdateJobs(
             resultJson = """{"error":"The update failed. Check the app logs."}""";
         }
 
-        if (!await lease.WriteAsync(Terminal(completion, resultJson, clock.GetUtcNow().UtcDateTime)) &&
-            !stoppingToken.IsCancellationRequested)
-            await FinishCancellationAsync(job, stoppingToken);
+        await FinishAsync(completion, resultJson);
     }
 
-    private static string CompletionPhase(object result)
+    internal static ProgressInfo Completion(object result)
     {
-        return result switch
+        var phase = result switch
         {
             UpdateOwnedGamesResult owned when owned.FailedGamesCount + owned.FailedLibraries.Count + owned.PartialLibraries.Count + owned.InaccessibleLibraries.Count > 0 =>
                 owned.UpdatedGamesCount + owned.SkippedGamesCount + owned.EmptyLibraries.Count > 0 ? "Partial" : "Failed",
@@ -189,10 +203,22 @@ public sealed class UpdateJobs(
             WishlistSyncResult wishlists when wishlists.Unavailable + wishlists.Failed > 0 =>
                 wishlists.Synced > 0 ? "Partial" : "Failed",
             ItadBackfillResult { Failed: > 0 } backfill => backfill.Failed == backfill.Checked ? "Failed" : "Partial",
+            AvailabilityResult { Failed: > 0 } refresh => refresh.Failed >= refresh.Checked ? "Failed" : "Partial",
             SteamMatchReviewResult review when review.Failed > 0 =>
                 review.Failed == review.Checked ? "Failed" : "Partial",
             _ => "Completed"
         };
+        var message = result is AvailabilityResult availability
+            ? $"{availability.Checked} checked · {availability.Updated} updated · {availability.NewStores} new store " +
+                $"{(availability.NewStores == 1 ? "link" : "links")} · {availability.Unmatched} unmatched · " +
+                $"{availability.Ambiguous} ambiguous · {availability.Failed} failed"
+            : phase switch
+            {
+                "Failed" => "The update could not refresh any of the affected records.",
+                "Partial" => "Update completed with some failed or inaccessible records.",
+                _ => "Update completed."
+            };
+        return new ProgressInfo { Progress = 100, Phase = phase, Message = message };
     }
 
     private static async Task<object> RunAsync(IServiceProvider services, UpdateJob job, CancellationToken token)
@@ -203,6 +229,9 @@ public sealed class UpdateJobs(
             return await services.GetRequiredService<SteamMatchReview>().Scan(job.Id, token, job.GameIds);
 
         var steam = services.GetRequiredService<SteamService>();
+        if (job.Kind == UpdateJobKind.Availability)
+            return await services.GetRequiredService<StorePrices>().RefreshAvailability(job, await steam.GetBlacklistAsync(token),
+                services.GetRequiredService<IProgressTracker>(), token);
         if (job.Kind == UpdateJobKind.ItadBackfill)
             return await services.GetRequiredService<StorePrices>().Backfill(job.Id, await steam.GetBlacklistAsync(token),
                 services.GetRequiredService<IProgressTracker>(), token, job.GameIds);

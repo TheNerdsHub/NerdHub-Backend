@@ -203,6 +203,7 @@ namespace NerdHub.Services
             foreach (var local in new[] { "librarySource", "libraryGameKey", "platformName", "notes", "manualFields",
                 "manualPlaytimeMinutes", "manualOwners", "manualCover", "manualPortrait", "portraitImage", "portraitArt",
                 "fieldSources", "providerDefaults", "headerArt", "storefronts", "storefrontsCheckedAt", "usPrices",
+                "igdbPlatforms", "excludedStoreIds",
                 "itadId", "igdbId", "igdbType", "igdbParentId", "editRevision", "ignoreSteamMatch", "steamMatchIgnoredAt" })
                 fields.Remove(local);
             // A missing header in a partial response must never erase working artwork.

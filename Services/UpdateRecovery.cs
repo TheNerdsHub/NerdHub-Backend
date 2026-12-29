@@ -16,7 +16,7 @@ internal static class UpdateRecovery
             jobs.Add(new UpdateJob
             {
                 RetryOf = prior.Id, Kind = prior.Kind, BatchSize = prior.BatchSize, OverrideExisting = prior.OverrideExisting,
-                SteamIds = accounts, AppIds = apps?.Distinct().Order().ToList(),
+                SteamIds = accounts, AppIds = apps?.Distinct().Order().ToList(), MissingOnly = prior.MissingOnly,
                 GameIds = records?.Distinct().Order(StringComparer.Ordinal).ToArray()
             });
         }

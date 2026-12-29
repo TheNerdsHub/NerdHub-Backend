@@ -19,12 +19,32 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
 
     private readonly IMongoCollection<GameDetails> _games =
         client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
+    private const string AvailabilityKey = "catalog-availability";
+
+    private Task<CatalogAvailability> Availability(CancellationToken token) =>
+        changes.Read(AvailabilityKey, () => CatalogAvailability.Load(_games, platforms.Current, region, token));
+
+    private async Task SetAvailability(List<CatalogCard> cards, GameMergeState state, CancellationToken token,
+        CatalogAvailability? index = null)
+    {
+        if (cards.Count == 0) return;
+        index ??= changes.Peek<CatalogAvailability>(AvailabilityKey);
+        if (index == null)
+        {
+            var ids = cards.Select(card => card.Id).ToHashSet();
+            foreach (var (alias, root) in state.Parents)
+                if (ids.Contains(root)) ids.Add(ObjectId.Parse(alias));
+            index = await CatalogAvailability.Load(_games, platforms.Current, region, token, ids);
+        }
+        index.Apply(cards, state);
+    }
 
     [HttpGet]
     public async Task<ActionResult<PageResult<CatalogCard>>> Get([FromQuery] CatalogQuery query, CancellationToken cancellationToken)
     {
         var includeOwners = await HttpContext.CanReadOwners();
-        if (!includeOwners && (query.Owners.Length > 0 || Request.Query.ContainsKey("owner") || Request.Query.ContainsKey("owners")))
+        if (!includeOwners && (query.Owners.Length > 0 || query.OwnedOn.Length > 0 || Request.Query.ContainsKey("owner")
+            || Request.Query.ContainsKey("owners") || Request.Query.ContainsKey("ownedOn")))
             return Unauthorized();
         if (Request.Query.TryGetValue("owner", out var owner))
             query.Owners = [.. query.Owners, .. owner.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value!)];
@@ -97,6 +117,16 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
                 if (matchedGroups == null) matchedGroups = partyTitles;
                 else matchedGroups.IntersectWith(partyTitles);
             }
+        }
+
+        CatalogAvailability? availability = null;
+        if (query.HasAvailabilityFilters)
+        {
+            availability = await Availability(cancellationToken);
+            var titles = availability.Matching(query, state);
+            filter &= filters.In(game => game.Id, titles);
+            if (matchedGroups == null) matchedGroups = titles;
+            else matchedGroups.IntersectWith(titles);
         }
 
         if (query.Genres.Length > 0)
@@ -180,6 +210,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         EnforceRegion(results);
         var hasMore = results.Count > CatalogQuery.PageSize;
         if (hasMore) results.RemoveAt(CatalogQuery.PageSize);
+        await SetAvailability(results, state, cancellationToken, availability);
         long? count = null, unfiltered = null;
         if (query.IncludeTotal || (skip > 0 && results.Count == 0))
         {
@@ -194,7 +225,8 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
                 var countFilter = state.Parents.Count == 0 ? filter : filter & state.Roots;
                 count = await _games.CountDocumentsAsync(countFilter, cancellationToken: cancellationToken);
             }
-            unfiltered = priceFilter || combinedFilter || query.HasPartyFilters || !string.IsNullOrWhiteSpace(query.Search)
+            unfiltered = priceFilter || combinedFilter || query.HasPartyFilters || query.HasAvailabilityFilters ||
+                !string.IsNullOrWhiteSpace(query.Search)
                 ? await _games.CountDocumentsAsync(state.Roots, cancellationToken: cancellationToken)
                 : count;
         }
@@ -217,6 +249,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
             .ToListAsync(cancellationToken);
         foreach (var card in results) identities.Collapse(card.OwnedBy);
         EnforceRegion(results);
+        await SetAvailability(results, state, cancellationToken);
         return results;
     }
 
@@ -238,36 +271,9 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
     private IAggregateFluent<GameDetails> PriceRows(IAggregateFluent<GameDetails> rows) =>
         region.Country == "us" && region.Currency == "USD" ? WithBestPrice(rows) : rows;
 
-    // US offers are stored cheapest first. Keep native Steam when free or tied.
-    private static IAggregateFluent<GameDetails> WithBestPrice(IAggregateFluent<GameDetails> games) =>
-        games.AppendStage<GameDetails>(BsonDocument.Parse("""
-        { "$set": { "offer": { "$arrayElemAt": [
-            { "$filter": { "input": "$usPrices.offers", "as": "item", "cond": { "$and": [
-                { "$eq": ["$usPrices.stale", false] },
-                { "$eq": ["$$item.price.currency", "USD"] },
-                { "$gte": ["$$item.price.final", 0] },
-                { "$or": [
-                    { "$eq": [{ "$ifNull": ["$$item.expiry", null] }, null] },
-                    { "$gt": ["$$item.expiry", "$$NOW"] }
-                ] },
-                { "$or": [
-                    { "$ne": ["$priceObservation.status", "free"] },
-                    { "$ne": ["$priceObservation.country", "us"] }
-                ] },
-                { "$or": [
-                    { "$ne": ["$isFree", true] },
-                    { "$ne": [{ "$ifNull": ["$priceObservation", null] }, null] }
-                ] },
-                { "$or": [
-                    { "$ne": ["$priceObservation.status", "priced"] },
-                    { "$ne": ["$priceObservation.country", "us"] },
-                    { "$ne": ["$priceOverview.currency", "USD"] },
-                    { "$lt": ["$priceOverview.final", 0] },
-                    { "$lt": ["$$item.price.final", "$priceOverview.final"] }
-                ] }
-            ] } } }, 0
-        ] } } }
-        """)).AppendStage<GameDetails>(BsonDocument.Parse("""
+    private IAggregateFluent<GameDetails> WithBestPrice(IAggregateFluent<GameDetails> games) =>
+        games.AppendStage<GameDetails>(CatalogPriceSelection.For(platforms.Current))
+        .AppendStage<GameDetails>(BsonDocument.Parse("""
         { "$set": {
             "priceExpiry": "$offer.expiry",
             "priceOverview": { "$ifNull": ["$offer.price", "$priceOverview"] },
@@ -295,14 +301,17 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
             var categories = await DistinctValues("categories.description", cancellationToken);
             return new { genres, categories };
         });
-        if (!await HttpContext.CanReadOwners()) return facets;
+        var availability = await Availability(cancellationToken);
+        var availableOn = availability.AvailableOn;
+        var availableFrom = availability.AvailableFrom;
+        if (!await HttpContext.CanReadOwners()) return new { facets.genres, facets.categories, availableOn, availableFrom };
         var owners = await changes.Read("catalog-owner-facets", async () =>
         {
             var identities = await mappings.ReadIdentitiesAsync(cancellationToken);
             return (await DistinctValues("ownedBy.steamId", cancellationToken)).Select(identities.PrimaryId)
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.OrdinalIgnoreCase).ToArray();
         });
-        return new { facets.genres, facets.categories, owners };
+        return new { facets.genres, facets.categories, availableOn, availableFrom, owners, availability.OwnedOn };
     }
 
     private async Task<string[]> DistinctValues(string field, CancellationToken cancellationToken)

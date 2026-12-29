@@ -37,12 +37,25 @@ public sealed class PlatformRegistry(IMongoClient mongo, CatalogChanges changes,
         {
             // Only the absence of the entire document denotes an unmigrated installation.
             // An empty entries array, missing alias or database error must never seed defaults.
-            document = new PlatformDocument(Key, 1, PlatformSeed.Create());
+            document = new PlatformDocument(Key, 1, PlatformSeed.Create(), AvailabilityConfigured: true);
             try { await Documents.InsertOneAsync(document, cancellationToken: token); }
             catch (MongoWriteException error) when (error.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
                 document = await Read(token);
             }
+        }
+        while (PlatformSeed.Upgrade(document) is { } upgraded)
+        {
+            // A second API replica may already have installed the new defaults or accepted an admin save.
+            var revision = document.Revision;
+            var result = await Documents.ReplaceOneAsync(d => d.Id == Key && d.Revision == revision,
+                upgraded, cancellationToken: token);
+            if (result.MatchedCount == 1)
+            {
+                document = upgraded;
+                break;
+            }
+            document = await Read(token);
         }
         if (!document.Collected)
         {
@@ -66,7 +79,8 @@ public sealed class PlatformRegistry(IMongoClient mongo, CatalogChanges changes,
 
     internal async Task<bool> Save(PlatformDocument previous, PlatformMap proposed, CancellationToken token)
     {
-        var next = new PlatformDocument(Key, checked(previous.Revision + 1), proposed.Entries, previous.Entries, true);
+        var next = new PlatformDocument(Key, checked(previous.Revision + 1), proposed.Entries, previous.Entries,
+            Collected: true, AvailabilityConfigured: true);
         var result = await Documents.ReplaceOneAsync(d => d.Id == Key && d.Revision == previous.Revision, next,
             cancellationToken: token);
         if (result.MatchedCount != 1) return false;

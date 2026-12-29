@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 
 namespace NerdHub.Services;
 
-public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration configuration, TimeProvider clock)
+public sealed partial class IgdbClient(IHttpClientFactory clients, IConfiguration configuration, TimeProvider clock)
 {
     private const string GamesUrl = "https://api.igdb.com/v4/games";
     private const string MultiQueryUrl = "https://api.igdb.com/v4/multiquery";
@@ -15,7 +15,7 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
     private const string ImageFields = "cover.width,cover.height,cover.animated," +
         "artworks.image_id,artworks.width,artworks.height,artworks.image_type.name,artworks.animated," +
         "screenshots.image_id,screenshots.width,screenshots.height,screenshots.animated";
-    private const string StoreFields = "external_games.external_game_source.name,external_games.uid,external_games.url," +
+    private const string StoreFields = "external_games.game,external_games.external_game_source.name,external_games.uid,external_games.url," +
         "external_games.platform.name,external_games.countries,websites.url";
     private const string MetadataFields = SearchFields + ",parent_game," + StoreFields + "," + ImageFields +
         ",summary,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher";
@@ -40,10 +40,12 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
 
     internal bool Enabled => !string.IsNullOrWhiteSpace(_clientId) && !string.IsNullOrWhiteSpace(_clientSecret);
 
+    private static string SearchText(string title) => string.Concat(title.Select(character =>
+        char.IsControl(character) || character is '"' or '\\' or ';' or '{' or '}' ? ' ' : character)).Trim();
+
     internal async Task<IgdbGame[]> Search(string title, CancellationToken token)
     {
-        var query = string.Concat(title.Select(character =>
-            char.IsControl(character) || character is '"' or '\\' or ';' or '{' or '}' ? ' ' : character)).Trim();
+        var query = SearchText(title);
         if (query.Length == 0) return [];
 
         // Filter by type before each limit so a broad search cannot crowd out the main games.
@@ -72,8 +74,13 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
         return Query<IgdbGame>(GamesUrl, $"fields id,name,cover.image_id,{ImageFields}; where id = ({filter}); limit 20;", token);
     }
 
-    internal Task<IgdbGame[]> Stores(IEnumerable<long> ids, CancellationToken token) =>
-        Query<IgdbGame>(GamesUrl, $"fields id,game_type.type,parent_game,{StoreFields}; where id = ({string.Join(',', ids)}); limit 200;", token);
+    internal Task<IgdbGame[]> Stores(IEnumerable<long> ids, CancellationToken token)
+    {
+        var filter = string.Join(',', ids.Where(id => id > 0).Distinct().Select(id => id.ToString(CultureInfo.InvariantCulture)));
+        if (filter.Length == 0) return Task.FromResult(Array.Empty<IgdbGame>());
+        return Query<IgdbGame>(GamesUrl,
+            $"fields id,game_type.type,parent_game,platforms.name,{StoreFields}; where id = ({filter}); limit 200;", token);
+    }
 
     private async Task<IgdbGame?> Find(long id, string fields, CancellationToken token)
     {
@@ -156,7 +163,7 @@ internal sealed record IgdbCover([property: JsonPropertyName("image_id")] string
 internal sealed record IgdbCompany(IgdbName Company, bool Developer, bool Publisher);
 
 internal sealed record IgdbListing([property: JsonPropertyName("external_game_source")] IgdbName? Source,
-    string? Uid, string? Url, IgdbName? Platform, int[]? Countries);
+    string? Uid, string? Url, IgdbName? Platform, int[]? Countries, long? Game = null);
 internal sealed record IgdbWebsite(string? Url);
 
 internal sealed record IgdbGame(long Id, string Name, string? Slug, string? Summary, IgdbCover? Cover,
@@ -166,20 +173,18 @@ internal sealed record IgdbGame(long Id, string Name, string? Slug, string? Summ
     [property: JsonPropertyName("involved_companies")] IgdbCompany[]? InvolvedCompanies,
     [property: JsonPropertyName("external_games")] IgdbListing[]? ExternalGames = null, IgdbWebsite[]? Websites = null,
     IgdbCover[]? Artworks = null, IgdbCover[]? Screenshots = null,
-    [property: JsonPropertyName("parent_game")] long? ParentGame = null)
+    [property: JsonPropertyName("parent_game")] long? ParentGame = null,
+    [property: JsonPropertyName("version_parent")] long? VersionParent = null, long[]? Ports = null)
 {
     internal long? ParentId => ParentGame is > 0 && ParentGame != Id ? ParentGame : null;
 
-    internal Storefront[] Listings(PlatformMap map)
-    {
-        var products = (ExternalGames ?? []).Where(item => item.Countries is not { Length: > 0 } || item.Countries.Contains(840))
-            .Select(item => Storefront.Create(map, item.Source?.Name, item.Platform?.Name, item.Uid, item.Url))
-            .OfType<Storefront>().DistinctBy(store => (store.StoreId ?? store.Name, store.ProductId ?? store.Url)).ToArray();
-        var links = (Websites ?? []).Select(item => Storefront.Create(map, null, null, null, item.Url))
-            .OfType<Storefront>().Where(link => !products.Any(product => product.StoreId == link.StoreId));
-        return products.Concat(links).DistinctBy(store => (store.StoreId ?? store.Name, store.Url, store.ProductId))
-            .OrderBy(store => store.Priority).ToArray();
-    }
+    internal string[] PlatformNames() => (Platforms ?? []).Select(item => item?.Name?.Trim())
+        .OfType<string>().Where(name => name.Length is > 0 and <= 250 && !name.Any(char.IsControl))
+        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    internal IgdbDiscovery Discover(PlatformMap map) => IgdbDiscovery.For(this, map);
+
+    internal Storefront[] Listings(PlatformMap map) => Discover(map).Listings;
 
     internal string? CoverUrl(string size) => Cover is { Animated: false, ImageId: { } imageId } && GameArtwork.ValidId(imageId)
         ? $"https://images.igdb.com/igdb/image/upload/t_{size}/{Uri.EscapeDataString(imageId)}.jpg" : null;

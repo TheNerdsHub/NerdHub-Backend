@@ -10,6 +10,8 @@ namespace NerdHub.Controllers;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class GameDetailsEdit : VersionedEdit
 {
+    private const int MaxStoreLinks = 40;
+
     public List<string?>? SearchAliases { get; set; }
     public List<string>? RemoveNamedOwners { get; set; }
     [StringLength(200)] public string? Name { get; set; }
@@ -34,11 +36,15 @@ public sealed class GameDetailsEdit : VersionedEdit
     public Requirements? MacRequirements { get; set; }
     public Requirements? LinuxRequirements { get; set; }
     public StoreLinkEdit[]? Storefronts { get; set; }
+    public string[]? ExcludedStoreIds { get; set; }
     public ImageEdit? Header { get; set; }
     public ImageEdit? Portrait { get; set; }
     public string[]? RestoreFields { get; set; }
 
-    internal void Metadata(BsonDocument fields, List<string> manual, PlatformMap map)
+    internal bool HasRetiredLinks(PlatformMap map) => Storefronts is { Length: > 0 and <= MaxStoreLinks } &&
+        Storefronts.Any(row => row?.Name is { Length: > 0 and <= 80 } name && map.Resolve(name, "store")?.Retired == true);
+
+    internal void Metadata(BsonDocument fields, List<string> manual, PlatformMap map, GameDetails? saved = null)
     {
         void Set(string field, BsonValue? value)
         {
@@ -115,24 +121,55 @@ public sealed class GameDetailsEdit : VersionedEdit
         RequirementsFor("pcRequirements", PcRequirements);
         RequirementsFor("macRequirements", MacRequirements);
         RequirementsFor("linuxRequirements", LinuxRequirements);
+        if (ExcludedStoreIds != null && Storefronts == null)
+            throw new InvalidDataException("Save excluded stores together with the manual store links.");
         if (Storefronts != null)
         {
-            if (Storefronts.Length > 40) throw new InvalidDataException("Enter up to 40 store links.");
+            if (Storefronts.Length > MaxStoreLinks) throw new InvalidDataException($"Enter up to {MaxStoreLinks} store links.");
             var seen = new HashSet<string>();
             var links = new BsonArray();
             foreach (var link in Storefronts)
             {
                 var name = link?.Name?.Trim();
                 var url = link?.Url?.Trim();
-                if (name is not { Length: > 0 and <= 80 } || map.Resolve(name, "store") is not { Retired: false } store)
+                if (name is not { Length: > 0 and <= 80 } || map.Resolve(name, "store") is not { } store)
                     throw new InvalidDataException("Choose a configured store or resolve its label in Platforms & Stores.");
                 if (!seen.Add(store.Id)) throw new InvalidDataException("Add each store only once.");
-                if (url is not { Length: > 0 and <= 2048 } || !SafeLink(url) ||
-                    Storefront.Create(map, name, null, null, url) is not { } row)
+                if (url is not { Length: > 0 and <= 2048 } || !SafeLink(url))
                     throw new InvalidDataException("Enter a full HTTPS product link without credentials for each store.");
-                links.Add(row.ToBsonDocument());
+                if (store.Retired)
+                {
+                    // Editing a different seller resubmits every manual link.
+                    // Retired links can be retained as saved, never added or changed.
+                    var existing = saved?.ManualFields?.Contains("storefronts") == true
+                        ? saved.Storefronts?.FirstOrDefault(row => row.Source != "IGDB" && row.Url == url &&
+                            (row.StoreId ?? map.Resolve(row.Name, "store")?.Id) == store.Id)
+                        : null;
+                    if (existing == null) throw new InvalidDataException("Restore the retired store before adding or changing its link.");
+                    links.Add(existing.ToBsonDocument());
+                }
+                else
+                {
+                    var row = Storefront.Create(map, name, null, null, url)
+                        ?? throw new InvalidDataException("Choose a configured store and enter a valid product link.");
+                    links.Add(row.ToBsonDocument());
+                }
             }
             Set("storefronts", links);
+            // Store IDs are stable through renames and alias changes. Explicit
+            // removals apply to one store, including future IGDB products.
+            if (ExcludedStoreIds != null)
+            {
+                if (ExcludedStoreIds.Length > map.Entries.Length ||
+                    ExcludedStoreIds.Any(id => map.ById(id) is not { Store: true } || !seen.Add(id)))
+                    throw new InvalidDataException("Choose each configured store once, either as a link or as an exclusion.");
+                fields["excludedStoreIds"] = LibraryGame.Literal(new BsonArray(ExcludedStoreIds));
+            }
+            else if (Storefronts.Length == 0)
+                fields["excludedStoreIds"] = "$$REMOVE"; // A legacy request to clear all store links.
+            else
+                fields["excludedStoreIds"] = new BsonDocument("$setDifference", new BsonArray
+                    { LibraryGame.IfMissing("excludedStoreIds", new BsonArray()), LibraryGame.Literal(new BsonArray(seen)) });
         }
     }
 
@@ -141,5 +178,6 @@ public sealed class GameDetailsEdit : VersionedEdit
         && !link.Any(char.IsControl);
 }
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StoreLinkEdit(string? Name, string? Url);
 public sealed record ImageEdit(string Action, byte[]? Upload = null, long? IgdbId = null, string? ImageId = null);

@@ -11,10 +11,15 @@ public sealed class CatalogChanges(IMemoryCache cache)
     public string Revision => Volatile.Read(ref _revision);
     public void Publish() => Interlocked.Exchange(ref _revision, Guid.NewGuid().ToString("N"));
 
+    private Cached<T>? Current<T>(string key, string version) =>
+        cache.TryGetValue<Cached<T>>(key, out var item) && item?.Version == version ? item : null;
+
+    internal T? Peek<T>(string key) where T : class => Current<T>(key, Revision)?.Value;
+
     internal async Task<T> Read<T>(string key, Func<Task<T>> load)
     {
         var version = Revision;
-        if (cache.TryGetValue<Cached<T>>(key, out var item) && item?.Version == version) return item.Value;
+        if (Current<T>(key, version) is { } item) return item.Value;
         var value = await load();
         if (Revision == version)
             cache.Set(key, new Cached<T>(version, value), TimeSpan.FromMinutes(1));

@@ -81,6 +81,28 @@ public class AuthentikDirectoryTests
     }
 
     [Fact]
+    public async Task OnlyTheCurrentAdminTriggersGuidanceButOneOtherVisibleMemberIsEnough()
+    {
+        using var host = new EndpointHost();
+        var visible = User();
+        using var transport = new Stub(_ => Page(0, visible));
+        var directory = Roster(host, Directory(transport));
+        var first = await directory.Read(Admin(), default);
+        Assert.Equal(first.Self, Assert.Single(first.Members));
+        Assert.Contains("only your account", first.Warning);
+        Assert.Contains("Can view user", first.Warning);
+        Assert.DoesNotContain(Token, first.Warning);
+        Assert.DoesNotContain(Group, first.Warning);
+
+        // The admin can be outside the configured group. A refresh picks up grants immediately.
+        visible = User("bob", "bob-subject");
+        var refreshed = await directory.Read(Admin(), default);
+        Assert.Null(refreshed.Warning);
+        Assert.Equal(["alice", "bob"], refreshed.Members.Select(member => member.Login));
+        Assert.Equal(2, transport.Calls);
+    }
+
+    [Fact]
     public async Task LocalRosterUpsertsTheSignedInIdentityAndToleratesAnUnavailableDatabase()
     {
         using var host = new EndpointHost();
@@ -203,6 +225,8 @@ public class AuthentikDirectoryTests
         Assert.Equal(2, transport.Calls);
         Assert.DoesNotContain("secret", error.ToString());
         Assert.DoesNotContain(Token, error.ToString());
+        if (status == HttpStatusCode.Unauthorized) Assert.Contains("API Token", error.Message);
+        if (status == HttpStatusCode.Forbidden) Assert.Contains("Can view user", error.Message);
     }
 
     [Fact]
@@ -234,9 +258,11 @@ public class AuthentikDirectoryTests
     private sealed class Stub(Func<int, HttpResponseMessage> response) : HttpMessageHandler, IHttpClientFactory
     {
         internal int Calls { get; private set; }
+        private int _page;
         public HttpClient CreateClient(string name)
         {
             Assert.Equal("authentik", name);
+            _page = 0;
             return new(this, false);
         }
 
@@ -257,8 +283,9 @@ public class AuthentikDirectoryTests
             Assert.Equal("false", query["include_roles"].ToString());
             Assert.Equal("pk", query["ordering"].ToString());
             Assert.Equal("100", query["page_size"].ToString());
-            Assert.Equal(Calls.ToString(), query["page"].ToString());
-            return Task.FromResult(response(Calls));
+            _page++;
+            Assert.Equal(_page.ToString(), query["page"].ToString());
+            return Task.FromResult(response(_page));
         }
     }
 }

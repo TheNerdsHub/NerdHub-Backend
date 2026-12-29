@@ -10,7 +10,7 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Authorize(Policy = Access.Admin)]
 [Route("api/update-jobs")]
-public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
+public sealed class UpdateJobsController(UpdateJobs jobs, IgdbClient igdb) : ControllerBase
 {
     [HttpPost]
     public async Task<IActionResult> Start(UpdateRequest request, [FromServices] SteamSocialService social, CancellationToken token)
@@ -18,8 +18,8 @@ public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
         UpdateRequest normalized;
         try { normalized = UpdateJobRequest.Normalize(request); }
         catch (ArgumentException exception) { return BadRequest(exception.Message); }
-        if (normalized.Kind == "wishlists" && !social.IsConfigured)
-            return Problem("Configure the Steam Web API key before syncing wishlists.", statusCode: 503);
+        if (UpdateJobRequest.ConfigurationError(normalized, social, igdb) is { } error)
+            return Problem(error, statusCode: StatusCodes.Status503ServiceUnavailable);
 
         var job = UpdateJobRequest.CreateJob(normalized, Guid.NewGuid().ToString());
         var operationId = await jobs.EnqueueAsync(job, token);
@@ -55,6 +55,8 @@ public sealed class UpdateJobsController(UpdateJobs jobs) : ControllerBase
         if (job is null) return NotFound();
         var plan = UpdateRecovery.Plan(job);
         if (plan.Count == 0) return Conflict("Only failed, partial or cancelled runs can be retried.");
+        if (job.Kind == UpdateJobKind.Availability && !igdb.Enabled)
+            return Problem(UpdateJobRequest.IgdbRequired, statusCode: StatusCodes.Status503ServiceUnavailable);
         var ids = new List<string>();
         foreach (var item in plan) ids.Add(await jobs.EnqueueAsync(item, token));
         return Accepted(new { operationIds = ids });

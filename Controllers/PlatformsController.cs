@@ -27,7 +27,7 @@ public sealed class PlatformsController(PlatformRegistry registry, PlatformUsage
             {
                 entry.Id, entry.Name, entry.Aliases, entry.Rules, entry.Platform, entry.Source, entry.Store, entry.System,
                 entry.ShowOnProfile, entry.ProfileLabel, entry.Hint, entry.CardLabel, entry.SystemLabel, entry.StoreLabel,
-                entry.Order, entry.Group, entry.Hidden, entry.Retired
+                entry.Order, entry.Group, entry.AvailabilityGroup, entry.Icon, entry.Hidden, entry.Retired
             })
         });
     }
@@ -103,7 +103,7 @@ public sealed class PlatformsController(PlatformRegistry registry, PlatformUsage
         try
         {
             // A new game or handle may now reference an entry that was unused at preview time.
-            if (document.Entries.Any(entry => pending.Map.ById(entry.Id) == null))
+            if (document.Entries.Any(pending.Map.RemovesEntryOrStore))
                 await usage.Preview(new PlatformMap(document.Entries), pending.Map, token);
             if (!await registry.Save(document, pending.Map, token)) return Conflict(Changed);
             cache.Remove(key);

@@ -43,19 +43,24 @@ public sealed class PlatformUsage(IMongoClient client)
         }
     }
 
-    internal async Task<PlatformObservation[]> Current(CancellationToken token, Action<GameDetails, string>? examine = null)
+    internal async Task<PlatformObservation[]> Current(CancellationToken token, Action<GameDetails, string>? examine = null,
+        bool includeProviderStores = false)
     {
         var games = _db.GetCollection<GameDetails>("games");
         var fields = Builders<GameDetails>.Projection.Include(g => g.Name).Include(g => g.Appid)
             .Include(g => g.LibrarySource).Include(g => g.LibraryGameKey).Include(g => g.PlatformName)
             .Include(g => g.OwnerLinks).Include(g => g.OwnedBy!.LibraryOwners).Include(g => g.PartyPlay)
-            .Include(g => g.Storefronts).Include(g => g.ManualFields).Include(g => g.UsPrices).Include(g => g.Platforms);
+            .Include(g => g.Storefronts).Include(g => g.ManualFields).Include(g => g.UsPrices).Include(g => g.Platforms)
+            .Include(g => g.IgdbPlatforms);
         // Only the impact check needs saved references. Skip saved descriptions, URLs and images.
         if (examine != null)
-            fields = fields.Include("providerDefaults.platformName").Include("providerDefaults.librarySource")
+            fields = fields.Include(g => g.ExcludedStoreIds)
+                .Include("providerDefaults.platformName").Include("providerDefaults.librarySource")
                 .Include("providerDefaults.platforms").Include("providerDefaults.storefronts.storeId")
                 .Include("providerDefaults.storefronts.name").Include("providerDefaults.storefronts.productId")
                 .Include("providerDefaults.storefronts.providerSource").Include("providerDefaults.storefronts.providerPlatform");
+        else if (includeProviderStores)
+            fields = fields.Include("providerDefaults.storefronts");
         var results = new Dictionary<string, PlatformObservation>();
         using var cursor = await games.Find(FilterDefinition<GameDetails>.Empty)
             .Project<GameDetails>(fields).ToCursorAsync(token);
@@ -72,13 +77,16 @@ public sealed class PlatformUsage(IMongoClient client)
                     results.TryAdd(label.Id, label);
                 }
                 Add("platform", game.PlatformName);
+                // Preview examines these separately because their aliases do not affect compatible copies.
+                if (examine == null)
+                    foreach (var platform in game.IgdbPlatforms ?? []) Add("platform", platform);
                 Add("source", game.LibrarySource, game.PlatformName);
                 foreach (var copy in game.OwnedBy?.LibraryOwners ?? []) Add("source", copy.Platform, game.PlatformName);
                 foreach (var copy in game.OwnerLinks ?? []) Add("copy", copy.Platform);
-                // Manual links already reference stable store IDs. Their display
-                // labels are not provider spellings that need to be remapped.
-                if (game.ManualFields?.Contains("storefronts") != true)
-                    foreach (var store in game.Storefronts ?? [])
+                // Manual links already reference stable IDs. Offer only the underlying
+                // provider spellings for mapping, including after a manual correction.
+                if (includeProviderStores || game.ManualFields?.Contains("storefronts") != true)
+                    foreach (var store in Storefront.ProviderLinks(game) ?? [])
                         Add("store", store.ProviderSource ?? store.Name,
                             store.ProviderPlatform ?? (store.ProductId == null ? game.PlatformName : null));
                 foreach (var offer in game.UsPrices?.Offers ?? [])
@@ -100,7 +108,7 @@ public sealed class PlatformUsage(IMongoClient client)
 
     internal async Task<PlatformLabel[]> Labels(PlatformMap map, CancellationToken token)
     {
-        var current = await Current(token);
+        var current = await Current(token, includeProviderStores: true);
         var saved = await Observations.Find(FilterDefinition<PlatformObservation>.Empty).ToListAsync(token);
         return Summarize(map, current.Concat(saved));
     }
@@ -120,21 +128,30 @@ public sealed class PlatformUsage(IMongoClient client)
         var compatibility = new HashSet<string>();
         var used = new HashSet<string>();
         var suffixesChanged = !before.MergeSuffixes.SequenceEqual(after.MergeSuffixes);
+        void KeepStore(PlatformEntry? entry)
+        {
+            if (entry is { Store: true } && after.ById(entry.Id) is { Store: false })
+                throw new ArgumentException($"Keep the Storefront role for {entry.Name} to preserve saved links, exclusions and prices. " +
+                    "Retire the entry to hide it from new choices.");
+        }
         static bool Changed(PlatformEntry? from, PlatformEntry? to) =>
             from?.Id != to?.Id || from?.Name != to?.Name || from?.CardLabel != to?.CardLabel ||
             from?.SystemLabel != to?.SystemLabel || from?.StoreLabel != to?.StoreLabel ||
+            from?.AvailabilityGroup != to?.AvailabilityGroup || from?.Icon != to?.Icon ||
             from?.Group != to?.Group || from?.Order != to?.Order || from?.Retired != to?.Retired ||
             from?.Hidden != to?.Hidden || from?.PriceLookup != to?.PriceLookup || from?.PriceOffers != to?.PriceOffers ||
             from?.Store != to?.Store || from?.System != to?.System ||
             from != null && to != null && (!from.Domains.SequenceEqual(to.Domains) ||
                 !from.PricePlatforms.SequenceEqual(to.PricePlatforms));
-        void CheckLabel(string role, string? label, string? platform, string key, string title)
+        void CheckLabel(string role, string? label, string? platform, string key, string title, bool availabilityOnly = false)
         {
             if (string.IsNullOrWhiteSpace(label)) return;
             var from = before.Resolve(label, role, platform);
             var to = after.Resolve(label, role, platform);
             if (from != null) used.Add(from.Id);
-            if (from?.Id != to?.Id && role is "source" or "copy" or "platform" or "system") compatibility.Add(key);
+            if (role == "store") KeepStore(from);
+            if (!availabilityOnly && from?.Id != to?.Id && role is "source" or "copy" or "platform" or "system")
+                compatibility.Add(key);
             if (Changed(from, to)) affected[key] = title;
         }
         var labels = await Current(token, (game, key) =>
@@ -147,14 +164,24 @@ public sealed class PlatformUsage(IMongoClient client)
                 used.Add(id);
                 if (Changed(before.ById(id), after.ById(id))) affected[key] = game.Name ?? "Untitled game";
             }
-            if (game.Appid > 0) Reference("steam");
+            void StoreReference(string? id)
+            {
+                KeepStore(before.ById(id));
+                Reference(id);
+            }
+            if (game.Appid > 0) StoreReference("steam");
+            foreach (var platform in game.IgdbPlatforms ?? [])
+                CheckLabel("platform", platform, null, key, game.Name ?? "Untitled game", availabilityOnly: true);
             if (game.Platforms != null)
                 foreach (var field in game.Platforms.ToBsonDocument())
                     if (field.Value.IsBoolean && field.Value.AsBoolean) Reference(field.Name);
-            foreach (var store in game.Storefronts ?? []) Reference(store.StoreId);
-            foreach (var offer in game.UsPrices?.Offers ?? []) Reference(offer.Store.StoreId);
+            foreach (var store in game.Storefronts ?? [])
+                StoreReference(store.StoreId ?? (game.ManualFields?.Contains("storefronts") == true
+                    ? before.Resolve(store.Name, "store")?.Id : null));
+            foreach (var id in game.ExcludedStoreIds ?? []) StoreReference(id);
+            foreach (var offer in game.UsPrices?.Offers ?? []) StoreReference(offer.Store.StoreId);
             if (game.ProviderDefaults is { ElementCount: > 0 } defaults)
-                CheckDefaults(game, defaults, Reference,
+                CheckDefaults(game, defaults, Reference, StoreReference,
                     (role, label, platform) => CheckLabel(role, label, platform, key, game.Name ?? "Untitled game"));
             if (suffixesChanged && !string.IsNullOrWhiteSpace(game.Name))
             {
@@ -176,12 +203,17 @@ public sealed class PlatformUsage(IMongoClient client)
             if (from?.HasRole("profile") != to?.HasRole("profile") ||
                 (from?.ProfileLabel ?? from?.Name) != (to?.ProfileLabel ?? to?.Name)) handles++;
         }
-        if (before.Entries.Any(entry => after.ById(entry.Id) == null))
+        if (before.Entries.Any(after.RemovesEntryOrStore))
         {
             var watches = await _db.GetCollection<PriceWatch>("priceWatches")
                 .Find(FilterDefinition<PriceWatch>.Empty).ToListAsync(token);
-            foreach (var alert in watches.SelectMany(w => w.Inbox.Concat(w.LastDeals ?? [])))
-                if ((before.ById(alert.StoreId) ?? before.Resolve(alert.Store, "store")) is { } store) used.Add(store.Id);
+            foreach (var alert in watches.SelectMany(w => w.Inbox.Concat(w.LastDeals ?? [])
+                .Concat(w.Discord?.Pending ?? []).Concat(w.Discord?.Digest?.Alerts ?? [])))
+                if ((before.ById(alert.StoreId) ?? before.Resolve(alert.Store, "store")) is { } store)
+                {
+                    KeepStore(store);
+                    used.Add(store.Id);
+                }
             foreach (var id in used)
                 if (before.ById(id) is { } entry && after.ById(id) == null)
                     throw new ArgumentException($"Retire {entry.Name} to preserve existing references.");
@@ -191,7 +223,7 @@ public sealed class PlatformUsage(IMongoClient client)
     }
 
     private static void CheckDefaults(GameDetails game, BsonDocument defaults, Action<string?> reference,
-        Action<string, string?, string?> checkLabel)
+        Action<string?> storeReference, Action<string, string?, string?> checkLabel)
     {
         static string? Text(BsonDocument row, string key) =>
             row.GetValue(key, BsonNull.Value) is BsonString value ? value.Value : null;
@@ -212,7 +244,7 @@ public sealed class PlatformUsage(IMongoClient client)
         if (defaults.GetValue("storefronts", BsonNull.Value) is not BsonArray stores) return;
         foreach (var store in stores.OfType<BsonDocument>())
         {
-            reference(Text(store, "storeId"));
+            storeReference(Text(store, "storeId"));
             var name = Text(store, "providerSource") ?? Text(store, "name");
             var evidence = Text(store, "providerPlatform");
             if (evidence != null || Text(store, "productId") != null) checkLabel("store", name, evidence);

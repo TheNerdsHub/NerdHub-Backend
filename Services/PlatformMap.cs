@@ -14,6 +14,8 @@ public sealed class PlatformMap
 
     internal long Revision { get; }
     internal PlatformEntry[] Entries { get; }
+    internal IEnumerable<((string Role, string Key, string? Platform) Alias, string Id)> Aliases =>
+        _aliases.Select(item => (item.Key, item.Value.Id));
     internal PlatformEntry? Retailers { get; }
     internal string[] MergeSuffixes { get; }
 
@@ -21,6 +23,7 @@ public sealed class PlatformMap
     {
         Revision = revision;
         if (entries.Length > 1000) throw new ArgumentException("Add up to 1,000 platform entries.");
+        var groupIcons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries)
         {
             if (entry is null || entry.Id is not { Length: >= 1 and <= 48 } || !char.IsAsciiLetterLower(entry.Id[0])
@@ -28,8 +31,16 @@ public sealed class PlatformMap
                 || entry.Id == "constructor" || !_byId.TryAdd(entry.Id, entry))
                 throw new ArgumentException("Use a unique lowercase ID beginning with a letter. Only letters, numbers and hyphens are allowed.");
             CheckLabel(entry.Name, 80);
-            foreach (var label in new[] { entry.CardLabel, entry.SystemLabel, entry.StoreLabel, entry.ProfileLabel, entry.Group })
+            foreach (var label in new[] { entry.CardLabel, entry.SystemLabel, entry.StoreLabel, entry.ProfileLabel,
+                entry.Group, entry.AvailabilityGroup })
                 if (label != null) CheckLabel(label, 80);
+            if (entry.Icon is not (null or "pc" or "windows" or "mac" or "linux" or "playstation" or "xbox" or
+                "nintendo" or "android" or "ios" or "vr" or "mobile" or "handheld" or "console" or "browser" or
+                "cloud" or "arcade" or "gamepad"))
+                throw new ArgumentException($"Choose a supported platform icon for {entry.Name}.");
+            if (!entry.Retired && entry.Icon != null && entry.AvailabilityLabel is { } family &&
+                !groupIcons.TryAdd(family, entry.Icon) && groupIcons[family] != entry.Icon)
+                throw new ArgumentException($"Choose one icon for the {family} availability group.");
             if (entry.Hint != null) CheckLabel(entry.Hint, 160);
             if ((entry.Store || entry.OtherRetailers) && string.IsNullOrWhiteSpace(entry.Group))
                 throw new ArgumentException($"Choose a storefront group for {entry.Name}.");
@@ -106,6 +117,9 @@ public sealed class PlatformMap
         .Where(c => !char.IsWhiteSpace(c) && c is not ('.' or '-' or '_'))).ToLowerInvariant();
 
     internal PlatformEntry? ById(string? id) => id == null ? null : _byId.GetValueOrDefault(id);
+
+    internal bool RemovesEntryOrStore(PlatformEntry previous) =>
+        ById(previous.Id) is not { } next || previous.Store && !next.Store;
 
     internal bool NeedsPlatform(string role, string label, string? platform) =>
         _needsPlatform.Contains((role, Key(label))) && Resolve(platform, "platform") == null;

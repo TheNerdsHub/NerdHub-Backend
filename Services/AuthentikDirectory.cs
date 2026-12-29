@@ -62,8 +62,10 @@ public sealed class AuthentikDirectory(IHttpClientFactory factory, IConfiguratio
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
                 using var response = await client.SendAsync(request, timeout.Token);
-                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                    throw new DirectoryException("Check the Authentik API token and its permission to read group members.");
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                    throw new DirectoryException("Authentik rejected the directory token. Check its expiry and that its intent is API Token.");
+                if (response.StatusCode == HttpStatusCode.Forbidden)
+                    throw new DirectoryException("Authentik denied access to the user list. Check that the API token’s owner has “Can view user” on the intended members.");
                 if (response.StatusCode != HttpStatusCode.OK)
                     throw new DirectoryException("Could not load the Authentik group. Check the group UUID and try again.");
 

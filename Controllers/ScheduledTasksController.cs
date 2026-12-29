@@ -10,7 +10,7 @@ namespace NerdHub.Controllers;
 [ApiController]
 [Authorize(Policy = Access.Admin)]
 [Route("api/scheduled-tasks")]
-public sealed class ScheduledTasksController(ScheduledTasks tasks, UpdateJobs jobs, TimeProvider time) : ControllerBase
+public sealed class ScheduledTasksController(ScheduledTasks tasks, UpdateJobs jobs, TimeProvider time, IgdbClient igdb) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken token)
@@ -65,8 +65,8 @@ public sealed class ScheduledTasksController(ScheduledTasks tasks, UpdateJobs jo
         UpdateRequest normalized;
         try { normalized = UpdateJobRequest.Normalize(request.Task); }
         catch (ArgumentException exception) { return (null, BadRequest(exception.Message)); }
-        if (normalized.Kind == "wishlists" && !social.IsConfigured)
-            return (null, Problem("Configure the Steam Web API key before syncing wishlists.", statusCode: 503));
+        if (UpdateJobRequest.ConfigurationError(normalized, social, igdb) is { } error)
+            return (null, Problem(error, statusCode: StatusCodes.Status503ServiceUnavailable));
         return (new ScheduledTask
         {
             Task = normalized,

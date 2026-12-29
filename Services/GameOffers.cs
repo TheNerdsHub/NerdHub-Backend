@@ -32,7 +32,10 @@ internal static class GameOffers
         {
             string Key(Storefront row) => map?.StoreKey(row.Name, row.StoreId) ?? row.StoreId ?? row.Name;
             var key = Key(store);
-            var selected = game.Storefronts.FirstOrDefault(row => key.Equals(Key(row), StringComparison.OrdinalIgnoreCase));
+            // Detail reads can already contain both automatic and manual rows.
+            // Wishlists and the party planner see the original manual rows.
+            var selected = game.Storefronts.FirstOrDefault(row => row.Source != "IGDB" &&
+                key.Equals(Key(row), StringComparison.OrdinalIgnoreCase));
             if (Storefront.ValidLink(selected?.Url) is { } url) return url;
         }
         return Storefront.ValidLink(store.Url);
@@ -48,16 +51,29 @@ internal static class GameOffers
             { StoreId = "steam" };
     }
 
+    // A price can expire while its seller link is still useful. Check region,
+    // currency and seller exclusions once for both listings and observations.
+    internal static IEnumerable<(Storefront Store, StoreOffer Offer)> PriceListings(GameDetails game,
+        SteamStoreRegion region, PlatformMap? map)
+    {
+        if (region is not { Country: "us", Currency: "USD" } || game.UsPrices?.Offers is not { } offers) yield break;
+        foreach (var offer in offers)
+        {
+            if (offer.Price.Currency != region.Currency || offer.Price.Final < 0) continue;
+            var store = map == null ? offer.Store : offer.Store.Resolved(map);
+            if (store.StoreId != null && game.ExcludedStoreIds?.Contains(store.StoreId) == true) continue;
+            yield return (store, offer);
+        }
+    }
+
     // The observation status, store region and explicit expiry determine display
     // eligibility. Alert freshness and ownership compatibility are independent.
     internal static IEnumerable<GameOffer> Observations(GameDetails game, SteamStoreRegion region, DateTime now, PlatformMap? map = null)
     {
         if (Steam(game, region, map) is { } steam) yield return steam;
-        if (region is not { Country: "us", Currency: "USD" } || game.UsPrices is not { } prices) yield break;
-        foreach (var offer in prices.Offers)
+        if (game.UsPrices is not { } prices) yield break;
+        foreach (var (store, offer) in PriceListings(game, region, map))
         {
-            if (offer.Price.Currency != region.Currency || offer.Price.Final < 0) continue;
-            var store = map == null ? offer.Store : offer.Store.Resolved(map);
             var status = offer.Expiry <= now ? "expired" : prices.Stale ? PriceObservation.Stale : PriceObservation.Priced;
             yield return new(store.Name, offer.Price, status, region.Country,
                 prices.CheckedAt, offer.Expiry, Destination(game, store, map)) { StoreId = store.StoreId };
@@ -78,7 +94,6 @@ internal static class GameOffers
     private static StoreListing[] Listings(GameDetails game, GameOffer[] observations, PlatformMap map)
     {
         var rows = new Dictionary<string, StoreListing>(StringComparer.OrdinalIgnoreCase);
-        var manual = game.ManualFields?.Contains("storefronts") == true;
         void Add(Storefront store, GameOffer? offer = null)
         {
             var key = map.StoreKey(store.Name, store.StoreId);
@@ -88,7 +103,7 @@ internal static class GameOffers
                 if (offer == null && previous.Store.Url != null) return;
                 // Keep a corrected destination even when the provider still knows
                 // an old link. Steam app IDs always have their own canonical URL.
-                if (offer != null && previous.Store.Url != null && (manual || !offer.Current) &&
+                if (offer != null && previous.Store.Url != null && (previous.Store.Source == "Manual" || !offer.Current) &&
                     !(offer.StoreId == "steam" && game.Appid > 0))
                 {
                     rows[key] = previous with { Offer = offer };
@@ -108,7 +123,7 @@ internal static class GameOffers
         {
             if (offer.StoreId == "steam" && game.Appid > 0 && map.ById("steam") is { Store: true } steam)
                 Add(new Storefront(offer.Store, game.Appid.ToString(), offer.Url, steam.Order)
-                    { Group = steam.Group!, StoreId = steam.Id }, offer);
+                    { Group = steam.Group!, StoreId = steam.Id, Source = "Steam" }, offer);
             else if (stores.TryGetValue(map.StoreKey(offer.Store, offer.StoreId), out var store))
                 Add(store, offer);
         }
@@ -126,7 +141,9 @@ internal static class GameOffers
             if (selected.UsPrices is { } prices)
                 selected.UsPrices = prices with
                 {
-                    Offers = prices.Offers.Select(o => o with { Store = o.Store.Resolved(map) }).ToArray()
+                    Offers = prices.Offers.Select(o => o with { Store = o.Store.Resolved(map) with { Source = "IsThereAnyDeal" } })
+                        .Where(o => o.Store.StoreId == null || selected.ExcludedStoreIds?.Contains(o.Store.StoreId) != true)
+                        .ToArray()
                 };
         }
         game.SteamOffer = Steam(selected, region, map);

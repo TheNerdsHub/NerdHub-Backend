@@ -10,7 +10,8 @@ public enum UpdateJobKind
     Wishlists,
     PendingMetadata,
     SteamMatchReview,
-    ItadBackfill
+    ItadBackfill,
+    Availability
 }
 
 public class UpdateJob
@@ -24,6 +25,8 @@ public class UpdateJob
     public bool OverrideExisting { get; init; }
     [BsonIgnoreIfNull]
     public string[]? GameIds { get; init; }
+    [BsonIgnoreIfDefault]
+    public bool MissingOnly { get; init; }
     public List<int>? AppIds { get; init; }
     public int BatchSize { get; init; }
     public DateTime QueuedAt { get; init; } = DateTime.UtcNow;

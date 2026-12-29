@@ -150,6 +150,7 @@ builder.Services.AddScoped<AccountConnections>();
 builder.Services.AddScoped<ProfileAssignments>();
 builder.Services.AddScoped<MemberDirectory>();
 builder.Services.AddScoped<AuthentikDirectory>();
+builder.Services.AddScoped<AuthentikAvatar>();
 builder.Services.AddHttpClient("authentik", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     .RemoveAllLoggers();

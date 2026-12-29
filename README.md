@@ -137,6 +137,8 @@ for a Steam metadata sync. For non-Steam games, search IGDB from the queue and c
 match. NerdHub stores the IGDB ID and fills available descriptions, covers, genres, release dates,
 developers, and publishers. Existing descriptions and covers take priority.
 
+A confirmed match imports platform names, recognized products and store websites. Use **Admin → Platforms & Stores → All IGDB matches → Refresh Platform & Storefront Availability** after upgrading. The job refreshes existing linked editions without a separate pricing key. It supports one edition or only those missing automatic links. See [store discovery and filters](docs/storefronts/README.md) for scope and [editing](docs/game-editor.md) to preserve individual corrections.
+
 Register a [Twitch developer application](https://api-docs.igdb.com/#getting-started) and set
 `Igdb__ClientId` and `Igdb__ClientSecret` in the backend environment. The queue is available
 without credentials. For Compose, use `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` instead.
@@ -221,6 +223,7 @@ token in `X-CSRF-TOKEN`. The session returns `loginEnabled: false` and `user: nu
 Set `Auth__Authority`, `Auth__ClientId`, and `Auth__ClientSecret` together to enable OIDC.
 Set `Auth__ProfileSettingsUrl` to the HTTPS page where users manage [profile pictures](docs/avatars.md).
 The optional `picture` ID-token claim should point to an HTTPS image.
+For Authentik file uploads, opt into [avatar import on sign-in](docs/avatars.md) with `Auth__ImportAuthentikAvatar=true`.
 Set `Auth__AdminGroup` to `nerdhub-admins` to grant admin access to users whose OIDC ID token includes that exact group name in the `groups` claim. `Auth__AdminSubject` can also grant admin access to a single matching `sub`.
 Group changes take effect when NerdHub issues a new login session. Existing sessions use the group claims they received at sign-in.
 The Discord process uses `Auth__DiscordApiToken` as its bearer credential.

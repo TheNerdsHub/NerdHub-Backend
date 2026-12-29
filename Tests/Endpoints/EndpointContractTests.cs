@@ -94,6 +94,7 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/Games/playnite", "admin", 400, null },
         { "GET", "/api/Games/by-id/{id}", "public", 404, null },
         { "GET", "/api/Games/by-id/{id}/editor", "admin", 404, null },
+        { "GET", "/api/Games/by-id/{id}/store-suggestions", "admin", 503, null },
         { "GET", "/api/Games/by-id/{id}/steamgriddb/search", "admin", 503, null },
         { "GET", "/api/Games/by-id/{id}/steamgriddb", "admin", 503, null },
         { "GET", "/api/Games/by-id/{id}/steamgriddb/preview", "admin", 404, null },

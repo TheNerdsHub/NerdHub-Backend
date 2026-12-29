@@ -151,12 +151,12 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
 
         var primary = Fields("_id", "appid", "name", "shortDescription", "headerImage", "platformName",
             "librarySource", "ownedBy", "manualOwners", "genres", "categories", "platforms", "partyPlay",
-            "editRevision", "LastModifiedTime", "priceOverview", "priceObservation", "isFree", "usPrices");
+            "editRevision", "LastModifiedTime", "priceOverview", "priceObservation", "isFree", "usPrices", "excludedStoreIds");
         primary["headerImage"] = GameFieldSync.HeaderUrl;
         var secondary = Fields("_id", "appid", "name", "manualOwners", "genres", "categories", "platforms");
         secondary.Add("ownedBy", new BsonDocument("steamId", "$ownedBy.steamId"));
         if (selectedAppId.HasValue)
-            secondary.AddRange(Fields("priceOverview", "priceObservation", "isFree", "usPrices", "partyPlay"));
+            secondary.AddRange(Fields("priceOverview", "priceObservation", "isFree", "usPrices", "excludedStoreIds", "partyPlay"));
 
         var isPrimary = new BsonDocument("$eq", new BsonArray { "$_id", "$titleId" });
         var accumulator = new BsonDocument
@@ -207,7 +207,8 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
             {
                 { "matchedAppId", "$selected.appid" }, { "priceOverview", "$selected.priceOverview" },
                 { "priceObservation", "$selected.priceObservation" }, { "isFree", "$selected.isFree" },
-                { "usPrices", "$selected.usPrices" }, { "partyPlay", "$selected.partyPlay" }
+                { "usPrices", "$selected.usPrices" }, { "excludedStoreIds", "$selected.excludedStoreIds" },
+                { "partyPlay", "$selected.partyPlay" }
             }));
         }
         return merged;
@@ -258,22 +259,28 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
 
     internal async Task<GameDetails> Combine(GameDetails requested, GameMergeState state, CancellationToken token)
     {
+        // A title card summarizes all editions. A detail page describes the selected
+        // edition, so capture its supported systems before ApplyVariants unions them.
+        var map = platforms.Current;
+        var availability = new CatalogAvailability(map, region);
+        requested.Availability = availability.Describe(requested);
         var root = state.Root(requested.Id);
         var aliases = state.Aliases(root).ToArray();
         if (aliases.Length == 0)
         {
             requested.OwnerPlatforms = GameOwnershipMerge.Platforms([requested]);
-            return GameOffers.Describe(requested, region, clock.GetUtcNow().UtcDateTime, platforms.Current);
+            return GameOffers.Describe(requested, region, clock.GetUtcNow().UtcDateTime, map);
         }
 
         var ids = aliases.Append(root).Where(id => id != requested.Id);
         var games = await _games.Find(Builders<GameDetails>.Filter.In(game => game.Id, ids))
             .Project<GameDetails>(WithoutCover).ToListAsync(token);
+        foreach (var edition in games) edition.Availability = availability.Describe(edition);
         games.Add(requested);
         var canonical = games.FirstOrDefault(game => game.Id == root) ?? requested;
         if (canonical != requested) canonical.MatchedEdition = requested;
         ApplyVariants(canonical, games.Where(game => game != canonical).OrderBy(game => game.Id).ToArray());
-        return GameOffers.Describe(canonical, region, clock.GetUtcNow().UtcDateTime, platforms.Current);
+        return GameOffers.Describe(canonical, region, clock.GetUtcNow().UtcDateTime, map);
     }
 
     internal async Task CombinePage(List<GameDetails> page, GameMergeState state, CancellationToken token)
@@ -297,7 +304,7 @@ public sealed partial class GameMerges(IMongoClient client, SteamStoreRegion reg
         canonical.Editions = editions.Select(game => new GameEdition(
             game.Id, game.Appid, game.Name, game.PlatformName, game.LibrarySource)
         {
-            IgdbId = game.IgdbId, ItadId = game.ItadId,
+            IgdbId = game.IgdbId, ItadId = game.ItadId, Availability = game.Availability,
             PartyPlay = game.PartyPlay?.Normalized(), EditRevision = game.EditRevision
         }).ToArray();
         canonical.Genres = editions.SelectMany(game => game.Genres ?? []).DistinctBy(tag => tag.Description).ToList();

@@ -30,11 +30,23 @@ public sealed partial class ManualGamesController
         if (game == null) return NotFound();
         // Keep editions separate, including the accounts and supported systems the combined view merges.
         game.OwnerPlatforms = GameOwnershipMerge.Platforms([game]);
-        game.Storefronts = Storefront.ForEdition(game, platforms.Current);
+        var map = platforms.Current;
+        var storeLinksCleared = Storefront.Cleared(game);
+        var excludedStoreIds = game.ExcludedStoreIds ?? [];
+        game.Storefronts = Storefront.ForEdition(game, map);
         var defaults = new Dictionary<string, JsonElement?>();
         if (game.ProviderDefaults is { ElementCount: > 0 } stored)
         {
             var original = BsonSerializer.Deserialize<GameDetails>(stored);
+            if (original.Storefronts != null)
+            {
+                // Resolve the automatic links just as they would look after
+                // restoring this field on the currently selected edition.
+                original.Storefronts = Storefront.ForEdition(new GameDetails
+                    { PlatformName = game.PlatformName, Storefronts = original.Storefronts }, map);
+                if (storeLinksCleared)
+                    excludedStoreIds = (original.Storefronts ?? []).Select(row => row.StoreId).OfType<string>().Distinct().ToArray();
+            }
             var values = JsonSerializer.SerializeToElement(new GameDetailResponse(original), JsonDefaults.CreateResponseOptions());
             foreach (var field in GameFieldSync.Editable)
             {
@@ -46,7 +58,7 @@ public sealed partial class ManualGamesController
         return Ok(new
         {
             rootId = state.Root(gameId).ToString(), edition = new GameDetailResponse(game, includeOwners: true),
-            manualFields = game.ManualFields ?? [], sources = game.FieldSources ?? [], defaults,
+            manualFields = game.ManualFields ?? [], sources = game.FieldSources ?? [], defaults, excludedStoreIds, storeLinksCleared,
             game.HeaderArt, game.PortraitArt, igdbEnabled = igdb.Enabled, steamGridDbEnabled = steamGrid.Enabled
         });
     }

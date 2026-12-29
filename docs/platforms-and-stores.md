@@ -18,11 +18,43 @@ labels again and preserves the existing entries. Once the `collected`
 marker is set, restart skips this scan. The admin review page still checks
 current records alongside the saved observations.
 
-An empty entries array is a saved decision. Restarts and upgrades reuse the
-saved revision, even when it has no entries. A failed database read cannot
-create a new configuration. If a browser request fails, use **Retry**.
+An empty entries array is a saved decision. Restarts and upgrades leave
+it empty. A failed database read cannot create a new configuration.
+If a browser request fails, use **Retry**.
 Deleting the registry document would make the next startup treat the
 installation as new.
+
+On the first upgrade with platform icons, NerdHub updates recognized entries
+in the current and previous configurations. The update adds platform families,
+icons, unclaimed store spellings and product domains. It adds Android and
+iOS platform entries where the corresponding mobile stores are active and
+those platform names are still free. A changed registry advances by one
+revision. Existing aliases, custom domains, removed stores and saved
+storefront groups stay in place. The `availabilityConfigured` marker keeps
+later restarts from reapplying defaults after an administrator clears a
+group, removes a mapping or chooses text only.
+
+## Group platforms on game cards
+
+1. Open **Admin → Platforms & Stores**, then edit a store or platform.
+   Under **Platform Availability**, select an **Availability Group** or
+   enter a new group name. Use the same name to show several entries once.
+   For example, PlayStation 4 and PlayStation 5 can share **PlayStation**.
+2. Select a **Platform Icon** or **Text only**. Check the card preview and
+   the list of other entries sharing that icon. An icon change applies to
+   the whole active group.
+3. Choose **Preview Changes**, check the affected games and **Confirm
+   Save**. Changes appear in the catalog and its **Available on** filter.
+   Use **Undo Last Change** if needed.
+
+Leaving the group blank on a platform or supported system uses its card
+label or display name. Leave it blank on a store-only entry if a link
+cannot tell you what hardware runs the game. **Storefront Group** controls
+where a seller appears on the game page. For example, Google Play can
+appear under **Mobile** and contribute **Android** to the card.
+
+Platform families do not combine ownership records or establish crossplay.
+Use Party Play to confirm which copies work together.
 
 ## Review an import
 
@@ -31,8 +63,9 @@ installation as new.
    and either **Platforms** or **Sources**. Including **Game Id** gives the
    most accurate counts. Without an ID, scans group by source and title.
    Scans leave games, ownership and playtime unchanged.
-2. Open **Needs Review** to find unknown spellings or labels that need a
-   platform to disambiguate them. **All** also includes hidden entries.
+2. Open **Needs Review** to find unknown spellings, including saved IGDB
+   platform names, or labels that need a platform to disambiguate them.
+   **All** also includes hidden entries.
    Counts and example titles can include skipped rows and historical scans.
    Repeating the same scan retains each observation once.
 3. Choose **Map**, **Change Mapping** or **Create Entry**. An unresolved
@@ -77,8 +110,10 @@ before changing the edition. Check the player's actual platforms in
   preserves saved handles. Discord and Plex can be profile-only services.
 - **Retire Entry** keeps existing references while removing the choice from
   pickers and Profile. **Remove Unused Entry** checks current references
-  again on save. Saved provider defaults also count, even if an override
-  clears a label or link. This lets **Restore** recover the original value.
+  again on save. Saved provider defaults and excluded storefront IDs also
+  count, even if an override clears a label or link. Keep **Storefront**
+  enabled on a referenced store so saved links, exclusions and prices can
+  still be resolved. Use **Retire Entry** to stop offering it for new links.
 - **Provider and Merge Rules** controls store domains, pricing eligibility,
   provider platform names and the suffixes used to suggest possible merges.
   Suggestions require an explicit merge. Provider IDs and Playnite import
@@ -86,8 +121,10 @@ before changing the edition. Check the player's actual platforms in
 
 ## Deployment notes
 
-Deploy the API with the matching frontend and Discord bot. Re-register the
-bot commands once in their existing guild or global scope to turn on
+Before upgrading, back up the database and deploy the new API across all
+replicas together. A build that predates platform icons may fail to read
+the upgraded registry. Keep the matching frontend and Discord bot.
+Re-register the bot commands once in their existing guild or global scope to turn on
 autocomplete for `/randomgame platform` and `/sharedgame store`. Later
 registry edits need no Discord registration, restart or deployment.
 
@@ -99,6 +136,7 @@ a new preview.
 
 To rehearse the upgrade, run `./tests/e2e/run.sh --platform-upgrade` from
 the NerdHub-Docker checkout. It uses a disposable database, recreates both
-containers and verifies alias removal, repeat scans and an intentionally
-empty list. Read `platform-upgrade.log` in the test artifacts for startup
-and memory measurements.
+containers and verifies alias removal, repeat scans, an intentionally
+empty list and migration of saved groups and icons. Read
+`platform-upgrade.log` in the test artifacts for startup and memory
+measurements.

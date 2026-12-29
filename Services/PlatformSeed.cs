@@ -2,7 +2,7 @@ using NerdHub.Models;
 
 namespace NerdHub.Services;
 
-/// <summary>One-time migration data. Never consulted when resolving names or reading a saved configuration.</summary>
+/// <summary>Install and one-time upgrade defaults. Live lookups always use the saved registry.</summary>
 internal static class PlatformSeed
 {
     internal static PlatformEntry[] Create()
@@ -20,7 +20,7 @@ internal static class PlatformSeed
         PlatformEntry Console(string id, string name, int order, string[] aliases, string[] suffixes) =>
             new(id, name) { Platform = true, Source = true, Order = order, Aliases = aliases, MergeSuffixes = suffixes };
 
-        return
+        return WithAvailability(
         [
             Store("steam", "Steam", 0, pc, ["steampowered.com"], ["Steam Store"]) with { ShowOnProfile = true },
             Store("epic", "Epic Games Store", 1, pc, ["epicgames.com"], ["Epic", "Epic Games", "Epic Game Store", "EGS"])
@@ -91,6 +91,87 @@ internal static class PlatformSeed
             Store("appstore", "App Store", 301, "Mobile", [], ["Apple App Store", "iOS App Store"]) with { PriceOffers = false },
             new("discord", "Discord") { Order = 400, ShowOnProfile = true },
             new("plex", "Plex") { Order = 401, ShowOnProfile = true }
-        ];
+        ]);
+    }
+
+    // Only fill the new display settings and previously unclaimed provider spellings.
+    // Never restore a legacy alias, replace an administrator's rule or recreate a removed store.
+    internal static PlatformDocument? Upgrade(PlatformDocument saved)
+    {
+        if (saved.AvailabilityConfigured) return null;
+        var entries = WithAvailability(saved.Entries);
+        var previous = saved.Previous == null ? null : WithAvailability(saved.Previous);
+        if (entries.SequenceEqual(saved.Entries) && (previous == null || previous.SequenceEqual(saved.Previous!)))
+            return null;
+        return saved with
+        {
+            Revision = checked(saved.Revision + 1), Entries = entries, Previous = previous, AvailabilityConfigured = true
+        };
+    }
+
+    private static PlatformEntry[] WithAvailability(PlatformEntry[] entries)
+    {
+        if (entries.Length == 0) return entries;
+        var map = new PlatformMap(entries);
+        string[] xboxMarkets = ["Xbox Marketplace", "Xbox Live Marketplace"];
+        PlatformEntry Configure(PlatformEntry entry)
+        {
+            if (entry.Retired || entry.Icon != null || entry.AvailabilityGroup != null) return entry;
+            var (group, icon) = entry.Id switch
+            {
+                "windows" or "steam" or "epic" or "gog" or "microsoft" or "itch" or "ea" or "ubisoft" or
+                    "battlenet" or "humble" or "gmg" => ("PC", "pc"),
+                "mac" => ("Mac", "mac"),
+                "linux" => ("Linux", "linux"),
+                "playstation" or "ps3" or "ps4" or "ps5" => ("PlayStation", "playstation"),
+                "xbox" or "xbox-one" or "xbox-360" or "xbox-series" => ("Xbox", "xbox"),
+                "nintendo" or "switch" or "switch-2" => ("Nintendo", "nintendo"),
+                "meta" => ("Meta Quest", "vr"),
+                "googleplay" => ("Android", "android"),
+                "appstore" => ("iOS", "ios"),
+                _ => (null, null)
+            };
+            if (group == null) return entry;
+            // An existing custom card label can continue to identify a separate platform.
+            if (entry.CardLabel == null || entry.CardLabel == group)
+                entry = entry with { AvailabilityGroup = group, Icon = icon };
+            if (!entry.Store) return entry;
+
+            // Provider-specific spellings should never turn a store alias into a new copy source.
+            (string[] Aliases, string[] Hosts) extra = entry.Id switch
+            {
+                "googleplay" => (["Android"], ["play.google.com"]),
+                "appstore" => (["Apple", "iTunes"], ["apps.apple.com", "itunes.apple.com"]),
+                "nintendo" => (["Nintendo eShop"], []),
+                "xbox" => (["XBLA", .. xboxMarkets], []),
+                // Extend an existing Windows-specific Xbox mapping only when it is still enabled.
+                "microsoft" when map.ById("xbox") is { Store: true, Retired: false } &&
+                    map.ById("windows") is { Platform: true, Retired: false } windows &&
+                    map.Resolve("Xbox", "store", windows.Name)?.Id == entry.Id => (xboxMarkets, []),
+                "playstation" => (["PlayStation Store US", "PlayStation Store (US)"], []),
+                "meta" => (["Oculus Store", "Meta Quest Store"], ["www.meta.com", "oculus.com"]),
+                "ubisoft" => (["Ubisoft Store"], ["store.ubisoft.com"]),
+                "ea" => ([], ["www.ea.com"]),
+                _ => ([], [])
+            };
+            var rules = extra.Aliases.Where(name => map.Resolve(name, "store") == null && !map.NeedsPlatform("store", name, null))
+                .Take(250 - entry.Rules.Length)
+                .Select(name => new PlatformRule("store", name, entry.Id == "microsoft" ? "windows" : null)).ToArray();
+            var domains = extra.Hosts.Where(name => map.ByHost(name) == null).Take(50 - entry.Domains.Length).ToArray();
+            if (rules.Length > 0) entry = entry with { Rules = [.. entry.Rules, .. rules] };
+            if (domains.Length > 0) entry = entry with { Domains = [.. entry.Domains, .. domains] };
+            return entry;
+        }
+
+        var configured = entries.Select(Configure).ToList();
+        void AddMobile(string store, string id, string name, int order)
+        {
+            if (configured.Count >= 1000 || map.ById(store) is not { Store: true, Retired: false } ||
+                map.ById(id) != null || map.Resolve(name, "platform") != null) return;
+            configured.Add(new(id, name) { Platform = true, Order = order, AvailabilityGroup = name, Icon = id });
+        }
+        AddMobile("googleplay", "android", "Android", 310);
+        AddMobile("appstore", "ios", "iOS", 311);
+        return [.. configured];
     }
 }

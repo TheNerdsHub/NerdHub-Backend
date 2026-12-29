@@ -86,6 +86,205 @@ public class PlatformTests
     }
 
     [Fact]
+    public async Task RegistryPublishesHardwareFamiliesAndIconsSeparatelyFromStoreGroupsAndCopyAliases()
+    {
+        var map = new PlatformMap(PlatformSeed.Create());
+        foreach (var (name, group, icon) in new[]
+        {
+            ("Windows", "PC", "pc"), ("Steam", "PC", "pc"), ("Mac", "Mac", "mac"),
+            ("PlayStation 5", "PlayStation", "playstation"), ("Xbox Series X|S", "Xbox", "xbox"),
+            ("Nintendo Switch 2", "Nintendo", "nintendo"), ("Meta Quest", "Meta Quest", "vr"),
+            ("Android", "Android", "android"), ("iOS", "iOS", "ios")
+        })
+        {
+            var entry = map.Resolve(name)!;
+            Assert.Equal(group, entry.AvailabilityLabel);
+            Assert.Equal(icon, entry.Icon);
+        }
+        Assert.Equal("appstore", map.ByHost("apps.apple.com")?.Id);
+        Assert.Equal("appstore", map.ByHost("itunes.apple.com")?.Id);
+        Assert.Equal("googleplay", map.ByHost("play.google.com")?.Id);
+        Assert.Equal("appstore", map.Resolve("Apple", "store")?.Id);
+        Assert.Null(map.Resolve("Apple", "source"));
+        Assert.Equal("googleplay", map.Resolve("Android", "store")?.Id);
+        Assert.Equal("android", map.Resolve("Android", "platform")?.Id);
+        Assert.Equal("nintendo", map.Resolve("Nintendo eShop", "store")?.Id);
+        Assert.Equal("playstation", map.Resolve("playstation_store_us", "store")?.Id);
+        Assert.Equal("xbox", map.Resolve("xbox_marketplace", "store")?.Id);
+        Assert.Equal("microsoft", map.Resolve("xbox_marketplace", "store", "PC (Microsoft Windows)")?.Id);
+        Assert.Equal("xbox", map.Resolve("XBLA", "store", "Xbox 360")?.Id);
+        Assert.NotEqual(map.Id("PS5"), map.Id("PS4"));
+
+        using var host = new EndpointHost();
+        using var client = await host.ClientAsync(Actor.Anonymous);
+        var result = await client.GetFromJsonAsync<JsonElement>("/api/platforms");
+        var google = result.GetProperty("entries").EnumerateArray().Single(e => e.GetProperty("id").GetString() == "googleplay");
+        Assert.Equal("Mobile", google.GetProperty("group").GetString());
+        Assert.Equal("Android", google.GetProperty("availabilityGroup").GetString());
+        Assert.Equal("android", google.GetProperty("icon").GetString());
+        Assert.False(google.TryGetProperty("domains", out _));
+    }
+
+    [Fact]
+    public void AvailabilityUpgradeKeepsCustomMappingsUndoAndAnIntentionallyEmptyRegistry()
+    {
+        MongoMapping.Register();
+        var phone = new PlatformEntry("mobile", "My Phone")
+            { Platform = true, Store = true, Group = "Phone", Aliases = ["Android"], Domains = ["apple.com"] };
+        var android = new PlatformEntry("googleplay", "GP") { Store = true, Group = "My Downloads" };
+        var apple = new PlatformEntry("appstore", "App Store") { Store = true, Group = "Apple" };
+        var epic = new PlatformEntry("epic", "EG") { Store = true, Hidden = true, Group = "Other" };
+        var old = new PlatformDocument("registry", 8, [phone, android, apple, epic], [epic], true).ToBsonDocument();
+        Assert.Equal("epic", old["previous"][0]["_id"].AsString);
+        old.Remove("availabilityConfigured");
+        var saved = BsonSerializer.Deserialize<PlatformDocument>(old);
+        var upgraded = PlatformSeed.Upgrade(saved)!;
+        Assert.True(upgraded.AvailabilityConfigured);
+        Assert.Equal(9, upgraded.Revision);
+        var map = new PlatformMap(upgraded.Entries);
+        Assert.Equal("PC", Assert.Single(upgraded.Previous!).AvailabilityLabel);
+        Assert.True(map.ById("epic")!.Hidden);
+        Assert.Null(map.Resolve("EGS"));
+        Assert.Equal("mobile", map.Resolve("Android", "platform")?.Id);
+        Assert.Equal("mobile", map.Resolve("Android", "store")?.Id);
+        Assert.Equal("mobile", map.ByHost("apps.apple.com")?.Id);
+        Assert.Equal("googleplay", map.ByHost("play.google.com")?.Id);
+        Assert.Equal("My Downloads", map.ById("googleplay")!.Group);
+        Assert.Equal("iOS", map.ById("ios")!.AvailabilityLabel);
+        Assert.Null(map.ById("steam"));
+        Assert.Null(PlatformSeed.Upgrade(upgraded with { Entries = [epic] }));
+        Assert.Null(PlatformSeed.Upgrade(new PlatformDocument("registry", 10, [])));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartupUpgradesOnlyTheReadRevisionAndRespectsAConcurrentSave(bool won)
+    {
+        using var host = new EndpointHost();
+        var documents = Mock.Get(host.Services.GetRequiredService<IMongoClient>()
+            .GetDatabase("NH-Games").GetCollection<PlatformDocument>("platforms"));
+        var gameStore = new PlatformEntry("steam", "Steam") { Store = true, Group = "Desktop" };
+        var original = new PlatformDocument("registry", 7, [gameStore], Collected: true);
+        var other = original with { Revision = 8, Entries = [], AvailabilityConfigured = true };
+        documents.SetupSequence(c => c.FindAsync(It.IsAny<FilterDefinition<PlatformDocument>>(),
+            It.IsAny<FindOptions<PlatformDocument, PlatformDocument>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(EndpointHost.Cursor([original])).ReturnsAsync(EndpointHost.Cursor([other]));
+        documents.Setup(c => c.ReplaceOneAsync(It.IsAny<FilterDefinition<PlatformDocument>>(),
+            It.IsAny<PlatformDocument>(), It.IsAny<ReplaceOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReplaceOneResult.Acknowledged(won ? 1 : 0, won ? 1 : 0, null));
+        using var registry = ActivatorUtilities.CreateInstance<PlatformRegistry>(host.Services);
+        await registry.StartAsync(default);
+        try
+        {
+            Assert.Equal(8, registry.Current.Revision);
+            Assert.Equal(won ? "PC" : null, registry.Current.ById("steam")?.AvailabilityGroup);
+            var write = Assert.Single(documents.Invocations, call => call.Method.Name == "ReplaceOneAsync");
+            var condition = (FilterDefinition<PlatformDocument>)write.Arguments[0];
+            Assert.Equal(7L, condition.Render(EndpointHost.RenderArgs(documents))["revision"].AsInt64);
+            var next = (PlatformDocument)write.Arguments[1];
+            Assert.True(next.AvailabilityConfigured);
+            Assert.Equal("Desktop", Assert.Single(next.Entries).Group);
+        }
+        finally { await registry.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task AvailabilityImpactIncludesIgdbPlatformsAndDeliberatelyRemovedStoreLinks()
+    {
+        using var host = new EndpointHost();
+        var usage = host.Services.GetRequiredService<PlatformUsage>();
+        var console = new PlatformEntry("handheld", "Handheld") { Platform = true, Icon = "handheld" };
+        var store = new PlatformEntry("store", "Store") { Store = true, Group = "Shopping" };
+        var before = new PlatformMap([console, store]);
+        EndpointHost.Find(host.Games,
+            new GameDetails
+            {
+                Name = "Portable", IgdbPlatforms = ["Handheld", "Unknown"],
+                ManualFields = ["storefronts"], Storefronts = [new("Manual store", null, null, 0)],
+                ProviderDefaults = new BsonDocument("storefronts", new BsonArray
+                    { new Storefront("Original", "123", null, 0) { ProviderSource = "New IGDB seller" }.ToBsonDocument() })
+            },
+            new GameDetails { Name = "Exclusion", ExcludedStoreIds = ["store"] });
+        var preview = await usage.Preview(before, new PlatformMap([
+            console with { Icon = "console", Aliases = ["Unknown"] }, store with { AvailabilityGroup = "PC" }
+        ]), default);
+        Assert.Equal(2, preview.Games);
+        Assert.Equal(0, preview.Compatibility);
+        var review = await usage.Labels(before, default);
+        Assert.Contains(review, label => label.Label == "Unknown" && label.EntryId == null);
+        Assert.Contains(review, label => label.Label == "New IGDB seller" && label.Role == "store");
+        Assert.DoesNotContain(review, label => label.Label == "Manual store");
+        await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, new PlatformMap([console]), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, new PlatformMap([store]), default));
+    }
+
+    [Fact]
+    public async Task StoreReferencesRequireTheStorefrontRoleButAllowRetirement()
+    {
+        using var host = new EndpointHost();
+        var usage = host.Services.GetRequiredService<PlatformUsage>();
+        var seller = new PlatformEntry("steam", "Steam") { Store = true, Source = true, Group = "PC" };
+        var before = new PlatformMap([seller]);
+        var disabled = new PlatformMap([seller with { Store = false }]);
+        var retired = new PlatformMap([seller with { Retired = true }]);
+        var product = new Storefront("Old name", null, "https://example.org/game", 0) { StoreId = seller.Id };
+        GameDetails[] games =
+        [
+            new() { Appid = 123 },
+            new() { Storefronts = [product] },
+            new() { ManualFields = ["storefronts"], Storefronts = [product with { Name = "Steam", StoreId = null }] },
+            new() { ExcludedStoreIds = [seller.Id] },
+            new() { ProviderDefaults = new("storefronts", new BsonArray { product.ToBsonDocument() }) },
+            new() { UsPrices = new(DateTime.UnixEpoch, false, [new(product, new PriceOverview(), null)]) }
+        ];
+        foreach (var game in games)
+        {
+            EndpointHost.Find(host.Games, game);
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, disabled, default));
+            Assert.Contains("Keep the Storefront role for Steam", error.Message);
+            Assert.Equal(1, (await usage.Preview(before, retired, default)).Games);
+        }
+
+        // Copy labels alone do not need a seller when the source role is retained.
+        EndpointHost.Find(host.Games, new GameDetails { LibrarySource = seller.Name });
+        await usage.Preview(before, disabled, default);
+        var watches = Mock.Get(host.Services.GetRequiredService<IMongoClient>()
+            .GetDatabase("NH-Games").GetCollection<PriceWatch>("priceWatches"));
+        EndpointHost.Find(watches, new PriceWatch("member", new(1, true, "USD", "US", "UTC", null, null, []),
+            [new PriceAlert(10, "Game", "Old name", "US", "USD", 999, default, null, default) { StoreId = seller.Id }]));
+        await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, disabled, default));
+        await usage.Preview(before, retired, default);
+    }
+
+    [Fact]
+    public async Task ConfirmationRejectsAnExclusionAddedAfterAStoreRoleChangeWasPreviewed()
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        var entries = PlatformSeed.Create().Select(e => e.Id == "epic"
+            ? e with { Store = false, Domains = [], PriceOffers = false, PriceLookup = false } : e).ToArray();
+        using var preview = await admin.PostAsJsonAsync("/api/platforms/preview", new { revision = 1, entries });
+        preview.EnsureSuccessStatusCode();
+        var token = (await preview.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+        EndpointHost.Find(host.Games, new GameDetails { ExcludedStoreIds = ["epic"] });
+        using var save = await admin.PutAsJsonAsync("/api/platforms", new { token });
+        Assert.Equal(HttpStatusCode.BadRequest, save.StatusCode);
+        Assert.Contains("Keep the Storefront role for Epic Games Store", await save.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public void RejectsUnsupportedIconsAndInconsistentAvailabilityGroups()
+    {
+        var entry = new PlatformEntry("handheld", "Portable") { Platform = true, Icon = "handheld" };
+        var other = new PlatformEntry("console", "Home") { AvailabilityGroup = "portable", Icon = "console" };
+        Assert.Throws<ArgumentException>(() => new PlatformMap([entry with { Icon = "https://example.org/icon.svg" }]));
+        Assert.Throws<ArgumentException>(() => new PlatformMap([entry with { AvailabilityGroup = " " }]));
+        Assert.Throws<ArgumentException>(() => new PlatformMap([entry, other]));
+        _ = new PlatformMap([entry, other with { Icon = "handheld" }]);
+    }
+
+    [Fact]
     public void PlayniteManufacturerLabelsKeepEachConsoleGenerationSeparate()
     {
         var map = new PlatformMap(PlatformSeed.Create());

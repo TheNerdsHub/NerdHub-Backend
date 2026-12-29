@@ -37,6 +37,7 @@ public sealed class PartyPlanner(IMongoClient client, GameMerges merges, SteamSt
         .Include(game => game.Name).Include(game => game.Appid).Include(game => game.Metacritic)
         .Include(game => game.PriceOverview).Include(game => game.PriceObservation).Include(game => game.UsPrices)
         .Include(game => game.ManualFields).Include(game => game.Storefronts)
+        .Include(game => game.ExcludedStoreIds)
         .Include(game => game.IsFree).Include(game => game.PartyPlay).Include(game => game.OwnedBy)
         .Include(game => game.OwnerLinks).Include(game => game.Platforms).Include(game => game.PlatformName).Include(game => game.LibrarySource);
 

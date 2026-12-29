@@ -21,6 +21,9 @@ public sealed record PlatformEntry(string Id, string Name)
     public string? StoreLabel { get; init; }
     public string? Hint { get; init; }
     public string? Group { get; init; }
+    // A hardware family used for browsing. Store grouping and compatible copies are independent.
+    public string? AvailabilityGroup { get; init; }
+    public string? Icon { get; init; }
     public string[] Aliases { get; init; } = [];
     public PlatformRule[] Rules { get; init; } = [];
     public string[] Domains { get; init; } = [];
@@ -29,6 +32,8 @@ public sealed record PlatformEntry(string Id, string Name)
     public bool PriceLookup { get; init; }
     public bool PriceOffers { get; init; }
     public bool OtherRetailers { get; init; }
+
+    internal string? AvailabilityLabel => AvailabilityGroup ?? (Platform || System ? CardLabel ?? Name : null);
 
     internal bool HasRole(string role) => role switch
     {
@@ -43,7 +48,7 @@ public sealed record PlatformEntry(string Id, string Name)
 }
 
 public sealed record PlatformDocument([property: BsonId] string Id, long Revision, PlatformEntry[] Entries,
-    PlatformEntry[]? Previous = null, bool Collected = false);
+    PlatformEntry[]? Previous = null, bool Collected = false, bool AvailabilityConfigured = false);
 
 // Import observations live separately from editable aliases. Re-scanning a file can never recreate an alias.
 public sealed record PlatformObservation([property: BsonId] string Id, string Role, string Label,

@@ -1,11 +1,22 @@
 # Profile pictures with Authentik
 
-**Use a browser-readable HTTPS image URL for the OIDC `picture` claim.** Configure a separate settings page for the **Change Picture** link. The file a user uploads through Authentik and the URL an OIDC client needs are different values.
+## Import from the Authentik upload on sign-in
+
+1. In Authentik, configure the picture-change Prompt with a File field keyed to `attributes.avatar` followed by User Write. In System settings → Avatars, put `attributes.avatar` first, for example `attributes.avatar,gravatar,initials`.
+2. Edit NerdHub's OAuth2/OIDC provider in Authentik. Under **Advanced protocol settings → Scopes**, add the built-in **authentik API access** mapping (`goauthentik.io/api`). Keep your existing scopes. This allows NerdHub to call the Authentik API on behalf of the signing-in user, subject to that user's Authentik permissions. NerdHub calls only `/api/v3/core/users/me/` and discards the access token before issuing its session cookie.
+3. In the NerdHub Compose deployment's `.env`, set `OIDC_PROFILE_SETTINGS_URL="https://auth.example.org/if/user/#/settings"`, using your Authentik hostname or dedicated picture flow URL. Compose enables avatar import by default. Set `OIDC_IMPORT_AUTHENTIK_AVATAR=false` to disable it or use a different OIDC provider. Deploy an app image with avatar import support and recreate the app container. For the backend outside Compose, use `Auth__ImportAuthentikAvatar=true` and `Auth__ProfileSettingsUrl`.
+4. Click **Change Picture**, save a still JPEG, PNG or WebP up to 2 MB, then sign out of NerdHub and sign back in. Repeat with a different image to check replacement.
+
+NerdHub resizes the upload to a WebP up to 256 pixels per side and stores the current image in the existing MongoDB database. Only the signed-in member's own session can retrieve it. When no supported upload is available, the session can still use an HTTPS `picture` claim. This setup uses the stock profile mapping and needs no image host or directory API token.
+
+## Hosted pictures via the ID token
+
+For separately hosted pictures, use a browser-readable HTTPS image URL for the OIDC `picture` claim. Configure the **Change Picture** link independently.
 
 ## What NerdHub does
 
 - [NerdHub’s OIDC handler](../Authentication/Access.cs) receives the `profile` claims in the ID token. [ASP.NET Core](https://learn.microsoft.com/en-us/aspnet/core/security/authentication/claims?view=aspnetcore-10.0) supports this directly. NerdHub does not fetch UserInfo. It keeps the first usable `picture` before issuing the cookie and drops invalid or duplicate pictures. Other claims, including subject, groups and account IDs, remain unchanged.
-- Profile images and the optional settings link must be absolute HTTPS URLs of up to 2,048 characters, without embedded credentials. The signed-in browser loads the picture directly without a referrer. An empty, invalid or broken picture falls back to initials. No profile image is copied into MongoDB.
+- Provider-supplied image URLs and the optional settings link must be absolute HTTPS URLs of up to 2,048 characters, without embedded credentials. The signed-in browser loads external pictures directly without a referrer. An empty, invalid or broken picture falls back to initials.
 - Set `OIDC_PROFILE_SETTINGS_URL="https://auth.example.org/if/user/#/settings"` in Compose, or `Auth__ProfileSettingsUrl` when running the backend directly. Replace the example with the actual [user settings page](https://docs.goauthentik.io/users-sources/user/account-types/internal-users/#access-user-settings) for this installation. Recreate the app container after an environment change. Leave this blank if members cannot manage their own pictures.
 - After saving, **sign out of NerdHub and sign back in**. Refreshing the page reuses the existing session claims. A replacement image should have a new URL or a versioned path to avoid stale browser caches. The settings link opens a new tab.
 

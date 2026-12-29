@@ -6,7 +6,7 @@ using NerdHub.Services.Interfaces;
 
 namespace NerdHub.Services;
 
-internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfiguration config,
+internal sealed partial class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfiguration config,
     IHttpClientFactory clients, TimeProvider clock, ILogger<StorePrices> logger, PlatformRegistry platforms)
 {
     private readonly IMongoCollection<GameDetails> _games = mongo.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
@@ -66,30 +66,26 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
             if (batch.Length == 0) continue;
             var writes = new List<WriteModel<GameDetails>>();
             var updates = Builders<GameDetails>.Update;
-            var discovered = new HashSet<GameDetails>();
+            var discovered = new Dictionary<GameDetails, IgdbGame>();
             // Human-entered links never supply product IDs to automated price lookups.
-            foreach (var game in batch.Where(g => g.ManualFields?.Contains("storefronts") == true))
-                game.Storefronts = game.ProviderDefaults?.GetValue("storefronts", BsonNull.Value) is BsonArray stores
-                    ? stores.Select(value => MongoDB.Bson.Serialization.BsonSerializer.Deserialize<Storefront>(
-                        value.AsBsonDocument)).ToArray() : null;
+            foreach (var game in batch) game.Storefronts = Storefront.ProviderLinks(game);
             var discoveryFailed = false;
-            var ids = batch.Where(g => g.IgdbId > 0 && (prices is null ? g.Appid is not > 0 :
-                g.StorefrontsCheckedAt == null || g.StorefrontsCheckedAt < discoveryCutoff))
-                .Select(g => g.IgdbId!.Value).Distinct().ToArray();
-            if (igdb.Enabled && ids.Length > 0)
+            // Editions can share an IGDB ID but have independent refresh times.
+            // Deduplicate the request without widening which editions it updates.
+            var due = batch.Where(g => g.IgdbId > 0 && (prices is null ? g.Appid is not > 0 :
+                g.StorefrontsCheckedAt == null || g.StorefrontsCheckedAt < discoveryCutoff)).ToHashSet();
+            if (igdb.Enabled && due.Count > 0)
             {
                 try
                 {
                     Report("IGDB");
+                    var ids = due.Select(g => g.IgdbId!.Value).Distinct();
                     var matches = (await igdb.Stores(ids, token)).ToDictionary(match => match.Id);
-                    foreach (var game in batch)
+                    foreach (var game in due)
                     {
                         if (!matches.TryGetValue(game.IgdbId ?? 0, out var match)) continue;
                         game.Storefronts = match.Listings(map);
-                        // Backfill existing editions during the normal batched IGDB lookup.
-                        game.IgdbType = match.GameType?.Type;
-                        game.IgdbParentId = match.ParentId;
-                        discovered.Add(game);
+                        discovered.Add(game, match);
                     }
                 }
                 catch (IgdbUnavailableException error)
@@ -140,24 +136,15 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
                 var changes = new List<UpdateDefinition<GameDetails>>();
                 if (game.ItadId is null && resolved.TryGetValue(game, out var id))
                     changes.Add(updates.Set(g => g.ItadId, id.ToString()));
-                else if ((lookupFailed && pending.Contains(game)) || (discoveryFailed && ids.Contains(game.IgdbId ?? 0)))
+                else if ((lookupFailed && pending.Contains(game)) || (discoveryFailed && due.Contains(game)))
                     failed++;
-                if ((lookupFailed && pending.Contains(game)) || (discoveryFailed && ids.Contains(game.IgdbId ?? 0)) ||
+                if ((lookupFailed && pending.Contains(game)) || (discoveryFailed && due.Contains(game)) ||
                     (getPrices && offers is null && resolved.ContainsKey(game))) failures.Add(game.Id.ToString());
 
                 if (prices is not null)
                 {
-                    if (discovered.Contains(game))
-                    {
-                        var field = game.ManualFields?.Contains("storefronts") == true
-                            ? "providerDefaults.storefronts" : "storefronts";
-                        changes.Add(updates.Set(field, game.Storefronts).Set("fieldSources.storefronts", "IGDB")
-                            .Set(g => g.StorefrontsCheckedAt, clock.GetUtcNow().UtcDateTime));
-                        changes.Add(game.IgdbType is { Length: > 0 } type
-                            ? updates.Set(g => g.IgdbType, type) : updates.Unset(g => g.IgdbType));
-                        changes.Add(game.IgdbParentId.HasValue
-                            ? updates.Set(g => g.IgdbParentId, game.IgdbParentId) : updates.Unset(g => g.IgdbParentId));
-                    }
+                    if (discovered.TryGetValue(game, out var match))
+                        changes.Add(DiscoveryUpdate(game, match, game.Storefronts!, clock.GetUtcNow().UtcDateTime));
                     if (offers is not null && offers.TryGetValue(game, out var current))
                         changes.Add(updates.Set(g => g.UsPrices, new UsPrices(clock.GetUtcNow().UtcDateTime, false, current)));
                     else if (game.UsPrices is { Stale: false })
@@ -168,11 +155,7 @@ internal sealed class StorePrices(IMongoClient mongo, IgdbClient igdb, IConfigur
                 if (prices != null)
                 {
                     identity &= filters.Eq("usPrices.checkedAt", game.UsPrices?.CheckedAt);
-                    if (discovered.Contains(game))
-                    {
-                        var manual = filters.AnyEq(g => g.ManualFields, "storefronts");
-                        identity &= game.ManualFields?.Contains("storefronts") == true ? manual : !manual;
-                    }
+                    if (discovered.ContainsKey(game)) identity &= DiscoveryGuard(game);
                     changes.Add(updates.Set("storeWriteId", marker));
                 }
                 writes.Add(new UpdateOneModel<GameDetails>(identity, updates.Combine(changes)));

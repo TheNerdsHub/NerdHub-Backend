@@ -499,7 +499,20 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
         FilterDefinition<GameDetails>? expected;
         try
         {
-            edit.Metadata(fields, manualFields, platforms.Current);
+            var map = platforms.Current;
+            GameDetails? saved = null;
+            if (edit.HasRetiredLinks(map))
+            {
+                // Only this edition's saved manual links can survive retirement.
+                // Commit checks the same revision again before writing.
+                saved = await _games.Find(game => game.Id == gameId)
+                    .Project<GameDetails>(Builders<GameDetails>.Projection.Include(game => game.EditRevision)
+                        .Include(game => game.ManualFields).Include(game => game.Storefronts))
+                    .FirstOrDefaultAsync(token);
+                if (saved == null) return NotFound("This game is no longer in the catalog.");
+                if (saved.EditRevision != edit.ExpectedRevision) return Conflict("This game changed. Reload before saving again.");
+            }
+            edit.Metadata(fields, manualFields, map, saved);
             expected = await PrepareImages(gameId, edit, fields, manualFields, token);
             if (edit.RestoreFields is { Length: > 0 } restore)
             {

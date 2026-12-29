@@ -125,12 +125,22 @@ public class GameDetails
     [BsonIgnoreIfNull, JsonIgnore]
     public long? IgdbParentId { get; set; }
 
+    // Catalog availability is independent of the systems for a particular copy or play mode.
+    [BsonIgnoreIfNull, JsonIgnore]
+    public string[]? IgdbPlatforms { get; set; }
+
+    [BsonIgnore, JsonIgnore]
+    internal GameAvailability? Availability { get; set; }
+
     [BsonIgnoreIfNull]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ItadId { get; set; }
 
     [BsonIgnoreIfNull, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Storefront[]? Storefronts { get; set; }
+
+    [BsonIgnoreIfNull, JsonIgnore]
+    public string[]? ExcludedStoreIds { get; set; }
 
     [BsonIgnoreIfNull, JsonIgnore]
     public DateTime? StorefrontsCheckedAt { get; set; }
@@ -293,6 +303,8 @@ public sealed record OwnerLink(string SteamId, string? Platform);
 
 public sealed record GameEdition(ObjectId Id, int? Appid, string? Name, string? PlatformName, string? LibrarySource)
 {
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GameAvailability? Availability { get; init; }
     public long EditRevision { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PartyPlay? PartyPlay { get; init; }

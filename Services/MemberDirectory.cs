@@ -55,8 +55,15 @@ public sealed class MemberDirectory(IMongoClient mongo, IConfiguration settings,
                     string.Equals(member.Login, self.Login, StringComparison.OrdinalIgnoreCase)))
                 return new("authentik", "Your sign-in does not match the Authentik directory. Check the provider’s subject mode.",
                     self, [self]);
-            return new("authentik", members.Length == 0 ? "No active members were found in the configured Authentik group." : null,
-                self, [self, .. members.Where(member => member.Id != self.Id)]);
+            // Authentik can return HTTP 200 with only the accounts this token may view.
+            const string check = "Check that members belong directly to the selected group and the API token’s owner has “Can view user” on each person.";
+            var warning = members switch
+            {
+                [] => "No active members were visible in the configured Authentik group. " + check,
+                [var only] when only.Id == self.Id => "Authentik returned only your account. " + check,
+                _ => null
+            };
+            return new("authentik", warning, self, [self, .. members.Where(member => member.Id != self.Id)]);
         }
         catch (AuthentikDirectory.DirectoryException error)
         {

@@ -28,8 +28,10 @@ internal static class GameFieldSync
         var fields = BsonClassMap.LookupClassMap(typeof(GameDetails)).AllMemberMaps
             .Where(member => member.MemberName is not (nameof(GameDetails.ManualCover) or
                 nameof(GameDetails.ManualPortrait) or nameof(GameDetails.ProviderDefaults) or nameof(GameDetails.FieldSources)));
+        // A corrected seller overlays the automatic links. Load only those
+        // provider rows, without any of the other saved defaults.
         return new BsonDocument(fields.Select(member => new BsonElement(member.ElementName, 1)))
-            { ["headerImage"] = HeaderUrl };
+            { ["headerImage"] = HeaderUrl, ["providerDefaults.storefronts"] = 1 };
     }
 
     internal static BsonDocument When(BsonValue test, BsonValue yes, BsonValue no) =>
@@ -102,6 +104,7 @@ internal static class GameFieldSync
                 }
                 if (name == "headerImage") fields["manualCover"] = "$$REMOVE";
                 if (name == "portraitImage") fields["manualPortrait"] = "$$REMOVE";
+                if (name == "storefronts") fields["excludedStoreIds"] = "$$REMOVE";
             }
             next = new BsonDocument("$setDifference", new BsonArray { next, new BsonArray(restore) });
         }
@@ -114,8 +117,10 @@ internal static class GameFieldSync
         if (names is not { Length: > 0 }) return f.Empty;
         FilterDefinition<GameDetails> allowed = new BsonDocument("$expr",
             new BsonDocument("$setIsSubset", new BsonArray { new BsonArray(names), ManualNames }));
+        // Some legacy store edits have no provider record yet. Clearing the
+        // overrides still allows the next discovery to populate those links.
         foreach (var name in names)
-            allowed &= f.Exists("providerDefaults." + name);
+            if (name != "storefronts") allowed &= f.Exists("providerDefaults." + name);
         if (names.Contains("name")) allowed &= f.Type("providerDefaults.name", BsonType.String)
             & f.Ne("providerDefaults.name", "");
         return allowed;

@@ -57,12 +57,9 @@ Admin actions below follow NerdHub’s [existing access policy](../Authenticatio
 
 **Investigation · Frontend and Backend**
 
-**Implemented and compared.** A game-level jump link opens the selected edition’s listings, including a single Steam seller. Empty destinations are hidden. [Desktop and phone examples](storefronts/README.md) explain the price and listing cases. Store names and corrected links follow the selected edition in cards, details, wishlists, planning and Discord results. A library-wide store browser still needs a separate product decision.
+**Implemented and compared.** [Game details][details] shows the [Storefronts panel][stores] directly under the header, including a lone Steam seller. The catalog provides platform, seller and ownership filters. Cards summarize all merged entries. Select an edition to compare its links and price. [Desktop and phone examples](storefronts/README.md) explain the price and listing cases. See the [catalog pricing decision](#21-catalog-pricing).
 
-Where should someone looking at a game go to compare prices and buy the right edition? Today [game details][details] renders a [Storefronts panel][stores]. It builds a Steam row from an app ID, then hides the whole panel unless extra storefronts or offers exist. In the live walkthrough, Minecraft showed Microsoft Store and Xbox in separate groups. Left 4 Dead 2 had a Steam link in the header and no Storefronts section. Use both as comparison cases and follow [the catalog pricing decision](#21-catalog-pricing).
-
-**Original question.** Does “tab” mean a section within a game or a library-wide view for browsing by store? Start with a **Storefronts** jump link beside Achievements on game details. A library-wide view would need store filters, counts and its own navigation. Confirm which task members want before adding a route.
-
+- [x] Configure icons and availability groups using Platforms & Stores. Import recognized products on an IGDB match, refresh older editions in batches and review uncertain products. Preserve manual corrections and exclusions by seller.
 - [x] Trace Steam-only, IGDB-only, merged-edition, console-only and unlinked examples from the API to the screen. Record missing links, duplicate rows and any price disagreement. Decide whether a lone Steam row should be visible.
 - [x] Show a desktop and mobile example with first-party PC, console and third-party PC listings. Distinguish free, unavailable, link-only, expired and last-known offers.
 - [x] Verify that links and the best current price refer to the selected edition. Exclude stale and expired offers from comparisons. Hide an empty destination. Add the cases to [store price tests](../Tests/StorePricesTests.cs) and [browser coverage][features].

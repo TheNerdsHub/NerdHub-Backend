@@ -35,6 +35,10 @@ public static class Access
             !string.IsNullOrWhiteSpace(clientId) && !string.IsNullOrWhiteSpace(clientSecret);
         if (!oidcEnabled && new[] { authority, clientId, clientSecret }.Any(value => !string.IsNullOrWhiteSpace(value)))
             throw new InvalidOperationException("Configure Auth:Authority, Auth:ClientId and Auth:ClientSecret together or leave all three blank.");
+        var avatarEndpoint = oidcEnabled && configuration.GetValue<bool>("Auth:ImportAuthentikAvatar")
+            ? AuthentikAvatar.Endpoint(authority)
+                ?? throw new InvalidOperationException("Authentik avatar import requires an HTTPS Authentik OIDC authority.")
+            : null;
 
         var authentication = builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options =>
@@ -100,6 +104,22 @@ public static class Access
                 options.UsePkce = true;
                 options.MapInboundClaims = false;
                 options.Scope.Add("email");
+                if (avatarEndpoint != null)
+                {
+                    options.Scope.Add(AuthentikAvatar.Scope);
+                    options.SaveTokens = true;
+                    options.Events.OnTicketReceived = async context =>
+                    {
+                        var accessToken = context.Properties?.GetTokenValue("access_token");
+                        // Only the sign-in request needs the token. Keep credentials out of the session cookie.
+                        context.Properties?.StoreTokens([]);
+                        if (context.Principal == null || string.IsNullOrWhiteSpace(context.Principal.FindFirstValue("sub"))
+                            || string.IsNullOrWhiteSpace(accessToken)) return;
+                        var avatars = context.HttpContext.RequestServices.GetRequiredService<AuthentikAvatar>();
+                        if (await avatars.Import(context.Principal, avatarEndpoint, accessToken, context.HttpContext.RequestAborted))
+                            context.Properties?.SetString(AuthentikAvatar.SessionKey, "true");
+                    };
+                }
                 options.Events.OnAccessDenied = context =>
                 {
                     context.HandleResponse();
@@ -140,6 +160,7 @@ public static class Access
     {
         var adminSubject = app.Configuration["Auth:AdminSubject"];
         var adminGroup = app.Configuration["Auth:AdminGroup"];
+        var importAvatar = oidcEnabled && app.Configuration.GetValue<bool>("Auth:ImportAuthentikAvatar");
         app.MapGet("/api/session", async (HttpContext http, IAntiforgery antiforgery) =>
         {
             var user = http.User;
@@ -155,8 +176,7 @@ public static class Access
                 {
                     calendar = CommunityLink(app.Configuration["Community:Calendar"]),
                     fileShare = CommunityLink(app.Configuration["Community:FileShare"]),
-                    knowledgeBase = CommunityLink(app.Configuration["Community:KnowledgeBase"]),
-                    bracketMaker = CommunityLink(app.Configuration["Community:BracketMaker"])
+                    knowledgeBase = CommunityLink(app.Configuration["Community:KnowledgeBase"])
                 },
                 user = user.Identity?.IsAuthenticated is true ? new
                 {
@@ -164,7 +184,8 @@ public static class Access
                     email = user.FindFirstValue("email"),
                     firstName = user.FindFirstValue("given_name"),
                     lastName = user.FindFirstValue("family_name"),
-                    avatar = ProfileUrl(user.FindFirstValue("picture")),
+                    avatar = importAvatar && authentication.Properties?.GetString(AuthentikAvatar.SessionKey) == "true"
+                        ? AuthentikAvatar.ImagePath : ProfileUrl(user.FindFirstValue("picture")),
                     profileSettingsUrl = ProfileUrl(app.Configuration["Auth:ProfileSettingsUrl"]),
                     isAdmin = IsAdmin(user, adminSubject, adminGroup)
                 } : null
@@ -172,6 +193,18 @@ public static class Access
         });
 
         if (!oidcEnabled) return;
+
+        if (importAvatar)
+            app.MapGet(AuthentikAvatar.ImagePath, async (HttpContext http, AuthentikAvatar avatars) =>
+            {
+                var session = await http.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                if (session.Principal == null || session.Properties?.GetString(AuthentikAvatar.SessionKey) != "true")
+                    return Results.NotFound();
+                http.Response.Headers.CacheControl = "no-store";
+                http.Response.Headers.XContentTypeOptions = "nosniff";
+                var image = await avatars.Read(session.Principal, http.RequestAborted);
+                return image == null ? Results.NotFound() : Results.Bytes(image, "image/webp");
+            }).RequireAuthorization().ExcludeFromDescription();
 
         app.MapGet("/api/session/login", (string? returnUrl) =>
             Results.Challenge(new AuthenticationProperties { RedirectUri = ReturnPath(returnUrl) }, [OidcScheme]));

@@ -315,12 +315,16 @@ namespace NerdHub.Controllers
         [HttpGet("get-all-usernames")]
         [ProducesResponseType(200)] // OK
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> GetAllUsernames(CancellationToken token)
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> GetAllUsernames([FromServices] AccountConnections accounts,
+            CancellationToken token, [FromQuery] bool includeProfileClaims = false)
         {
             try
             {
                 _logger.LogInformation("Received request to fetch all usernames.");
                 var userMappings = await _userMappingService.GetAllUserMappingsAsync(token);
+                var claims = includeProfileClaims && User.Identity?.IsAuthenticated == true && !Access.IsBot(User)
+                    ? await accounts.ClaimedKeys(userMappings, token) : null;
                 var response = userMappings.Select(mapping => new
                 {
                     SteamId = mapping.SteamId,
@@ -328,6 +332,8 @@ namespace NerdHub.Controllers
                     Nickname = mapping.Nickname,
                     DiscordId = mapping.DiscordId,
                     PrimarySteamId = mapping.AlternateOf,
+                    ProfileClaimed = claims == null ? (bool?)null :
+                        claims.Contains($"steam:{mapping.SteamId}") || claims.Contains($"discord:{mapping.DiscordId}"),
                     CanLinkAsAlt = mapping.SteamId != null && mapping.PrimarySteamId is null && string.IsNullOrWhiteSpace(mapping.DiscordId)
                 }).ToList();
                 return Ok(response);

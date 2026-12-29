@@ -7,11 +7,38 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using NerdHub.Authentication;
+using NerdHub.Services;
+using SkiaSharp;
 
 namespace NerdHub.Tests.Endpoints;
 
 public sealed class ProfilePictureTests
 {
+    [Fact]
+    public void AuthentikUploadIsValidatedAndResizedToWebp()
+    {
+        using var source = new SKBitmap(512, 256);
+        using var png = source.Encode(SKEncodedImageFormat.Png, 100);
+        var data = Convert.ToBase64String(png.ToArray());
+        var encoded = AuthentikAvatar.Encode("data:image/png;base64," + data, default);
+        Assert.NotNull(encoded);
+        using var codec = SKCodec.Create(new MemoryStream(encoded));
+        Assert.Equal(SKEncodedImageFormat.Webp, codec.EncodedFormat);
+        Assert.Equal(256, codec.Info.Width);
+        Assert.Equal(128, codec.Info.Height);
+        Assert.Null(AuthentikAvatar.Encode("data:image/jpeg;base64," + data, default));
+        Assert.Null(AuthentikAvatar.Encode("data:image/svg+xml;base64," + data, default));
+        Assert.Null(AuthentikAvatar.Encode("data:image/png;base64,", default));
+    }
+
+    [Theory]
+    [InlineData("https://auth.example.test/application/o/nerdhub/", "https://auth.example.test/api/v3/core/users/me/")]
+    [InlineData("https://auth.example.test/sso/application/o/nerdhub/", "https://auth.example.test/sso/api/v3/core/users/me/")]
+    [InlineData("https://auth.example.test", "https://auth.example.test/api/v3/core/users/me/")]
+    [InlineData("http://auth.example.test", null)]
+    public void AuthentikAvatarEndpointUsesTheConfiguredIssuer(string authority, string? expected) =>
+        Assert.Equal(expected, AuthentikAvatar.Endpoint(authority)?.AbsoluteUri);
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

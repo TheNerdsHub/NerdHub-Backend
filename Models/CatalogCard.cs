@@ -4,6 +4,9 @@ using System.Text.Json.Serialization;
 
 namespace NerdHub.Models;
 
+/// <summary>Resolved display labels only. A linked store says nothing about anyone's copies.</summary>
+public sealed record GameAvailability(string[] Platforms, string[] Stores);
+
 [BsonIgnoreExtraElements]
 public class CatalogCard
 {
@@ -27,6 +30,8 @@ public class CatalogCard
     public string? PlatformName { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LibrarySource { get; set; }
+    [BsonIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GameAvailability? Availability { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? ManualOwnerNames { get; set; }
     // Only the resolved seller label belongs in the public card response.

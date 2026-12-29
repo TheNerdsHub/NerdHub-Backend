@@ -2,6 +2,8 @@
 
 Open the game, choose **Edit Game**, then check **Edition to Edit**. The record line gives the exact document ID, current revision and provider when known. The main entry supplies the combined title and card. A merged sibling retains its own metadata, links, artwork, copies and Party Play settings. Opening a sibling starts on that record. Switching editions asks before discarding a draft.
 
+**Collapse All** and **Expand All** fold or reveal every section. The draft, selected images, edition and save controls stay in place. Each heading also works independently.
+
 ## Saving and restoring
 
 - The editor sends only changed controls. Cancel discards the draft. A manual override takes priority over Steam, Playnite, IGDB and store discovery. Clearing an optional field explicitly keeps it empty on subsequent refreshes.
@@ -10,6 +12,13 @@ Open the game, choose **Edit Game**, then check **Edition to Edit**. The record 
 - **Search Aliases** and **Game Notes** are local to the edition. Notes are public. Neither is overwritten by a provider. An alias such as `L4D2` helps visitors find a game without changing its title. Catalog search also checks aliases of merged entries and returns each matching title once. Numeric searches still prioritize an exact Steam app ID.
 - Use **Platforms & Stores** to resolve unknown spellings and control names by context. A platform describes where the edition runs. A library source identifies the import. A storefront requires listing evidence. A change to a displayed source leaves the original import key and existing copies intact. See [platforms and stores](platforms-and-stores.md) and [storefront examples](storefronts/README.md).
 - **Store Links** keeps the chosen store ID when the display name or platform changes. Select both Microsoft Store and Xbox only if you have distinct product links for both. An edited link takes precedence over a provider's deal URL in that row. Steam editions always use their exact app link. Price, expiry and eligibility still come from catalog observations.
+
+## Store Links
+
+- Use **Refresh This Edition** for a saved IGDB match. To add a missing link, choose **Find Missing Links**, verify the actual product and choose **Add to Draft**. Check related ports, editions and title matches especially carefully. Save the draft to keep your choice.
+- **Edit Link** creates a manual correction. **Use IGDB** resumes discovery for that store. **Hide** or removing a saved link keeps that seller excluded. Restore one hidden seller or use **Restore Store Links** to clear all manual links and exclusions.
+- To edit links through the API, send `storefronts` with only the complete set of manual name/URL pairs, plus `excludedStoreIds` with all excluded store IDs. Preserve `expectedRevision` and the selected root. A legacy empty list without an exclusion array continues to suppress automatic links. The saved defaults are available through the admin editor.
+- For an admin-only, read-only review, use `GET /api/Games/by-id/{id}/store-suggestions?expectedRevision=…` with an optional `title`. Suggestions do not relink the IGDB game. See [store discovery](storefronts/README.md) for batch updates.
 
 ## Sources and validation
 
@@ -21,7 +30,7 @@ Open the game, choose **Edit Game**, then check **Edition to Edit**. The record 
 | Developers, publishers, genres and categories | Up to 64 names of 160 characters per field. Enter one per line. Duplicates ignore case. Editing labels replaces the list. Unchanged tags retain provider IDs. |
 | Release date, controller support | Use a real calendar date in `YYYY-MM-DD` format or leave blank. Coming Soon is independent. Existing provider date strings can stay untouched. Choose full, partial or unspecified controller support. |
 | Systems and requirements | Select configured supported systems by stable ID. Minimum and recommended text allow 12,000 characters each for the three requirement structures supported by the provider. |
-| Website and product links | Full HTTPS URLs, no credentials, up to 2,048 characters. Up to 40 distinct configured stores. Use an edition-specific product page. The link list is one override. Steam app links, price observations and provider product identifiers remain separate. |
+| Website and product links | Full HTTPS URLs, no credentials, up to 2,048 characters. Up to 40 distinct configured stores. Use an edition-specific product page. Each store has its own correction or exclusion. Steam app links, price observations and provider product identifiers remain separate. |
 | Ownership | Add one row per linked account and platform, up to 100. Removing an additional row leaves imported copies intact. Removing a named owner removes that entry’s recorded minutes. |
 | Artwork | Still JPEG, PNG or WebP, up to 8 MiB, 8,192 pixels per side and 24 megapixels per slot. The server checks the decoded image, corrects orientation, scales to at most 1,280 pixels on the longest side and stores WebP. A failed upload or provider lookup preserves the whole saved record. |
 
@@ -42,7 +51,7 @@ Every property in the [public detail response](../Models/GameDetailResponse.cs) 
 | `platforms`, `supportedLanguages`, `controllerSupport`, `pcRequirements`, `macRequirements`, `linuxRequirements` | Systems & Requirements. |
 | `headerImage`, `portraitImage` | Artwork. A saved upload or SteamGridDB choice uses a versioned local URL. |
 | `headerCredit`, `portraitCredit` | Read-only source, grid ID, creator and dimensions of the selected SteamGridDB image. |
-| `igdbId`, `itadId`, `storefronts`, `listings` | Provider Match, ITAD reconciliation and Store Links. Listings join verified links with price observations for the selected edition. |
+| `igdbId`, `itadId`, `storefronts`, `listings`, `availability` | Provider Match, ITAD reconciliation and Store Links. Listings join verified links with price observations for the selected edition. |
 | `ownerLinks`, `manualOwners`, `editableManualOwners` | Additional Owners and Named Owners. Add Game can add named owners with playtime. |
 | `ownedBy`, `ownerPlatforms`, `ownerCount` | Derived from imported copies, account mappings, named owners and additional links after merging. The count is public. |
 | `playtimeByUser`, `totalPlaytimeMinutes`, `totalPlaytimeFormatted`, `lastPlayedDate`, `lastPlayedDateFormatted` | Steam sync, Playnite import and recorded ownership minutes. Totals and display strings are calculated. Individual activity requires member access. |

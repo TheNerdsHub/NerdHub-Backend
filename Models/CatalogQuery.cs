@@ -10,6 +10,10 @@ public class CatalogQuery
     public string[] Genres { get; set; } = [];
     public string[] Categories { get; set; } = [];
     public string[] Owners { get; set; } = [];
+    public string[] AvailableOn { get; set; } = [];
+    public string[] AvailableFrom { get; set; } = [];
+    public string[] OwnedOn { get; set; } = [];
+    internal bool HasAvailabilityFilters => AvailableOn.Length != 0 || AvailableFrom.Length != 0 || OwnedOn.Length != 0;
     public string Sort { get; set; } = "owners";
     public bool Descending { get; set; } = true;
     public bool HideNoPrice { get; set; }

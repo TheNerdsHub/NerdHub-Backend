@@ -21,6 +21,7 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
     private static readonly ProjectionDefinition<GameDetails> DetailProjection =
         Builders<GameDetails>.Projection.Combine(SteamService.ListProjection,
             Builders<GameDetails>.Projection.Include(game => game.Storefronts).Include(game => game.UsPrices)
+                .Include(game => game.IgdbPlatforms).Include(game => game.ExcludedStoreIds).Include("providerDefaults.storefronts")
                 .Include(game => game.ManualFields).Include(game => game.PortraitImage)
                 .Include(game => game.HeaderArt).Include(game => game.PortraitArt));
     private static readonly SortDefinition<GameDetails> SortByName = Builders<GameDetails>.Sort.Ascending(game => game.Name)

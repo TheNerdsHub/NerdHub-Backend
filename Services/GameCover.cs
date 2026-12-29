@@ -11,7 +11,7 @@ internal static class GameCover
 
     internal sealed record Result(byte[] Bytes, int Width, int Height);
     internal static Result Encode(Stream input, long length, CancellationToken token,
-        string? expectedMime = null, string[]? allowedDimensions = null)
+        string? expectedMime = null, string[]? allowedDimensions = null, int maxOutputSide = MaxOutputSide)
     {
         if (length <= 0 || length > MaxUploadBytes)
             throw new InvalidDataException("Choose a cover image up to 8 MB.");
@@ -43,7 +43,7 @@ internal static class GameCover
             or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
         var orientedWidth = swapsAxes ? height : width;
         var orientedHeight = swapsAxes ? width : height;
-        var scale = Math.Min(1f, (float)MaxOutputSide / Math.Max(orientedWidth, orientedHeight));
+        var scale = Math.Min(1f, (float)maxOutputSide / Math.Max(orientedWidth, orientedHeight));
         var targetWidth = Math.Max(1, (int)MathF.Round(orientedWidth * scale));
         var targetHeight = Math.Max(1, (int)MathF.Round(orientedHeight * scale));
         using var cover = new SKBitmap(new SKImageInfo(targetWidth, targetHeight, SKColorType.Rgba8888, SKAlphaType.Premul, colorSpace));

@@ -16,6 +16,18 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
     internal Task<List<MemberConnections>> All(CancellationToken token) =>
         _connections.Find(_ => true).ToListAsync(token);
 
+    // Accounts needs only reservations, never the sign-in directory or audit history.
+    internal async Task<HashSet<string>> ClaimedKeys(IReadOnlyList<UserMapping> rows, CancellationToken token)
+    {
+        using var cursor = await _connections.DistinctAsync<string>(nameof(MemberConnections.OwnershipKeys),
+            Builders<MemberConnections>.Filter.Exists(row => row.OwnershipKeys), cancellationToken: token);
+        var keys = (await cursor.ToListAsync(token)).ToHashSet(StringComparer.Ordinal);
+        // A newly added alt is also reserved while the owner reconfirms the group.
+        foreach (var group in Groups(rows))
+            if (group.Keys.Any(keys.Contains)) keys.UnionWith(group.Keys);
+        return keys;
+    }
+
     internal static bool ValidId(string provider, string id) => provider switch
     {
         "steam" => id is { Length: 17 } && id.All(char.IsAsciiDigit),

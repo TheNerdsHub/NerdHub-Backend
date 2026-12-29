@@ -386,14 +386,16 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         cache.Set("game-link:" + key, new PendingLink(Actor, gameId, root, game.EditRevision, game.IgdbId,
             match, map.Revision), TimeSpan.FromMinutes(10));
         var images = GameArtwork.Candidates(match);
+        var discovery = match.Discover(map);
         return Ok(new
         {
             previewToken = key, previousId = game.IgdbId, currentName = game.Name, manualFields = game.ManualFields ?? [],
             match.Id, match.Name, match.Summary, match.ReleaseDate, genres = match.Genres?.Select(item => item.Name),
-            systems = match.Platforms?.Select(item => item.Name),
+            systems = match.PlatformNames(),
             developers = match.InvolvedCompanies?.Where(item => item.Developer).Select(item => item.Company?.Name),
             publishers = match.InvolvedCompanies?.Where(item => item.Publisher).Select(item => item.Company?.Name),
-            stores = match.Listings(map).Select(item => item.Name).Distinct(),
+            stores = discovery.Listings.Where(item => item.Url != null).Select(item => item.Name).Distinct(),
+            ambiguousStores = discovery.Ambiguous.Where(item => item.Url != null).Select(item => item.Name).Distinct(),
             header = GameArtwork.Header(images), portrait = images.FirstOrDefault(item => item.Source == GameArtwork.Cover)
         });
     }
@@ -411,7 +413,6 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         {
             fields["itadId"] = "$$REMOVE";
             fields["usPrices"] = "$$REMOVE";
-            fields["storefrontsCheckedAt"] = "$$REMOVE";
         }
         var filter = ManualGamesController.Revision(preview.Revision) & !HasSteamId
             & Games.Eq(game => game.IgdbId, preview.Before);
@@ -480,6 +481,8 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         var fields = new BsonDocument { { "igdbId", match.Id }, { "LastModifiedTime", now.UtcDateTime.ToString("o") } };
         fields["igdbType"] = match.GameType?.Type is { Length: > 0 } type ? LibraryGame.Literal(type) : "$$REMOVE";
         fields["igdbParentId"] = match.ParentId is long parent ? new BsonInt64(parent) : "$$REMOVE";
+        fields["igdbPlatforms"] = LibraryGame.Literal(new BsonArray(match.PlatformNames()));
+        fields["storefrontsCheckedAt"] = now.UtcDateTime;
         BsonValue Fill(string field) => relink ? BsonBoolean.True : GameFieldSync.Empty(field);
         void Set(string field, BsonValue value) =>
             GameFieldSync.Provider(fields, field, LibraryGame.Literal(value), "IGDB", Fill(field));
