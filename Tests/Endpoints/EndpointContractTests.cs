@@ -24,6 +24,10 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Version/health", "public", 200, null },
         { "GET", "/api/Version/ready", "public", 200, null },
         { "GET", "/api/Version/releases", "public", 200, null },
+        { "GET", "/api/platforms", "public", 200, null },
+        { "GET", "/api/platforms/admin", "admin", 200, null },
+        { "POST", "/api/platforms/preview", "admin", 409, """{"revision":0,"entries":[]}""" },
+        { "PUT", "/api/platforms", "admin", 409, """{"token":"invalid"}""" },
         { "GET", "/api/profile", "session", 200, null },
         { "PUT", "/api/profile", "session", 200, """{"displayName":"New name","revision":0,"platforms":{}}""" },
         { "GET", "/api/session", "public", 200, null },
@@ -240,6 +244,8 @@ public sealed class EndpointContractTests : IDisposable
     }
 
     [Theory]
+    [InlineData("POST", "/api/platforms/preview", """{"revision":1,"entries":[]}""")]
+    [InlineData("PUT", "/api/platforms", """{"token":"invalid"}""")]
     [InlineData("PUT", "/api/profile", """{"displayName":"New name","revision":0,"platforms":{}}""")]
     [InlineData("POST", "/api/session/logout", null)]
     [InlineData("POST", "/api/update-jobs", """{"kind":"prices"}""")]

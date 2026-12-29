@@ -8,12 +8,6 @@ namespace NerdHub.Services;
 
 internal static partial class GameMergeSuggestions
 {
-    private static readonly string[] PlatformSuffixes =
-    [
-        "XBOX SERIES X S", "XBOX SERIES X", "XBOX SERIES S", "XBOX ONE", "XBOX 360",
-        "PLAYSTATION 5", "PLAYSTATION 4", "PLAYSTATION 3", "PS5", "PS4", "PS3",
-        "NINTENDO SWITCH 2", "NINTENDO SWITCH", "WINDOWS PC", "WINDOWS", "PC", "MACOS", "LINUX"
-    ];
     private static readonly HashSet<string> VersionWords = new(StringComparer.Ordinal)
     {
         "ALPHA", "BETA", "DEMO", "DLC", "PACK", "PROLOGUE", "PLAYTEST", "REMASTERED", "REMAKE",
@@ -24,7 +18,7 @@ internal static partial class GameMergeSuggestions
     private static partial Regex Separators();
 
     internal static IReadOnlyList<GameMergeSuggestion> Find(
-        IReadOnlyList<GameDetails> games, GameMergeState state, IEnumerable<GameMergeDismissal> dismissals)
+        IReadOnlyList<GameDetails> games, GameMergeState state, IEnumerable<GameMergeDismissal> dismissals, PlatformMap platforms)
     {
         var roots = games.Where(game => state.Root(game.Id) == game.Id)
             .OrderBy(Authority).ThenBy(game => game.Name?.Length ?? int.MaxValue).ThenBy(game => game.Id)
@@ -37,10 +31,10 @@ internal static partial class GameMergeSuggestions
             if (!roots.TryGetValue(state.Root(game.Id), out var root) || string.IsNullOrWhiteSpace(game.Name)) continue;
             var title = Normalize(game.Name);
             if (title.Length == 0) continue;
-            var basic = WithoutPlatform(title);
+            var basic = WithoutPlatform(title, platforms.MergeSuffixes);
             if (!titles.TryGetValue(basic, out var group))
                 titles[basic] = group = [];
-            var match = new TitleMatch(root, title, Source(game));
+            var match = new TitleMatch(root, title, platforms.Id(Source(game), game.PlatformName));
             if (!group.TryGetValue(root.Game.Id, out var prior) || (prior.Title != basic && title == basic))
                 group[root.Game.Id] = match;
         }
@@ -95,13 +89,13 @@ internal static partial class GameMergeSuggestions
         }
     }
 
-    private static string Normalize(string title) =>
+    internal static string Normalize(string title) =>
         Separators().Replace(title.Replace("™", "").Replace("®", "")
             .Normalize(NormalizationForm.FormKC).ToUpperInvariant(), " ").Trim();
 
-    private static string WithoutPlatform(string title)
+    private static string WithoutPlatform(string title, string[] suffixes)
     {
-        foreach (var platform in PlatformSuffixes)
+        foreach (var platform in suffixes)
         {
             if (!title.EndsWith(" " + platform, StringComparison.Ordinal)) continue;
             var name = title[..^(platform.Length + 1)];

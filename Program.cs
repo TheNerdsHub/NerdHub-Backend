@@ -50,6 +50,9 @@ builder.Services
     .AddJsonOptions(options => JsonDefaults.Apply(options.JsonSerializerOptions));
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<CatalogChanges>();
+builder.Services.AddSingleton<PlatformUsage>();
+builder.Services.AddSingleton<PlatformRegistry>();
+builder.Services.AddHostedService(services => services.GetRequiredService<PlatformRegistry>());
 builder.Services.AddSingleton<CatalogReview>();
 builder.Services.AddSingleton<GameMerges>();
 builder.Services.AddSingleton<PartyPlanner>();

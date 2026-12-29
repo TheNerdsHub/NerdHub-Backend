@@ -84,7 +84,14 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Collection<GameNightList>(_gamesDb, "gameNightLists");
         var suggestions = Collection<PartySuggestion>(_gamesDb, "partySuggestions");
         Delete(suggestions, 0);
-        Collection<MemberProfile>(_gamesDb, "memberProfiles");
+        var profiles = Collection<MemberProfile>(_gamesDb, "memberProfiles");
+        Find<MemberProfile, Dictionary<string, PlatformHandle>>(profiles);
+        var platforms = Collection<PlatformDocument>(_gamesDb, "platforms");
+        Find(platforms, new PlatformDocument("registry", 1, PlatformSeed.Create(), Collected: true));
+        var observations = Collection<PlatformObservation>(_gamesDb, "platformObservations");
+        observations.Setup(values => values.BulkWriteAsync(It.IsAny<IEnumerable<WriteModel<PlatformObservation>>>(),
+            It.IsAny<BulkWriteOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BulkWriteResult<PlatformObservation>.Acknowledged(1, 1, 0, 0, 0, [], []));
         Collection<PriceWatch>(_gamesDb, "priceWatches");
         Mappings = Collection<UserMapping>(_gamesDb, "UserMappings");
         Jobs = Collection<UpdateJob>(_gamesDb, "updateJobs");
@@ -164,6 +171,12 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
             services.AddSingleton(_mongo.Object);
             // The unit harness supplies Mongo results and inspects queued jobs directly.
             services.RemoveAll<IHostedService>();
+            services.AddSingleton(provider =>
+            {
+                var registry = ActivatorUtilities.CreateInstance<PlatformRegistry>(provider);
+                registry.Publish(new PlatformDocument("registry", 1, PlatformSeed.Create(), Collected: true));
+                return registry;
+            });
             services.AddHttpClient("steam").ConfigurePrimaryHttpMessageHandler(() => new SteamHandler(this));
             if (_igdb is not null)
                 services.AddHttpClient("igdb").ConfigurePrimaryHttpMessageHandler(() => _igdb);

@@ -5,7 +5,7 @@ namespace NerdHub.Services;
 
 /// <summary>One small, stable projection for duplicate review and CSV previews.
 /// Only the import's overlay is mutable. The catalog index is shared read-only.</summary>
-public sealed class CatalogReview(IMongoClient client, CatalogChanges changes, GameMerges merges)
+public sealed class CatalogReview(IMongoClient client, CatalogChanges changes, GameMerges merges, PlatformRegistry platforms)
 {
     private readonly IMongoDatabase _database = client.GetDatabase("NH-Games");
 
@@ -33,6 +33,6 @@ public sealed class CatalogReview(IMongoClient client, CatalogChanges changes, G
             var state = await merges.Read(token);
             var dismissed = await _database.GetCollection<GameMergeDismissal>("gameMergeDismissals")
                 .Find(Builders<GameMergeDismissal>.Filter.Empty).ToListAsync(token);
-            return GameMergeSuggestions.Find(await Candidates(token), state, dismissed);
+            return GameMergeSuggestions.Find(await Candidates(token), state, dismissed, platforms.Current);
         });
 }

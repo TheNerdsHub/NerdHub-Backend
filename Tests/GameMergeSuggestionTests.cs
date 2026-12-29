@@ -5,6 +5,8 @@ namespace NerdHub.Tests;
 
 public sealed class GameMergeSuggestionTests
 {
+    private static readonly PlatformMap Platforms = new(PlatformSeed.Create());
+
     [Fact]
     public void FindsPlatformVariantsAndRelatedStoreNamesWithoutCombiningSequels()
     {
@@ -14,7 +16,7 @@ public sealed class GameMergeSuggestionTests
         var airMech = new GameDetails { Name = "AirMech", Appid = 206500 };
         var arena = Imported("AirMech Arena", "Xbox");
         var remake = Imported("AirMech Remastered", "Xbox");
-        var matches = GameMergeSuggestions.Find([steam, xbox, otherYear, airMech, arena, remake], new(), []);
+        var matches = GameMergeSuggestions.Find([steam, xbox, otherYear, airMech, arena, remake], new(), [], Platforms);
 
         Assert.Collection(matches,
             match =>
@@ -39,13 +41,13 @@ public sealed class GameMergeSuggestionTests
         var another = Imported("AIRMECH ARENA™", "Epic");
         var state = new GameMergeState { Parents = new() { [xbox.Id.ToString()] = manual.Id } };
 
-        var found = Assert.Single(GameMergeSuggestions.Find([manual, xbox, another], state, []));
+        var found = Assert.Single(GameMergeSuggestions.Find([manual, xbox, another], state, [], Platforms));
         Assert.Equal(manual.Id, found.Target.Id);
         Assert.Equal(another.Id, found.Source.Id);
         Assert.Equal(GameMergeSuggestion.Exact, found.Reason);
 
         var dismissed = new GameMergeDismissal(GameMergeDismissal.Key(xbox.Id, another.Id), xbox.Id, another.Id);
-        Assert.Empty(GameMergeSuggestions.Find([manual, xbox, another], state, [dismissed]));
+        Assert.Empty(GameMergeSuggestions.Find([manual, xbox, another], state, [dismissed], Platforms));
     }
 
     private static GameDetails Imported(string name, string source) =>
