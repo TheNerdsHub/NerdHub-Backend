@@ -128,6 +128,33 @@ public class StorePricesTests
     }
 
     [Fact]
+    public void MinecraftWindowsResolvesItsXboxWebsiteToTheSameProductWithoutAddingAConsoleEdition()
+    {
+        const string product = "9PJ8266BHFWN";
+        const string pc = "https://www.microsoft.com/en-us/p/-1-/" + product;
+        const string website = "https://www.xbox.com/en-US/games/store/minecraft-java-edition/" + product;
+        var game = new GameDetails
+        {
+            Name = "Minecraft", IgdbId = 121, PlatformName = "PC (Windows)", LibrarySource = "Xbox",
+            Storefronts = [new("Xbox", null, website, 101), new("Microsoft Store", product, pc, 3)]
+        };
+        var resolved = Assert.Single(Storefront.ForEdition(game, Platforms)!);
+        Assert.Equal(("microsoft", "First-Party PC", product, pc),
+            (resolved.StoreId, resolved.Group, resolved.ProductId, resolved.Url));
+        Assert.Equal(2, game.Storefronts.Length);
+        Assert.Equal("Xbox", game.LibrarySource);
+        Assert.Equal(resolved, Assert.Single(GameOffers.Describe(game, Region, DateTime.UtcNow, Platforms).Listings!).Store);
+
+        // Missing or unusable product URLs must not suppress the working website.
+        foreach (var url in new[] { null, "http://www.microsoft.com/store/" + product })
+        {
+            game.Storefronts = [new("Microsoft Store", product, url, 3), new("Xbox", null, website, 101)];
+            var fallback = Assert.Single(GameOffers.Describe(game, Region, DateTime.UtcNow, Platforms).Listings!);
+            Assert.Equal(("microsoft", website), (fallback.Store.StoreId, fallback.Store.Url));
+        }
+    }
+
+    [Fact]
     public void ExplicitSellersStayDistinctWhenTheEditionAndProviderWouldResolveDifferently()
     {
         var now = DateTime.UtcNow;

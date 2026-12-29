@@ -22,10 +22,6 @@ internal static class GameOffers
 
     private static string SteamUrl(int appId) => $"https://store.steampowered.com/app/{appId}";
 
-    private static string? Link(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-        uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && uri.IsWellFormedOriginalString()
-            ? uri.AbsoluteUri : null;
-
     // Apply edition-specific corrections to the offer itself so party purchases,
     // wishlists and listings all point to the same product. Keep provider data intact.
     private static string? Destination(GameDetails game, Storefront store, PlatformMap? map)
@@ -37,9 +33,9 @@ internal static class GameOffers
             string Key(Storefront row) => map?.StoreKey(row.Name, row.StoreId) ?? row.StoreId ?? row.Name;
             var key = Key(store);
             var selected = game.Storefronts.FirstOrDefault(row => key.Equals(Key(row), StringComparison.OrdinalIgnoreCase));
-            if (Link(selected?.Url) is { } url) return url;
+            if (Storefront.ValidLink(selected?.Url) is { } url) return url;
         }
-        return Link(store.Url);
+        return Storefront.ValidLink(store.Url);
     }
 
     public static GameOffer? Steam(GameDetails game, SteamStoreRegion region, PlatformMap? map = null)
@@ -86,7 +82,7 @@ internal static class GameOffers
         void Add(Storefront store, GameOffer? offer = null)
         {
             var key = map.StoreKey(store.Name, store.StoreId);
-            var link = offer?.Url ?? Link(store.Url);
+            var link = offer?.Url ?? Storefront.ValidLink(store.Url);
             if (rows.TryGetValue(key, out var previous))
             {
                 if (offer == null && previous.Store.Url != null) return;
