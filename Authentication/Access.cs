@@ -55,6 +55,9 @@ public static class Access
                 options.Events.OnSigningIn = context =>
                 {
                     context.Properties.Items["sessionId"] = Guid.NewGuid().ToString("N");
+                    // Authentik file prompts may contain an entire data URI. Never
+                    // carry those bytes in the browser authentication cookie.
+                    if (context.Principal != null) FilterPictures(context.Principal);
                     return Task.CompletedTask;
                 };
                 options.Events.OnValidatePrincipal = context =>
@@ -141,7 +144,8 @@ public static class Access
                     email = user.FindFirstValue("email"),
                     firstName = user.FindFirstValue("given_name"),
                     lastName = user.FindFirstValue("family_name"),
-                    avatar = user.FindFirstValue("picture"),
+                    avatar = ProfileUrl(user.FindFirstValue("picture")),
+                    profileSettingsUrl = ProfileUrl(app.Configuration["Auth:ProfileSettingsUrl"]),
                     isAdmin = IsAdmin(user, adminSubject, adminGroup)
                 } : null
             });
@@ -171,6 +175,24 @@ public static class Access
         var parts = path.Split('/');
         return parts.Length == 3 && parts[1] is "games" or "brackets" && parts[2].Length > 0 &&
             parts[2].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? value : "/";
+    }
+
+    internal static string? ProfileUrl(string? value) =>
+        value is { Length: > 0 and <= 2048 } && Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && uri.IsWellFormedOriginalString() &&
+        uri.AbsoluteUri.Length <= 2048 ? uri.AbsoluteUri : null;
+
+    internal static void FilterPictures(ClaimsPrincipal principal)
+    {
+        var kept = false;
+        foreach (var identity in principal.Identities)
+        {
+            foreach (var picture in identity.FindAll("picture").ToArray())
+            {
+                if (kept || ProfileUrl(picture.Value) == null) identity.RemoveClaim(picture);
+                else kept = true;
+            }
+        }
     }
 
     private static string? CommunityLink(string? value) =>

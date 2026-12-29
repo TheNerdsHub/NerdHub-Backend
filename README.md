@@ -197,6 +197,8 @@ resources still need the cookie and `csrfToken` from `GET /api/session`. Send th
 token in `X-CSRF-TOKEN`. The session returns `loginEnabled: false` and `user: null`.
 
 Set `Auth__Authority`, `Auth__ClientId`, and `Auth__ClientSecret` together to enable OIDC.
+Set `Auth__ProfileSettingsUrl` to the HTTPS page where users manage [profile pictures](docs/avatars.md).
+The optional `picture` ID-token claim should point to an HTTPS image.
 Set `Auth__AdminGroup` to `nerdhub-admins` to grant admin access to users whose OIDC ID token includes that exact group name in the `groups` claim. `Auth__AdminSubject` can also grant admin access to a single matching `sub`.
 Group changes take effect when NerdHub issues a new login session. Existing sessions use the group claims they received at sign-in.
 The Discord process uses `Auth__DiscordApiToken` as its bearer credential.
