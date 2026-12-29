@@ -21,6 +21,7 @@ namespace NerdHub.Controllers
         private readonly ILogger<QuotesController> _logger;
         private readonly IMemoryCache _cache;
         private readonly QuoteNames _names;
+        private readonly DailySelection _daily;
 
         // The website searches the entire installation unless a server is selected.
         private ActionResult? Resolve(string? requested, out string? guild)
@@ -48,11 +49,13 @@ namespace NerdHub.Controllers
             Builders<Quote>.Filter.AnyStringIn(q => q.QuotedPersons, persons.Select(person =>
                 new StringOrRegularExpression(new BsonRegularExpression(@"\A" + Regex.Escape(person.Trim()) + @"\z", "i"))));
 
-        public QuotesController(IMongoClient client, ILogger<QuotesController> logger, IMemoryCache cache, QuoteNames names)
+        public QuotesController(IMongoClient client, ILogger<QuotesController> logger, IMemoryCache cache, QuoteNames names,
+            DailySelection daily)
         {
             _logger = logger;
             _cache = cache;
             _names = names;
+            _daily = daily;
             var database = client.GetDatabase("NH-Quotes");
             _quotes = database.GetCollection<Quote>("quotes");
         }
@@ -289,30 +292,10 @@ namespace NerdHub.Controllers
             if (Resolve(guildId, out var guild) is { } invalid) return invalid;
             try
             {
-                var today = DateOnly.FromDateTime(DateTime.UtcNow);
-                var cacheKey = $"qotd:{guild}:{today:yyyy-MM-dd}";
-
-                var scope = Visible(guild);
-                Task<Quote> FindActive(string id) =>
-                    _quotes.Find(scope & Builders<Quote>.Filter.Eq(q => q.Id, id)).FirstOrDefaultAsync();
-
-                // Revalidate a cached ID on every read. If it was archived or deleted,
-                // immediately pick from the remaining active quotes for this scope.
-                if (_cache.TryGetValue(cacheKey, out string? cached) && cached is not null)
-                {
-                    var previous = await FindActive(cached);
-                    if (previous is not null) return Ok((await _names.Load(HttpContext.RequestAborted)).Display(previous));
-                    _cache.Remove(cacheKey);
-                }
-
-                var ids = await _quotes.Find(scope).Project(q => q.Id).ToListAsync();
-                var selected = DailySelection.PickForDay(ids.OfType<string>().ToList(), today);
-                if (selected is null) return NotFound("No quotes found");
-                var quote = await FindActive(selected);
+                var token = HttpContext.RequestAborted;
+                var quote = await _daily.Get(guild, Visible(guild), token);
                 if (quote is null) return NotFound("No quotes found");
-                _cache.Set(cacheKey, selected, new DateTimeOffset(
-                    today.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
-                return Ok((await _names.Load(HttpContext.RequestAborted)).Display(quote));
+                return Ok((await _names.Load(token)).Display(quote));
             }
             catch (Exception ex)
             {

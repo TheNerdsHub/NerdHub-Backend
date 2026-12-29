@@ -70,6 +70,10 @@ internal sealed class EndpointHost : WebApplicationFactory<Program>
         Collection<GameMergeDismissal>(_gamesDb, "gameMergeDismissals");
         Quotes = Collection<Quote>(_quotesDb, "quotes");
         Collection<QuoteAliases>(_quotesDb, "speaker-aliases");
+        var rotations = Collection<DailyRotation>(_quotesDb, "dailyRotations");
+        rotations.Setup(collection => collection.ReplaceOneAsync(It.IsAny<FilterDefinition<DailyRotation>>(),
+            It.IsAny<DailyRotation>(), It.IsAny<ReplaceOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReplaceOneResult.Acknowledged(1, 1, null));
         Find<Quote, QuoteHeader>(Quotes);
         Find<Quote, List<string>>(Quotes);
         Categories = Collection<QuoteCategory>(_quotesDb, "quote-categories");

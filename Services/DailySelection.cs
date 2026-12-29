@@ -1,56 +1,80 @@
-using System.Security.Cryptography;
-using System.Text;
+using MongoDB.Driver;
+using NerdHub.Models;
 
 namespace NerdHub.Services;
 
-/// <summary>
-/// Picks one item per day, deterministically.
-/// <para>
-/// The previous approach seeded <c>Random</c> with <c>DateTime.GetHashCode()</c> and then
-/// skipped that many documents in Mongo's natural order. That was unstable twice over:
-/// natural order is not guaranteed, and the index depended on the total count, so adding
-/// a quote changed the "quote of the day" partway through the day.
-/// </para>
-/// </summary>
-public static class DailySelection
+public sealed class DailySelection(IMongoClient client, TimeProvider clock)
 {
-    /// <summary>
-    /// Scores every candidate by a stable hash of (day, id) and returns the highest.
-    /// Adding a new candidate only changes the result if the newcomer happens to win,
-    /// so the pick stays put for the rest of the day.
-    /// </summary>
-    /// <remarks>
-    /// <see cref="string.GetHashCode()"/> is randomized per process and cannot be used
-    /// here — two instances would disagree, and one instance would disagree with itself
-    /// after a restart.
-    /// </remarks>
-    public static string? PickForDay(IReadOnlyCollection<string> candidateIds, DateOnly day)
+    private readonly IMongoCollection<DailyRotation> _rotations =
+        client.GetDatabase("NH-Quotes").GetCollection<DailyRotation>("dailyRotations");
+    private readonly IMongoCollection<Quote> _quotes =
+        client.GetDatabase("NH-Quotes").GetCollection<Quote>("quotes");
+
+    public async Task<Quote?> Get(string? guild, FilterDefinition<Quote> active, CancellationToken token)
     {
-        ArgumentNullException.ThrowIfNull(candidateIds);
+        var key = guild is null ? "website" : $"guild:{guild}";
+        Task<Quote> FindActive(string id) =>
+            _quotes.Find(active & Builders<Quote>.Filter.Eq(q => q.Id, id)).FirstOrDefaultAsync(token);
 
-        if (candidateIds.Count == 0) return null;
-
-        string? best = null;
-        ulong bestScore = 0;
-
-        foreach (var id in candidateIds.OrderBy(id => id, StringComparer.Ordinal))
+        while (true)
         {
-            var score = StableScore(day, id);
-            if (best is null || score > bestScore)
-            {
-                best = id;
-                bestScore = score;
-            }
-        }
+            token.ThrowIfCancellationRequested();
+            var day = clock.GetUtcNow().UtcDateTime.Date;
+            // The common path needs just the current ID. Always read the actual quote
+            // again so edits, archival and deletion are reflected immediately.
+            var pick = await _rotations.Find(r => r.Id == key)
+                .Project<DailyRotation>(Builders<DailyRotation>.Projection.Exclude(r => r.Served))
+                .FirstOrDefaultAsync(token);
+            if (pick != null && pick.Day >= day && await FindActive(pick.Current) is { } current)
+                return current;
 
-        return best;
+            if (pick != null)
+            {
+                var revision = pick.Revision;
+                pick = await _rotations.Find(r => r.Id == key && r.Revision == revision).FirstOrDefaultAsync(token);
+                if (pick == null) continue; // Another request advanced the rotation.
+            }
+
+            var ids = await _quotes.Find(active).Project(q => q.Id).ToListAsync(token);
+            var next = Draw(key, day, pick, ids.OfType<string>());
+            if (next == null) return null;
+            try
+            {
+                var previous = pick?.Revision ?? 0;
+                var saved = await _rotations.ReplaceOneAsync(r => r.Id == key && r.Revision == previous,
+                    next, new ReplaceOptions { IsUpsert = pick == null }, token);
+                if (saved.MatchedCount == 0 && saved.UpsertedId == null) continue;
+            }
+            catch (MongoWriteException error) when (error.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                // Two instances both saw a new scope. Read the winning insert.
+                continue;
+            }
+
+            if (await FindActive(next.Current) is { } selected) return selected;
+            // Archived or deleted between reading the IDs and committing the pick.
+        }
     }
 
-    private static ulong StableScore(DateOnly day, string id)
+    internal static DailyRotation? Draw(string key, DateTime day, DailyRotation? previous, IEnumerable<string> ids)
     {
-        Span<byte> hash = stackalloc byte[32];
-        var input = Encoding.UTF8.GetBytes($"{day:yyyy-MM-dd}:{id}");
-        SHA256.HashData(input, hash);
-        return BitConverter.ToUInt64(hash[..8]);
+        // Drawing uniformly without replacement is a lazy shuffle. New arrivals
+        // immediately enter the remaining pool, while restored quotes retain their turn.
+        var eligible = ids.ToHashSet(StringComparer.Ordinal);
+        if (eligible.Count == 0) return null;
+        var served = previous?.Served ?? [];
+        var available = eligible.Except(served).ToArray();
+        if (available.Length == 0)
+        {
+            served = [];
+            if (eligible.Count > 1 && previous != null) eligible.Remove(previous.Current);
+            available = eligible.ToArray();
+        }
+
+        var selected = available[Random.Shared.Next(available.Length)];
+        return new DailyRotation(key, previous?.Day > day ? previous.Day : day, selected, (previous?.Revision ?? 0) + 1)
+        {
+            Served = [.. served, selected]
+        };
     }
 }

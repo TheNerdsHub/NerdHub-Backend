@@ -245,6 +245,19 @@ message ID. No automatic historical reassignment takes place. The optional [sett
 cleanup](https://github.com/TheNerdsHub/NerdHub-Docker#quote-archive-and-optional-settings-maintenance)
 archives redundant monitoring settings and creates a unique guild index.
 
+### Quote of the day
+
+`GET /api/Quotes/daily` draws from the whole installation. Each explicit `guildId`
+(including `legacy`) gets its own independent rotation. The first request after
+midnight UTC draws uniformly from active quotes that have yet to appear in the
+current cycle. New quotes join the remaining pool. Once everyone has had a turn,
+the next cycle avoids an immediate repeat whenever there is another option.
+
+The current pick and the IDs already used live in `NH-Quotes.dailyRotations`.
+Concurrent requests and restarts reuse the same pick. Reads always check that it
+is still active and resolve the latest names. Archiving or deleting the pick
+triggers a replacement on the next request. An empty pool returns HTTP 404.
+
 ### Quote library
 
 `GET /api/Quotes/page` accepts `groupBy=quotedPersons`, `submitter` or `channel`.
@@ -269,7 +282,7 @@ Discord bot credentials cannot access these routes.
 | `PUT /api/Quotes/speakers` | Send `{"source":"Alex","target":"Alexander","revision":0}` with the current revision. Set `target` to `null` to undo an existing merge. A stale revision returns HTTP 409. |
 
 Archive writes change only the visibility flag. Older documents without the flag
-remain active. Random and daily selections always check visibility, even for a cached
+remain active. Random and daily selections always check visibility, even for a saved
 daily pick. Retrying an archived Discord message returns HTTP 200 with an empty body
 and leaves the archive intact. Speaker rules live in `NH-Quotes.speaker-aliases` and
 apply to past and future entries without rewriting their content or attribution.
