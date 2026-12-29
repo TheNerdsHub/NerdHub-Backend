@@ -52,10 +52,10 @@
           <option value="238.8">1280 px desktop · 239 × 112</option>
         </select>
       </label>
-      <label><input type="checkbox" id="crop"> Simulate center cropping for landscapes</label>
+      <label><input type="checkbox" id="crop" checked> Match card cropping for wide images</label>
       <button id="load" hidden>Load this edition’s images</button>
     </div>
-    <div id="frames"></div>
+    <div id="frames" class="crop"></div>
   </section>
   <section id="report" hidden>
     <h2>IGDB availability by edition</h2>
@@ -96,21 +96,23 @@
         (!url.search || /^\?t=\d+$/.test(url.search))) return 'Steam'
   }
 
-  function frame(title, art, load) {
+  function frame(title, art, load, synthetic = false) {
     const figure = element('figure')
     const scroll = element('div')
     scroll.className = 'scroll'
     const slot = element('div')
     slot.className = 'slot'
     const caption = element('figcaption', title)
-    if (art?.example) {
+    if (synthetic && art?.width > 0 && art.height > 0) {
       const shape = element('div')
       shape.className = 'shape'
       const relative = art.width / art.height / ratio
-      const crop = get('crop').checked && art.width > art.height
+      const crop = get('crop').checked && loss(art) <= .25
       shape.style.width = 100 * (crop ? Math.max(1, relative) : Math.min(1, relative)) + '%'
       shape.style.height = 100 * (crop ? Math.max(1, 1 / relative) : Math.min(1, 1 / relative)) + '%'
       slot.append(shape)
+    } else if (synthetic) {
+      slot.textContent = 'No fixture dimensions'
     } else if (!provider(art?.url, art?.imageId)) {
       slot.textContent = art?.url ? 'Local or unverified source' : 'No image'
     } else if (!load) {
@@ -121,7 +123,7 @@
       image.referrerPolicy = 'no-referrer'
       image.onerror = () => { slot.textContent = 'Image unavailable' }
       image.onload = () => {
-        slot.classList.toggle('landscape', image.naturalWidth > image.naturalHeight)
+        slot.classList.toggle('landscape', loss({width: image.naturalWidth, height: image.naturalHeight}) <= .25)
         caption.append(' · loaded ' + image.naturalWidth + ' × ' + image.naturalHeight)
       }
       image.src = art.url
@@ -135,8 +137,8 @@
   function examples() {
     get('frames').replaceChildren()
     for (const [width, height] of [[920,430], [1200,600], [1920,1080], [264,374]]) {
-      const art = { width, height, example: true }
-      frame(width + ' × ' + height + (width > height ? ' · center crop loses ' + (100 * loss(art)).toFixed(1) + '%' : ' · contained cover'), art)
+      const art = { width, height }
+      frame(width + ' × ' + height + (width > height ? ' · center crop loses ' + (100 * loss(art)).toFixed(1) + '%' : ' · contained cover'), art, false, true)
     }
   }
 
@@ -147,19 +149,21 @@
     get('rows').querySelector('[aria-current]')?.removeAttribute('aria-current')
     item.tr.setAttribute('aria-current', 'true')
     get('title').textContent = row.name + ' · ' + row.id + ' · IGDB ' + row.igdbId + (row.appid ? ' · Steam ' + row.appid : '')
-    get('blurb').textContent = 'Current header and up to three eligible landscapes closest to 460∶215. Cover shown separately. Check the proposed ID in the table.'
+    get('blurb').textContent = (row.fixture ? 'Synthetic fixture with local shapes only. ' : '') +
+      'Current header and up to three eligible landscapes closest to 460∶215. Cover shown separately. Check the proposed ID in the table.'
     get('frames').replaceChildren()
     const source = provider(row.headerImage)
     const id = source === 'IGDB' ? ' · ' + row.headerImage.split('/').pop().split('.')[0] : ''
-    frame('Current header · ' + (source ?? row.status) + id, {url: row.headerImage}, load)
+    const saved = row.candidates.find(art => art.url === row.headerImage) ?? {url: row.headerImage}
+    frame('Current header · ' + (source ?? row.status) + id, saved, load, row.fixture)
     const closest = row.candidates.filter(usable).sort((a,b) => loss(a) - loss(b) || b.width - a.width).slice(0,3)
     const cover = row.candidates.find(art => art.source === kinds[2])
     if (cover) closest.push(cover)
     for (const art of closest) {
       frame(art.source + ' · ' + art.imageId + ' · ' + art.width + ' × ' + art.height +
-        (art === cover ? '' : ' · crop loss ' + (100 * loss(art)).toFixed(1) + '%'), art, load)
+        (art === cover ? '' : ' · crop loss ' + (100 * loss(art)).toFixed(1) + '%'), art, load, row.fixture)
     }
-    get('load').hidden = load || ![...closest, {url: row.headerImage}].some(art => provider(art.url, art.imageId))
+    get('load').hidden = row.fixture || load || ![...closest, saved].some(art => provider(art.url, art.imageId))
   }
 
   let items = []
@@ -213,7 +217,7 @@
     try {
       const pages = await Promise.all(files.map(async file => JSON.parse(await file.text())))
       if (pages.some(page => !Array.isArray(page.items) || !page.items.every(valid))) throw Error()
-      const rows = pages.flatMap(page => page.items)
+      const rows = pages.flatMap(page => page.items.map(row => ({...row, fixture: page.fixture === true})))
       if (!rows.length || new Set(rows.map(row => row.id)).size !== rows.length) throw Error()
       render(rows)
       if (pages.some(page => page.next)) get('notice').textContent = 'At least one page has a continuation. Counts cover loaded files only.'
@@ -225,6 +229,7 @@
   get('crop').onchange = event => {
     get('frames').classList.toggle('crop', event.target.checked)
     if (!current) examples()
+    else if (current.row.fixture) compare(current)
   }
   get('load').onclick = () => compare(current, true)
   for (const id of ['all', 'none']) get(id).onclick = () => {
