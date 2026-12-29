@@ -75,6 +75,39 @@ public sealed class GameMetadataTests
         Assert.All(updates, update => Assert.Equal(3, update.AsBsonDocument.ElementCount));
     }
 
+    [Theory]
+    [InlineData("librarySource")]
+    [InlineData("platformName")]
+    public async Task LabelEditsAndRestoresSnapshotImplicitCopiesInTheSameWrite(string label)
+    {
+        using var host = new EndpointHost();
+        using var admin = await host.ClientAsync(Actor.Admin);
+        host.Games.Setup(collection => collection.UpdateOneAsync(It.IsAny<FilterDefinition<GameDetails>>(),
+                It.IsAny<UpdateDefinition<GameDetails>>(), It.IsAny<UpdateOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        var path = $"/api/Games/by-id/{new GameDetails().Id}/details";
+        using var edit = await admin.PostAsJsonAsync(path, new Dictionary<string, object>
+            { ["expectedRevision"] = 0, [label] = "Xbox" });
+        using var restore = await admin.PostAsJsonAsync(path, new { expectedRevision = 1, restoreFields = new[] { label } });
+        Assert.Equal(HttpStatusCode.NoContent, edit.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, restore.StatusCode);
+
+        var writes = host.Games.Invocations.Where(call => call.Method.Name == "UpdateOneAsync").ToArray();
+        Assert.Equal(2, writes.Length);
+        foreach (var write in writes)
+        {
+            var update = ((UpdateDefinition<GameDetails>)write.Arguments[1]).Render(EndpointHost.RenderArgs(host.Games));
+            var fields = Assert.Single(update.AsBsonArray)["$set"].AsBsonDocument;
+            Assert.True(fields.Contains(label));
+            Assert.False(fields.Contains("ownerLinks"));
+            Assert.False(fields.Contains("PlaytimeByUser"));
+            var copies = fields["ownedBy"].ToString();
+            foreach (var original in new[] { "$ownedBy.libraryOwners", "$ownedBy.steamId", "$$this.platform",
+                         "$librarySource", "$appid", "$platformName" })
+                Assert.Contains(original, copies);
+        }
+    }
+
     [Fact]
     public async Task EditorLinksRequireAnExistingAccountAndADistinctNonemptyPlatform()
     {

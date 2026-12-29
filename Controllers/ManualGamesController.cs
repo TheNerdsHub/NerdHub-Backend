@@ -256,6 +256,7 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
 
         if (game.OwnedBy?.SteamId is { Count: > 0 } steamIds)
             fields["ownedBy"] = LibraryGame.WithOwners(steamIds, library?.Source);
+        LibraryGame.PreserveCopies(fields);
 
         if (game.ManualOwners is { Count: > 0 } namedOwners)
         {
@@ -475,6 +476,7 @@ public sealed partial class ManualGamesController(IMongoClient client, UserMappi
             fields["ownerLinks"] = LibraryGame.LinkDocuments(normalized);
             fields["ownedBy"] = LibraryGame.WithEditorLinks(normalized);
         }
+        LibraryGame.PreserveCopies(fields);
         if (edit.RemoveNamedOwners is { Count: > 0 } remove)
         {
             if (remove.Count > MaxOwners || remove.Any(name => string.IsNullOrWhiteSpace(name) || name.Length > 80))

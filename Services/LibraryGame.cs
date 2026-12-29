@@ -34,20 +34,38 @@ internal sealed record LibraryGame(string Source, int? AppId, string? Key)
     public static BsonDocument IfMissing(string field, BsonValue value) =>
         new("$ifNull", new BsonArray { "$" + field, value });
 
-    // Capture the pre-editor owners on first write. Later edits can remove a
-    // manual link without dropping the same person's imported copy or playtime.
-    private static BsonDocument LibraryOwners => IfMissing("ownedBy.libraryOwners",
-        new BsonDocument("$map", new BsonDocument
+    // Match GameOwnershipMerge.LibraryLinks against the document before this $set.
+    // Older copies are bare account IDs or links whose platform was left null.
+    private static BsonDocument LibraryOwners
+    {
+        get
         {
-            { "input", IfMissing("ownedBy.steamId", new BsonArray()) },
-            { "in", new BsonDocument
-                {
-                    { "steamId", "$$this" },
-                    { "platform", IfMissing("librarySource", new BsonDocument("$cond", new BsonArray
-                        { new BsonDocument("$gt", new BsonArray { "$appid", 0 }), "Steam", BsonNull.Value })) }
+            var source = new BsonDocument("$trim", new BsonDocument("input", IfMissing("librarySource", "")));
+            // Null would keep following future label changes. An empty string records an unknown platform.
+            var fallback = GameFieldSync.When(new BsonDocument("$ne", new BsonArray { source, "" }), "$librarySource",
+                GameFieldSync.When(new BsonDocument("$gt", new BsonArray { "$appid", 0 }), "Steam", IfMissing("platformName", "")));
+            return new BsonDocument("$map", new BsonDocument
+            {
+                { "input", IfMissing("ownedBy.libraryOwners", IfMissing("ownedBy.steamId", new BsonArray())) },
+                { "in", new BsonDocument
+                    {
+                        { "steamId", new BsonDocument("$ifNull", new BsonArray { "$$this.steamId", "$$this" }) },
+                        { "platform", new BsonDocument("$ifNull", new BsonArray { "$$this.platform", fallback }) }
+                    }
                 }
-            }
-        }));
+            });
+        }
+    }
+
+    internal static void PreserveCopies(BsonDocument fields)
+    {
+        // Explicit ownership writes below already capture the original library copies.
+        if (fields.Contains("ownedBy") || !(fields.Contains("librarySource") || fields.Contains("platformName")
+            || fields.Contains("appid"))) return;
+        fields["ownedBy"] = GameFieldSync.When(new BsonDocument("$isArray", "$ownedBy.steamId"),
+            new BsonDocument("$mergeObjects", new BsonArray { "$ownedBy", new BsonDocument("libraryOwners", LibraryOwners) }),
+            "$ownedBy");
+    }
 
     public static BsonDocument WithOwners(IEnumerable<string> owners, string? platform)
     {
