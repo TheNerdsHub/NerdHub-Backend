@@ -1,6 +1,10 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Driver;
+using Moq;
 using NerdHub.Models;
 using NerdHub.Services;
+using NerdHub.Tests.Endpoints;
 
 namespace NerdHub.Tests;
 
@@ -112,6 +116,38 @@ public class WishlistDealsTests
         Assert.Equal("Steam", Assert.Single(Deliver(Now.AddHours(48))).Store);
         Assert.Empty(Deliver(Now.AddHours(48).AddTicks(1)));
         Assert.Empty(Deliver(Now.AddTicks(-1)));
+    }
+
+    [Fact]
+    public async Task AnOfferThatExpiresDuringABatchIsNotDeliveredToTheNextMember()
+    {
+        using var host = new EndpointHost();
+        using var scope = host.Services.CreateScope();
+        var mongo = scope.ServiceProvider.GetRequiredService<IMongoClient>();
+        var map = scope.ServiceProvider.GetRequiredService<PlatformRegistry>();
+        var users = scope.ServiceProvider.GetRequiredService<UserMappingService>();
+        var time = new Mock<TimeProvider>();
+        var now = Now.AddHours(2).AddSeconds(-1);
+        time.Setup(clock => clock.GetUtcNow()).Returns(() => new DateTimeOffset(now));
+        var game = Game();
+        game.PartyPlay = game.PartyPlay! with { Stores = ["Steam", "GOG"] };
+        EndpointHost.Find(host.Games, game);
+        EndpointHost.Find(host.Mappings, new UserMapping { SteamId = "1", Username = "Player" });
+        EndpointHost.Find(host.Wishlists, new SteamWishlist { SteamId = "1", Status = "synced",
+            Items = [new(42, "Test", 1, null)] });
+        var watches = Mock.Get(mongo.GetDatabase("NH-Games").GetCollection<PriceWatch>("priceWatches"));
+        EndpointHost.Find(watches, Watch, Watch with { Member = "next" });
+        var deliveries = new List<string>();
+        watches.Setup(collection => collection.ReplaceOneAsync(It.IsAny<FilterDefinition<PriceWatch>>(),
+                It.IsAny<PriceWatch>(), It.IsAny<ReplaceOptions>(), It.IsAny<CancellationToken>()))
+            .Callback<FilterDefinition<PriceWatch>, PriceWatch, ReplaceOptions, CancellationToken>((_, watch, _, _) =>
+            {
+                deliveries.Add(Assert.Single(watch.Inbox).Store);
+                now = now.AddSeconds(1);
+            }).ReturnsAsync(new ReplaceOneResult.Acknowledged(1, 1, null));
+        var deals = new WishlistDeals(mongo, users, Region, time.Object, map);
+        await new PriceAlerts(mongo, deals, Region, time.Object, map).Check(default);
+        Assert.Equal(["GOG", "Steam"], deliveries);
     }
 
     [Fact]

@@ -57,10 +57,9 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
         var targets = watches.SelectMany(watch => watch.Settings.Targets).Select(item => item.AppId).ToHashSet();
         if (targets.Count == 0) return;
         var current = await deals.Load(targets, token);
-        var now = clock.GetUtcNow().UtcDateTime;
         foreach (var watch in watches)
         {
-            var next = Evaluate(watch, current, now, region, platforms.Current);
+            var next = Evaluate(watch, current, clock.GetUtcNow().UtcDateTime, region, platforms.Current);
             if (next != watch) await Replace(next, token);
         }
     }
