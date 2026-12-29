@@ -173,7 +173,7 @@ namespace NerdHub.Controllers
                 }
 
                 (await _userMappingService.ReadIdentitiesAsync(token)).Collapse(game);
-                return Ok(new GameDetailResponse(game));
+                return Ok(new GameDetailResponse(game, await HttpContext.CanReadOwners()));
             }
             catch (Exception ex)
             {
@@ -376,6 +376,7 @@ namespace NerdHub.Controllers
                 ControllerContext.ActionDescriptor.ActionName, successor);
         }
 
+        [Authorize(Policy = Access.Member)]
         [HttpGet("{appId}/playtime")]
         [ProducesResponseType(200)]
         [ProducesResponseType(404)]

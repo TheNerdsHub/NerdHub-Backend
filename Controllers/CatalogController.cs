@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Authorization;
+using NerdHub.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -19,8 +21,13 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         client.GetDatabase("NH-Games").GetCollection<GameDetails>("games");
 
     [HttpGet]
-    public async Task<PageResult<CatalogCard>> Get([FromQuery] CatalogQuery query, CancellationToken cancellationToken)
+    public async Task<ActionResult<PageResult<CatalogCard>>> Get([FromQuery] CatalogQuery query, CancellationToken cancellationToken)
     {
+        var includeOwners = await HttpContext.CanReadOwners();
+        if (!includeOwners && (query.Owners.Length > 0 || Request.Query.ContainsKey("owner") || Request.Query.ContainsKey("owners")))
+            return Unauthorized();
+        if (Request.Query.TryGetValue("owner", out var owner))
+            query.Owners = [.. query.Owners, .. owner.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value!)];
         var filters = Builders<GameDetails>.Filter;
         var state = await merges.Read(cancellationToken);
         var identities = await mappings.ReadIdentitiesAsync(cancellationToken);
@@ -158,7 +165,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         if (priceOrder)
         {
             page = (priceFilter ? matching : PriceRows(matching))
-                .Project<BsonDocument>(CardFields(ownerCount)).Sort(sort)
+                .Project<BsonDocument>(CardFields(ownerCount, includeOwners)).Sort(sort)
                 .Skip(skip).Limit(CatalogQuery.PageSize + 1);
         }
         else
@@ -174,7 +181,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
                 ordered = ordered.AppendStage<GameDetails>(new BsonDocument("$set", new BsonDocument("totalPlaytimeMinutes", clamped)));
             }
             var window = ordered.Sort(sort).Skip(skip).Limit(CatalogQuery.PageSize + 1);
-            page = (priceFilter ? window : PriceRows(window)).Project<BsonDocument>(CardFields(ownerCount));
+            page = (priceFilter ? window : PriceRows(window)).Project<BsonDocument>(CardFields(ownerCount, includeOwners));
         }
         var results = await page.As<CatalogCard>().ToListAsync(cancellationToken);
         foreach (var card in results) identities.Collapse(card.OwnedBy);
@@ -210,7 +217,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         var identities = await mappings.ReadIdentitiesAsync(cancellationToken);
         var results = await PriceRows(merges.Catalog(state))
             .Match(filter.Exists(game => game.HeaderImage) & filter.Nin(game => game.HeaderImage, [null, ""]))
-            .Project<BsonDocument>(CardFields(OwnerCount(identities)))
+            .Project<BsonDocument>(CardFields(OwnerCount(identities), await HttpContext.CanReadOwners()))
             .Sort(new BsonDocument { { "featuredScore", -1 }, { "_id", 1 } })
             .Limit(4)
             .As<CatalogCard>()
@@ -273,6 +280,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         } }
         """));
 
+    [Authorize(Policy = Access.Member)]
     [HttpGet("owners")]
     public async Task<object> Owners(CancellationToken token)
     {
@@ -283,15 +291,20 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
     [HttpGet("filters")]
     public async Task<object> Filters(CancellationToken cancellationToken)
     {
-        return await changes.Read("catalog-facets", async () =>
+        var facets = await changes.Read("catalog-facets", async () =>
         {
             var genres = await DistinctValues("genres.description", cancellationToken);
             var categories = await DistinctValues("categories.description", cancellationToken);
-            var identities = await mappings.ReadIdentitiesAsync(cancellationToken);
-            var owners = (await DistinctValues("ownedBy.steamId", cancellationToken)).Select(identities.PrimaryId)
-                .Distinct(StringComparer.Ordinal).Order(StringComparer.OrdinalIgnoreCase).ToArray();
-            return new { genres, categories, owners };
+            return new { genres, categories };
         });
+        if (!await HttpContext.CanReadOwners()) return facets;
+        var owners = await changes.Read("catalog-owner-facets", async () =>
+        {
+            var identities = await mappings.ReadIdentitiesAsync(cancellationToken);
+            return (await DistinctValues("ownedBy.steamId", cancellationToken)).Select(identities.PrimaryId)
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        });
+        return new { facets.genres, facets.categories, owners };
     }
 
     private async Task<string[]> DistinctValues(string field, CancellationToken cancellationToken)
@@ -341,7 +354,7 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         new BsonDocument("$isArray", field), new BsonDocument("$size", field), 0
     });
 
-    private BsonDocument CardFields(BsonDocument ownerCount)
+    private BsonDocument CardFields(BsonDocument ownerCount, bool includeOwners)
     {
         var priced = new BsonDocument("$and", new BsonArray
         {
@@ -351,14 +364,12 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
         });
         var free = new BsonDocument("$eq", new BsonArray { "$priceObservation.status", PriceObservation.Free });
         var discount = new BsonDocument("$cond", new BsonArray { priced, "$priceOverview.discountPercent", 0 });
-        return new BsonDocument
+        var fields = new BsonDocument
         {
             { "appid", 1 }, { "name", 1 }, { "shortDescription", 1 }, { "headerImage", 1 },
             { "platformName", 1 }, { "librarySource", 1 },
-            { "manualOwnerNames", LibraryGame.IfMissing("manualOwnerNames", "$manualOwners.name") },
             { "mergedAppIds", "$variants.appid" }, { "editionCount", ArraySize("$variants") },
             { "matchedAppId", 1 }, { "priceExpiry", 1 }, { "priceStore", 1 }, { "priceOverview", 1 }, { "priceObservation", 1 }, { "isFree", 1 }, { "genres", 1 },
-            { "ownedBy.steamId", 1 }, { "ownedBy.epicId", 1 },
             { "partyPlay", 1 }, { "editRevision", 1 },
             { "ownerCount", ownerCount },
             { "priceMissing", new BsonDocument("$cond", new BsonArray
@@ -369,5 +380,12 @@ public class CatalogController(IMongoClient client, CatalogChanges changes, Stea
                 new BsonDocument("$cond", new BsonArray { new BsonDocument("$gt", new BsonArray { discount, 0 }), 100, 0 }) }) },
             { "LastModifiedTime", 1 }
         };
+        if (includeOwners)
+        {
+            fields.Add("manualOwnerNames", LibraryGame.IfMissing("manualOwnerNames", "$manualOwners.name"));
+            fields.Add("ownedBy.steamId", 1);
+            fields.Add("ownedBy.epicId", 1);
+        }
+        return fields;
     }
 }

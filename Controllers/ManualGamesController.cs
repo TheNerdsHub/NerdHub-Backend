@@ -354,7 +354,7 @@ public sealed class ManualGamesController(IMongoClient client, UserMappingServic
         if (game is null) return NotFound();
         var combined = await merges.Combine(game, await merges.Read(token), token);
         (await users.ReadIdentitiesAsync(token)).Collapse(combined);
-        return Ok(new GameDetailResponse(combined));
+        return Ok(new GameDetailResponse(combined, await HttpContext.CanReadOwners()));
     }
 
     [HttpPost("merge")]

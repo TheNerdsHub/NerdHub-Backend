@@ -46,6 +46,7 @@ movies[].thumbnail : String
 movies[].webm.max : String
 movies[].webm.res480 : String
 name : String
+ownerCount : Number
 ownedBy.epicId : Null
 ownedBy.steamId[] : String
 packageGroups[].description : String

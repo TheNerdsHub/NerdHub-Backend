@@ -37,5 +37,7 @@ public class CatalogCard
     public List<Genre>? Genres { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PartyPlay? PartyPlay { get; set; }
+    public int OwnerCount { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OwnedBy? OwnedBy { get; set; }
 }

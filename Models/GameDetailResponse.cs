@@ -4,8 +4,9 @@ namespace NerdHub.Models;
 
 /// <summary>Public, read-only view of the resolved title. Adding a persistence
 /// property to an edition never adds it to the public detail response.</summary>
-public sealed class GameDetailResponse(GameDetails game)
+public sealed class GameDetailResponse(GameDetails game, bool includeOwners = false)
 {
+    public int OwnerCount => (game.OwnedBy?.SteamId?.Count ?? 0) + (game.ManualOwners?.Count ?? 0);
     private GameDetails Selected => game.MatchedEdition ?? game;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GameEdition[]? Editions => game.Editions;
@@ -17,7 +18,7 @@ public sealed class GameDetailResponse(GameDetails game)
     public GameOffer? SteamOffer => game.SteamOffer;
     public long EditRevision => game.EditRevision;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<ManualGameOwner>? EditableManualOwners => game.EditableManualOwners;
+    public List<ManualGameOwner>? EditableManualOwners => includeOwners ? game.EditableManualOwners : null;
     public string Id => game.Id.ToString();
     public int? Appid => game.Appid;
     public string? Type => game.Type;
@@ -45,11 +46,11 @@ public sealed class GameDetailResponse(GameDetails game)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Notes => game.Notes;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<ManualGameOwner>? ManualOwners => game.ManualOwners;
+    public List<ManualGameOwner>? ManualOwners => includeOwners ? game.ManualOwners : null;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<OwnerLink>? OwnerLinks => game.OwnerLinks;
+    public List<OwnerLink>? OwnerLinks => includeOwners ? game.OwnerLinks : null;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public Dictionary<string, string[]>? OwnerPlatforms => game.OwnerPlatforms;
+    public Dictionary<string, string[]>? OwnerPlatforms => includeOwners ? game.OwnerPlatforms : null;
     public FullGame? FullGame => game.FullGame;
     public string? SupportedLanguages => game.SupportedLanguages;
     public string? HeaderImage => game.HeaderImage;
@@ -86,10 +87,16 @@ public sealed class GameDetailResponse(GameDetails game)
     public ContentDescriptors? ContentDescriptors => game.ContentDescriptors;
     public Ratings? Ratings => game.Ratings;
     public string LastModifiedTime => game.LastModifiedTime;
-    public OwnedBy? OwnedBy => game.OwnedBy;
-    public Dictionary<string, UserPlaytimeData>? PlaytimeByUser => game.PlaytimeByUser;
-    public int TotalPlaytimeMinutes => game.TotalPlaytimeMinutes;
-    public string TotalPlaytimeFormatted => game.TotalPlaytimeFormatted;
-    public DateTime? LastPlayedDate => game.LastPlayedDate;
-    public string? LastPlayedDateFormatted => game.LastPlayedDateFormatted;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OwnedBy? OwnedBy => includeOwners ? game.OwnedBy : null;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, UserPlaytimeData>? PlaytimeByUser => includeOwners ? game.PlaytimeByUser : null;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TotalPlaytimeMinutes => includeOwners ? game.TotalPlaytimeMinutes : null;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TotalPlaytimeFormatted => includeOwners ? game.TotalPlaytimeFormatted : null;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? LastPlayedDate => includeOwners ? game.LastPlayedDate : null;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastPlayedDateFormatted => includeOwners ? game.LastPlayedDateFormatted : null;
 }

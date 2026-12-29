@@ -185,7 +185,7 @@ public sealed class EndpointBehaviorTests : IDisposable
     [InlineAutoData(true)]
     public async Task CatalogKeepsRepeatedFiltersAndEscapesLiteralSearch(bool onlyOnSale, Guid seed)
     {
-        using var client = await _host.ClientAsync(Actor.Anonymous);
+        using var client = await _host.ClientAsync(Actor.Member);
         var literal = $"[.*] 名 + {seed}";
         var page = await client.GetFromJsonAsync<JsonElement>(
             $"/api/catalog?search={Uri.EscapeDataString($" {literal} ")}&genres=Action&genres=Puzzle" +
@@ -239,7 +239,7 @@ public sealed class EndpointBehaviorTests : IDisposable
             .ReturnsAsync(() => EndpointHost.Cursor<BsonValue>([label, "", "alpha", BsonNull.Value, BsonUndefined.Value]));
         EndpointHost.Find<Quote, QuoteHeader>(_host.Quotes, new[] { label, "", "alpha", "alpha" }
             .Select(value => new QuoteHeader("id", DateTime.UtcNow, [value], value, "", value)).ToArray());
-        using var client = await _host.ClientAsync(Actor.Bot);
+        using var client = await _host.ClientAsync(Actor.Member);
         foreach (var (path, keys) in new[]
         {
             ("/api/catalog/filters", new[] { "genres", "categories", "owners" }),
@@ -459,7 +459,9 @@ public sealed class EndpointBehaviorTests : IDisposable
         var mapping = new UserMapping { SteamId = SteamId, Username = $"{label} {seed} [名]", DiscordId = "123456" };
         EndpointHost.Find(_host.Mappings, mapping);
         using var anon = await _host.ClientAsync(Actor.Anonymous);
-        var publicOwners = await anon.GetFromJsonAsync<JsonElement[]>("/api/catalog/owners");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anon.GetAsync("/api/catalog/owners")).StatusCode);
+        using var member = await _host.ClientAsync(Actor.Member);
+        var publicOwners = await member.GetFromJsonAsync<JsonElement[]>("/api/catalog/owners");
         Assert.False(Assert.Single(publicOwners!).TryGetProperty("discordId", out _));
         using var bot = await _host.ClientAsync(Actor.Bot);
         var accounts = await bot.GetFromJsonAsync<JsonElement[]>("/api/Games/get-all-usernames");

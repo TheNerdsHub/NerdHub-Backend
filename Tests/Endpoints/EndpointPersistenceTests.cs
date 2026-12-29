@@ -371,7 +371,7 @@ public sealed class EndpointPersistenceTests : IDisposable
             PlaytimeByUser = new() { [SteamId] = new() { PlaytimeForever = 125 } }
         };
         await ExerciseGameList(game, platform, field, skip, take, seed);
-        using var client = await _host.ClientAsync(Actor.Anonymous);
+        using var client = await _host.ClientAsync(Actor.Member);
         var detail = await client.GetFromJsonAsync<JsonElement>("/api/Games/42");
         Assert.Equal(game.Name, detail.GetProperty("name").GetString());
         var playtime = await client.GetFromJsonAsync<JsonElement>("/api/Games/42/playtime");

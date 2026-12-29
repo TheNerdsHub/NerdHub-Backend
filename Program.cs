@@ -212,7 +212,10 @@ app.Use(async (context, next) =>
 
     if (HttpMethods.IsGet(context.Request.Method) &&
         (context.Request.Path.StartsWithSegments("/api/catalog") || context.Request.Path.StartsWithSegments("/api/Games")))
+    {
+        context.Response.Headers.CacheControl = "private, no-store";
         context.Response.Headers["X-Catalog-Revision"] = context.RequestServices.GetRequiredService<CatalogChanges>().Revision;
+    }
 
     await next(context);
 });

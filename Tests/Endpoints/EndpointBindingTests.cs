@@ -52,7 +52,7 @@ public sealed class EndpointBindingTests : IDisposable
     [InlineData("/api/Games/{id}/playtime")]
     public async Task RepresentableIntegersBindEvenWhenNoGameExists(string path)
     {
-        using var client = await _host.ClientAsync(Actor.Anonymous);
+        using var client = await _host.ClientAsync(Actor.Member);
         foreach (var value in new[] { int.MinValue, -1, 0, 1, int.MaxValue })
         {
             using var response = await client.GetAsync(path.Replace("{id}", value.ToString()));

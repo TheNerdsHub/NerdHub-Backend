@@ -148,6 +148,11 @@ public static class Access
         Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http"
             ? uri.AbsoluteUri : null;
 
+    // Use the same trusted-network exception as the member-only routes.
+    public static async Task<bool> CanReadOwners(this HttpContext http) =>
+        (await http.RequestServices.GetRequiredService<IAuthorizationService>()
+            .AuthorizeAsync(http.User, http, Member)).Succeeded;
+
     public static bool IsBot(ClaimsPrincipal user) =>
         user.Identities.Any(identity => identity.IsAuthenticated && identity.AuthenticationType == BotScheme);
 

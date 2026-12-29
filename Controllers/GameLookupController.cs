@@ -143,7 +143,7 @@ public sealed class GameLookupController(IMongoClient client, UserMappingService
         identities.Collapse(game);
         var accounts = (game.OwnedBy?.SteamId ?? []).Distinct(StringComparer.Ordinal)
             .Select(identities.MemberFor).OfType<SteamAccount>();
-        return new(new GameDetailResponse(game), accounts.ToDictionary(account => account.SteamId,
+        return new(new GameDetailResponse(game, includeOwners: true), accounts.ToDictionary(account => account.SteamId,
             account => string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname));
     }
 }

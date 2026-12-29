@@ -25,7 +25,7 @@ public class WireContractTests
     {
         var game = new GameDetails { ShortDescription = input, DetailedDescription = input, Notes = input };
         var card = new CatalogCard { ShortDescription = input };
-        var details = JsonSerializer.SerializeToElement(new GameDetailResponse(game), ResponseOptions);
+        var details = JsonSerializer.SerializeToElement(new GameDetailResponse(game, includeOwners: true), ResponseOptions);
         Assert.Equal(expected, details.GetProperty("shortDescription").GetString());
         Assert.Equal(expected, JsonSerializer.SerializeToElement(card, ResponseOptions).GetProperty("shortDescription").GetString());
         Assert.Equal(input, details.GetProperty("notes").GetString());
@@ -36,7 +36,7 @@ public class WireContractTests
     [Fact]
     public void ServedJsonMatchesTheContractTheFrontendConsumes()
     {
-        var json = JsonSerializer.Serialize(new GameDetailResponse(ContractSnapshots.SampleGameFromFixture()), ResponseOptions);
+        var json = JsonSerializer.Serialize(new GameDetailResponse(ContractSnapshots.SampleGameFromFixture(), includeOwners: true), ResponseOptions);
         var actual = ContractSnapshots.JsonKeyPaths(json);
         var expected = ContractSnapshots.ReadSnapshot("json-contract.snapshot.txt");
 
