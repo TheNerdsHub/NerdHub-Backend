@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -50,6 +51,12 @@ public static class Access
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return Task.CompletedTask;
                 };
+                // Opaque, non-credential scope for browser drafts. Cookie renewal retains it.
+                options.Events.OnSigningIn = context =>
+                {
+                    context.Properties.Items["sessionId"] = Guid.NewGuid().ToString("N");
+                    return Task.CompletedTask;
+                };
                 options.Events.OnValidatePrincipal = context =>
                 {
                     if (!oidcEnabled || string.IsNullOrWhiteSpace(context.Principal?.FindFirstValue("sub")))
@@ -70,6 +77,12 @@ public static class Access
                 options.UsePkce = true;
                 options.MapInboundClaims = false;
                 options.Scope.Add("email");
+                options.Events.OnAccessDenied = context =>
+                {
+                    context.HandleResponse();
+                    context.Response.Redirect(ReturnPath(context.Properties?.RedirectUri));
+                    return Task.CompletedTask;
+                };
                 options.TokenValidationParameters.NameClaimType = "preferred_username";
             });
         }
@@ -104,13 +117,15 @@ public static class Access
     {
         var adminSubject = app.Configuration["Auth:AdminSubject"];
         var adminGroup = app.Configuration["Auth:AdminGroup"];
-        app.MapGet("/api/session", (HttpContext http, IAntiforgery antiforgery) =>
+        app.MapGet("/api/session", async (HttpContext http, IAntiforgery antiforgery) =>
         {
             var user = http.User;
+            var authentication = await http.AuthenticateAsync();
             http.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new
             {
                 loginEnabled = oidcEnabled,
+                sessionId = authentication.Properties?.GetString("sessionId"),
                 csrfToken = !oidcEnabled || user.Identity?.IsAuthenticated is true
                     ? antiforgery.GetAndStoreTokens(http).RequestToken : null,
                 communityLinks = new
@@ -134,14 +149,28 @@ public static class Access
 
         if (!oidcEnabled) return;
 
-        app.MapGet("/api/session/login", () =>
-            Results.Challenge(new AuthenticationProperties { RedirectUri = "/" }, [OidcScheme]));
+        app.MapGet("/api/session/login", (string? returnUrl) =>
+            Results.Challenge(new AuthenticationProperties { RedirectUri = ReturnPath(returnUrl) }, [OidcScheme]));
 
         app.MapPost("/api/session/logout", async (HttpContext http) =>
         {
             await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
             return Results.Ok();
         }).RequireAuthorization();
+    }
+
+    internal static string ReturnPath(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 4096 || value.Any(c => c < '!' || c > '~') ||
+            !RedirectHttpResult.IsLocalUrl(value) || value.Contains('\\')) return "/";
+        // Match real browser routes only. Never send a member to an API endpoint,
+        // another login challenge or a path interpreted differently after decoding.
+        var path = value.Split('?', '#')[0];
+        if (path is "/" or "/games" or "/quotes" or "/wishlists" or "/profile" or "/admin" or "/game-night" or "/brackets")
+            return value;
+        var parts = path.Split('/');
+        return parts.Length == 3 && parts[1] is "games" or "brackets" && parts[2].Length > 0 &&
+            parts[2].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? value : "/";
     }
 
     private static string? CommunityLink(string? value) =>
