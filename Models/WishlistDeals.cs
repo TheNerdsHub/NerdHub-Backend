@@ -18,9 +18,15 @@ public sealed record PriceAlert(int AppId, string Name, string Store, string Cou
     [BsonIgnoreIfNull, JsonIgnore]
     public string? StoreId { get; init; }
 }
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PriceWatchEdit(long Revision, bool Enabled, string Currency, string Country, string TimeZoneId,
     int? QuietFrom, int? QuietUntil, PriceTarget[] Targets) : IValidatableObject
 {
+    [BsonIgnoreIfDefault] public bool DiscordDm { get; init; }
+    // The revision confirms which verified connection the member saw. The
+    // recipient ID is resolved on the server and never accepted in a form.
+    [BsonIgnore] public long? DiscordLinkRevision { get; init; }
+
     public IEnumerable<ValidationResult> Validate(ValidationContext context)
     {
         if (Revision is < 0 or long.MaxValue || Targets is not { Length: <= 50 } ||
@@ -40,4 +46,21 @@ public sealed record PriceWatch(
     PriceWatchEdit Settings,
     PriceAlert[] Inbox,
     [property: JsonIgnore] long Version = 0,
-    [property: JsonIgnore] PriceAlert[]? LastDeals = null);
+    [property: JsonIgnore] PriceAlert[]? LastDeals = null)
+{
+    [BsonIgnoreIfNull, JsonIgnore] public DiscordDelivery? Discord { get; init; }
+    [BsonIgnoreIfNull, JsonIgnore] public string? DiscordIssue { get; init; }
+}
+
+// Consent, new matches and the single active delivery move atomically with the
+// member's price settings. A retry keeps its nonce separate from later matches.
+public sealed record DiscordDelivery(string AccountId, DateTime VerifiedAt)
+{
+    public PriceAlert[] Pending { get; init; } = [];
+    [BsonIgnoreIfNull] public PriceDigest? Digest { get; init; }
+    [BsonIgnoreIfNull] public DateTime? DueAt { get; init; }
+    [BsonIgnoreIfNull] public DateTime? LastSentAt { get; init; }
+}
+
+public sealed record PriceDigest(string Nonce, PriceAlert[] Alerts, int Attempts,
+    [property: BsonIgnoreIfNull] string? Token);

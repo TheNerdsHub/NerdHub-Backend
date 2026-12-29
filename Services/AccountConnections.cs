@@ -111,6 +111,19 @@ public sealed class AccountConnections(IMongoClient mongo, UserMappingService us
     internal static bool Current(ProviderLink link, Mapping? mapping) =>
         mapping != null && link.Group != null && link.Group.SequenceEqual(mapping.Keys);
 
+    internal sealed record DiscordLink(long Revision, string AccountId, DateTime VerifiedAt);
+
+    internal async Task<DiscordLink?> VerifiedDiscord(string member, CancellationToken token)
+    {
+        var record = await Find(member, token);
+        if (record == null || record.Links.Where(link => link.Provider == "discord").ToArray()
+            is not [{ VerifiedAt: { } verified } link] || !ValidId("discord", link.AccountId) ||
+            record.OwnershipKeys?.Contains("discord:" + link.AccountId) != true) return null;
+        var mapping = Resolve(await users.GetAllUserMappingsAsync(token), "discord", link.AccountId);
+        return Current(link, mapping) && mapping?.Primary.DiscordId == link.AccountId
+            ? new(record.Revision, link.AccountId, verified) : null;
+    }
+
     internal static string? Blocked(ProviderLink link, MemberConnections owner, Mapping? mapping,
         IReadOnlyList<UserMapping> rows, DateTime now)
     {

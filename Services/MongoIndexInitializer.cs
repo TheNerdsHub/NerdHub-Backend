@@ -88,6 +88,13 @@ public class MongoIndexInitializer : IHostedService
                         Builders<MemberConnections>.IndexKeys.Ascending(row => row.OwnershipKeys),
                         new CreateIndexOptions { Name = "unique_verified_owner", Unique = true, Sparse = true }),
                         cancellationToken: cancellationToken);
+                await _client.GetDatabase("NH-Games").GetCollection<PriceWatch>("priceWatches").Indexes
+                    .CreateManyAsync([
+                        new CreateIndexModel<PriceWatch>(Builders<PriceWatch>.IndexKeys.Ascending(watch => watch.Discord!.DueAt),
+                            new CreateIndexOptions { Name = "discord_alerts_due", Sparse = true }),
+                        new CreateIndexModel<PriceWatch>(Builders<PriceWatch>.IndexKeys.Ascending(watch => watch.Discord!.Digest!.Token),
+                            new CreateIndexOptions { Name = "discord_alert_receipt", Unique = true, Sparse = true })
+                    ], cancellationToken);
                 await blacklist.Indexes.CreateOneAsync(new CreateIndexModel<BlacklistedAppId>(
                     Builders<BlacklistedAppId>.IndexKeys.Ascending(entry => entry.AppId),
                     new CreateIndexOptions { Name = "unique_blacklisted_app", Unique = true, Sparse = true }),

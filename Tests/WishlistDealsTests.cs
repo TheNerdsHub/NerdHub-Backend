@@ -176,7 +176,8 @@ public class WishlistDealsTests
                 now = now.AddSeconds(1);
             }).ReturnsAsync(new ReplaceOneResult.Acknowledged(1, 1, null));
         var deals = new WishlistDeals(mongo, users, Region, time.Object, map);
-        await new PriceAlerts(mongo, deals, Region, time.Object, map).Check(default);
+        await new PriceAlerts(mongo, deals, Region, time.Object, map,
+            scope.ServiceProvider.GetRequiredService<AccountConnections>(), new ConfigurationBuilder().Build()).Check(default);
         Assert.Equal(["GOG", "Steam"], deliveries);
     }
 

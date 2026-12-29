@@ -3,7 +3,8 @@ using NerdHub.Models;
 
 namespace NerdHub.Services;
 
-public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamStoreRegion region, TimeProvider clock, PlatformRegistry platforms)
+public sealed partial class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamStoreRegion region, TimeProvider clock,
+    PlatformRegistry platforms, AccountConnections connections, IConfiguration configuration)
 {
     private readonly IMongoCollection<PriceWatch> _watches =
         mongo.GetDatabase("NH-Games").GetCollection<PriceWatch>("priceWatches");
@@ -14,12 +15,27 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
 
     public async Task<PriceWatch?> Save(string member, PriceWatchEdit edit, CancellationToken token)
     {
-        var previous = await Get(member, token);
-        if (edit.Revision != previous.Settings.Revision) return null;
+        if (!edit.Enabled) edit = edit with { DiscordDm = false };
+        // A bot acknowledgement can advance Version without changing preferences.
+        // Retry against its new state so a concurrent opt-out still takes effect.
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var previous = await Get(member, token);
+            if (edit.Revision != previous.Settings.Revision) return null;
+            if (await Save(previous, edit, token) is { } saved) return saved;
+        }
+        return null;
+    }
+
+    private async Task<PriceWatch?> Save(PriceWatch previous, PriceWatchEdit edit, CancellationToken token)
+    {
         var targets = edit.Targets.Select(item => item.AppId).ToHashSet();
+        var delivery = edit.DiscordDm ? await Subscription(previous, edit, token) : null;
         var updated = previous with
         {
-            Settings = edit with { Revision = edit.Revision + 1 },
+            Settings = edit with { Revision = edit.Revision + 1, DiscordLinkRevision = null },
+            Discord = delivery,
+            DiscordIssue = previous.Discord == delivery && delivery != null ? previous.DiscordIssue : null,
             LastDeals = previous.LastDeals?.Where(item => targets.Contains(item.AppId) &&
                 item.Country == edit.Country && item.Currency == edit.Currency).ToArray()
         };
@@ -78,8 +94,7 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
             // Surface one best verified offer per game. A new fetch time alone is never a new deal.
             // Loading a large wishlist can cross an expiry or the 48-hour boundary.
             // Recheck before choosing so another eligible store can still deliver.
-            var offer = game.Offers.FirstOrDefault(item => item.Compatible && item.Fresh &&
-                WishlistDeals.Fresh(item.Offer, region, now))?.Offer;
+            var offer = CurrentOffer(game, region, now);
             if (offer?.ObservedAt is not DateTime observed) continue;
             var amount = offer.Status == PriceObservation.Free ? 0 : offer.Price!.Final;
             if (amount > target.Amount)
@@ -88,11 +103,7 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
                 changed |= last.Remove(game.AppId);
                 continue;
             }
-            if (last.TryGetValue(game.AppId, out var alert) && alert.Country == region.Country &&
-                alert.Currency == region.Currency && StringComparer.OrdinalIgnoreCase.Equals(
-                    map.StoreKey(alert.Store, alert.StoreId), map.StoreKey(offer.Store, offer.StoreId)) &&
-                alert.Amount == amount &&
-                alert.Expiry == offer.Expiry) continue;
+            if (last.TryGetValue(game.AppId, out var alert) && SameDeal(alert, offer, amount, region, map)) continue;
             last[game.AppId] = new(game.AppId, game.Name, offer.Store, region.Country, region.Currency, amount,
                 observed, offer.Expiry, createdAt) { StoreId = offer.StoreId };
             alerts.Add(last[game.AppId]);
@@ -100,9 +111,18 @@ public sealed class PriceAlerts(IMongoClient mongo, WishlistDeals deals, SteamSt
         return !changed && alerts.Count == 0 ? watch : watch with
         {
             Inbox = alerts.Concat(watch.Inbox).Take(100).ToArray(),
+            Discord = Enqueue(watch, alerts, createdAt),
             LastDeals = edit.Targets.Where(target => last.ContainsKey(target.AppId)).Select(target => last[target.AppId]).ToArray()
         };
     }
+
+    private static GameOffer? CurrentOffer(WishlistDeal game, SteamStoreRegion region, DateTime now) =>
+        game.Offers.FirstOrDefault(item => item.Compatible && item.Fresh && WishlistDeals.Fresh(item.Offer, region, now))?.Offer;
+
+    private static bool SameDeal(PriceAlert alert, GameOffer offer, decimal amount, SteamStoreRegion region, PlatformMap map) =>
+        alert.Country == region.Country && alert.Currency == region.Currency && alert.Amount == amount &&
+        alert.Expiry == offer.Expiry && StringComparer.OrdinalIgnoreCase.Equals(
+            map.StoreKey(alert.Store, alert.StoreId), map.StoreKey(offer.Store, offer.StoreId));
 
     private static bool Quiet(PriceWatchEdit edit, DateTime now)
     {

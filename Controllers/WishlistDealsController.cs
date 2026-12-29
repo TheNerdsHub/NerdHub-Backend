@@ -36,24 +36,44 @@ public sealed class WishlistDealsController(WishlistDeals deals, PriceAlerts ale
             pageSize, stores, region.Currency, region.Country);
     }
 
-    public sealed record WatchResponse(PriceWatchEdit Settings, PriceAlert[] Inbox, string CurrentCountry, string CurrentCurrency);
-    private WatchResponse ResponseFor(PriceWatch watch) =>
-        new(watch.Settings, watch.Inbox.Select(alert => alert with
+    public sealed record WatchResponse(PriceWatchEdit Settings, PriceAlert[] Inbox, string CurrentCountry, string CurrentCurrency,
+        PriceAlerts.DiscordStatus Discord);
+    private async Task<WatchResponse> ResponseFor(PriceWatch watch, CancellationToken token)
+    {
+        var preferences = await alerts.Preferences(watch, token);
+        return new(preferences.Settings, watch.Inbox.Select(alert => alert with
         {
             Store = platforms.Current.StoreName(alert.Store, alert.StoreId)
-        }).ToArray(), region.Country, region.Currency);
+        }).ToArray(), region.Country, region.Currency, preferences.Discord);
+    }
 
     [HttpGet("alerts"), Authorize]
     public async Task<WatchResponse> ReadAlerts(CancellationToken token) =>
-        ResponseFor(await alerts.Get(MemberKey.For(User, settings), token));
+        await ResponseFor(await alerts.Get(MemberKey.For(User, settings), token), token);
 
     [HttpPut("alerts"), Authorize, RequestSizeLimit(80 * 1024)]
     public async Task<ActionResult<WatchResponse>> Save(PriceWatchEdit edit, CancellationToken token)
     {
         if (edit.Currency != region.Currency || edit.Country != region.Country)
             return BadRequest("The store region changed. Reload your price alerts to review your targets.");
-        var result = await alerts.Save(MemberKey.For(User, settings), edit, token);
+        PriceWatch? result;
+        try { result = await alerts.Save(MemberKey.For(User, settings), edit, token); }
+        catch (InvalidDataException error) { return Conflict(error.Message); }
         if (result == null) return Conflict("Your price alerts changed. Reload before saving.");
-        return ResponseFor(result);
+        return await ResponseFor(result, token);
+    }
+
+    [HttpPost("alerts/discord/claim"), Authorize(AuthenticationSchemes = Access.BotScheme)]
+    public async Task<IActionResult> Claim(CancellationToken token) =>
+        await alerts.Claim(token) is { } message ? Ok(message) : NoContent();
+
+    public sealed record Receipt(string Token, string Outcome);
+
+    [HttpPost("alerts/discord/complete"), Authorize(AuthenticationSchemes = Access.BotScheme), RequestSizeLimit(1024)]
+    public async Task<IActionResult> Complete(Receipt receipt, CancellationToken token)
+    {
+        if (!Guid.TryParseExact(receipt.Token, "N", out _) || receipt.Outcome is not ("sent" or "retry" or "blocked"))
+            return BadRequest("Invalid price alert receipt.");
+        return await alerts.Complete(receipt.Token, receipt.Outcome, token) ? NoContent() : Conflict();
     }
 }

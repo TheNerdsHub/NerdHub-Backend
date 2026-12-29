@@ -111,6 +111,9 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/wishlist-deals", "session", 200, null },
         { "GET", "/api/wishlist-deals/alerts", "session", 200, null },
         { "PUT", "/api/wishlist-deals/alerts", "session", 400, "{}" },
+        { "POST", "/api/wishlist-deals/alerts/discord/claim", "bot", 204, null },
+        { "POST", "/api/wishlist-deals/alerts/discord/complete", "bot", 409,
+            """{"token":"0123456789abcdef0123456789abcdef","outcome":"sent"}""" },
         { "POST", "/api/Games/get-usernames", "admin-bot", 200, "[]" },
         { "GET", "/api/Games/get-all-usernames", "admin-bot", 200, null },
         { "POST", "/api/Games/add-or-update-user-mapping", "admin", 200,
@@ -221,7 +224,8 @@ public sealed class EndpointContractTests : IDisposable
             {
                 "/api/session/login" or "/api/session/logout" => 404,
                 _ when path.StartsWith("/api/profile", StringComparison.Ordinal) => 401,
-                "/api/wishlist-deals/alerts" or "/api/Quotes/daily/poster" => 401,
+                "/api/wishlist-deals/alerts" => 401,
+                _ when (string)row[2]! == "bot" => 401,
                 _ => (int)row[3]!
             };
             using var response = await Send(client, (string)row[0]!, path, (string?)row[4]);
