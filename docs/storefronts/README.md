@@ -13,9 +13,17 @@ Use the **Storefronts** jump link in Game Links to compare places to buy the sel
 | Historical prices | The provider's stale flag and explicit expiries remove offers from contention. The display retains a labeled last-known amount and shows when an expired deal ended. The 48-hour freshness check remains specific to alert delivery. |
 | Corrected links | A saved product link for the selected seller takes precedence over the provider URL on the edition, in Wishlists, in Game Night and in lookup. The observed price, currency, expiry and compatibility stay unchanged. A Steam app keeps its canonical destination. |
 
-The [API tests](../../Tests/StorePricesTests.cs) cover the provider and edition cases. The browser suite uses the seeded catalog with an extra console and PC comparison on Local fixture 50. These are test examples. The earlier live walkthrough found separate Microsoft Store and Xbox groups for Minecraft and no Steam-only section for Left 4 Dead 2. The unattended signed-out production request returned 403, so those live records could not be independently checked.
+The [API tests](../../Tests/StorePricesTests.cs) cover the provider and edition cases. The browser suite uses Local fixture 49 for the public product pair below and Local fixture 50 for an edition with distinct console and PC products. In both cases the tests use isolated databases.
 
 Cards and headers show configured game platform labels. Purchase listings use the configured store label, group and order. Administrators manage those values under **Admin → Platforms & Stores**. Cards, including featured games, resolve the seller from provider evidence and its saved ID so an obsolete display name can be removed. A seller link does not establish ownership or crossplay.
+
+## Live comparison on 29 December 2026
+
+The signed-out [library](https://hub.thenerds.cc/games?q=Minecraft) and [Minecraft detail page](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceabf6) both showed **PC (Windows) · Xbox**. The public record identified Windows as the platform and Xbox as the source. All three merged entries listed PC (Windows). Minecraft appeared with Xbox and Meta sources, and Minecraft for Windows with Xbox.
+
+The deployed Storefronts panel showed **Microsoft Store** under First-Party PC and **Xbox** under First-Party Console. Both pointed to product `9PJ8266BHFWN`. The [Microsoft Store link](https://www.microsoft.com/en-us/p/-1-/9PJ8266BHFWN) redirected to [Minecraft Java Edition on Xbox](https://www.xbox.com/en-US/games/store/minecraft-java-edition/9PJ8266BHFWN), which lists PC as the playable platform. The second link supplies no evidence of console support. The [Xbox 360 edition](https://hub.thenerds.cc/games/6b2a1243fe2d43ade6ceabf7) has a separate catalog record, console platform, IGDB game 94029 and marketplace product `66acd000-77fe-1000-9115-d802584111f7`.
+
+The local build resolves the generic Xbox website in the context of Windows. Storefronts and Edit Game use one Microsoft Store destination for this product. The original provider records and copy sources stay intact. A different console product keeps its own listing. [Left 4 Dead 2](https://hub.thenerds.cc/games/550) had a Steam shortcut on the deployed build and no Storefronts panel. The local build also lists the lone [Steam seller](https://store.steampowered.com/app/550/) under Storefronts.
 
 ## Desktop at 1280 pixels
 

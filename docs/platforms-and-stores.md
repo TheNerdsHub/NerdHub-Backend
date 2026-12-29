@@ -50,7 +50,16 @@ For a PC copy imported from the Xbox library, map `PC (Windows)` to
 **Windows** and use **PC** as the card label. Keep Xbox as the library
 source. A verified listing still needs product or URL evidence. An Xbox
 source alone does not indicate console support. Grouping PS4 and PS5 under
-PlayStation keeps their individual IDs and compatibility decisions.
+PlayStation keeps their individual IDs and compatibility decisions. The
+[live Minecraft comparison](storefronts/README.md#live-comparison-on-29-december-2026)
+shows how an Xbox website and a Microsoft Store product can point to the
+same Windows edition.
+
+The initial registry recognizes Playnite's manufacturer-prefixed labels for
+PlayStation 3, 4 and 5, Xbox 360, Xbox One and Xbox Series. A combined label
+such as `Microsoft Xbox 360, Microsoft Xbox One, Microsoft Xbox Series`
+stays available for review. Mapping it to one generation could change
+matching for other copies. An already saved registry keeps its own aliases.
 
 Older records may infer a player's copy from the edition label. Editing
 that label or linking Steam for the first time records the original copy
