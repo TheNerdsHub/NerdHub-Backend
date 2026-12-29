@@ -187,12 +187,17 @@ requested quote archive. Use `includeTotal=false` on subsequent pages to skip bo
 An empty page beyond the end still returns counts for navigation.
 Legacy lists at `GET /api/Games` and `GET /api/Quotes` are limited to 100 by default,
 200 maximum, with admin or trusted-bot access. Unrestricted username lookup is also
-privileged. Public catalog owner labels carry a Steam ID and display label. Existing
-single-title playtime remains visible. Legacy list calls and job starters are logged
-so usage can be checked before removal.
+privileged. Legacy list calls and job starters are logged so usage can be checked before removal.
 
-Without OIDC, everyone who can reach the application has access to quotes and
-administration. Use this mode only on a trusted network. Browser writes to managed
+With OIDC enabled, signed-out visitors see `ownerCount` on catalog cards, featured
+games and game details. They can sort by that count and filter for two or more
+owners. The owner directory, individual owner filters, playtime, player progress and
+Game Night require member access. Guest results exclude account IDs, owner names,
+ownership platforms and per-player activity. The server collapses alternate
+accounts and merged copies before reporting counts.
+
+Without OIDC, browsers have member and admin access, including owner information,
+Game Night, quotes and administration. Use this mode only on a trusted network. Browser writes to managed
 resources still need the cookie and `csrfToken` from `GET /api/session`. Send the
 token in `X-CSRF-TOKEN`. The session returns `loginEnabled: false` and `user: null`.
 
@@ -204,6 +209,11 @@ Group changes take effect when NerdHub issues a new login session. Existing sess
 The Discord process uses `Auth__DiscordApiToken` as its bearer credential.
 For HTTPS termination, set `Auth__TrustedProxy` to the immediate trusted proxy IP.
 Mount `Auth__DataProtectionPath` to preserve login sessions across container rebuilds.
+
+`GET /api/session/login?returnUrl=…` accepts an encoded local app path including
+query and fragment. An invalid destination falls back to Home. Canceling at the
+provider returns to that destination for retry. **My Profile → Sign Out** ends
+the NerdHub session and returns home. Other applications keep their sessions.
 
 ### Member data and archive scope
 
@@ -286,6 +296,9 @@ Discord bot credentials cannot access these routes.
 | `PUT /api/Quotes/archive` | Send `{"ids":["..."],"archived":true}` to archive or `false` to restore. The response includes the number changed. |
 | `GET /api/Quotes/speakers` | Show speaker counts across active and archived quotes, current alias rules and a revision. |
 | `PUT /api/Quotes/speakers` | Send `{"source":"Alex","target":"Alexander","revision":0}` with the current revision. Set `target` to `null` to undo an existing merge. A stale revision returns HTTP 409. |
+| `GET /api/Quotes/{id}/speakers` | Read one quote's original and resolved speakers, text, archive status and revision numbers. |
+| `POST /api/Quotes/{id}/speakers/preview` | Review a correction to this quote. Check exact dialogue prefixes and ambiguous lines before confirming. |
+| `PATCH /api/Quotes/{id}/speakers` | Send the preview token and quote revision. The server stores the corrected speakers, confirmed text and audit entry in one write. An expired preview or changed quote requires a fresh review. |
 
 Archive writes change only the visibility flag. Older documents without the flag
 remain active. Random and daily selections always check visibility, even for a saved
@@ -294,6 +307,12 @@ and leaves the archive intact. Speaker rules live in `NH-Quotes.speaker-aliases`
 apply to past and future entries without rewriting their content or attribution.
 
 ## Manual Games and Covers
+
+Open **Edit Game** on a game page to correct a specific edition. The
+[field inventory and API guide](docs/game-editor.md) covers overrides, restoring
+provider defaults, search aliases, artwork slots and conflict handling.
+See [wide artwork](docs/wide-artwork.md) for the read-only IGDB review and
+[Storefronts](docs/storefronts/README.md) for phone and desktop comparisons.
 
 Under **Admin → Games → Add Game**, enter a title and platform. A description, cover, and owners are
 optional. An owner may be a linked account or a name recorded for that entry, with an
@@ -313,7 +332,7 @@ ownership platforms for each player. **Game Notes** appears when notes have text
 `POST /api/Games/by-id/{id}/details` accepts an optional `ownerLinks` array of
 `{ "steamId": "76561198000000001", "platform": "Epic Games Store" }` objects.
 Omit the array to leave existing links alone, or send `[]` to clear all editor
-links. The game detail response includes `ownerPlatforms` by account across
+links. The member game detail response includes `ownerPlatforms` by account across
 merged editions. `GET /api/Games/{appId}/playtime` returns the same mapping as
 `owner_platforms`. `ownedBy.steamId` lists each linked person by their primary Steam ID.
 
@@ -402,8 +421,8 @@ one card per title.
 **Compatible Stores** applies separately to native and modded play. Leave it blank to
 match copies from a single store at a time. One store limits that mode to the listed store.
 Listing multiple distinct stores confirms crossplay between them. Also select **Compatible
-Editions** to pool owners of merged entries. Case, spaces and known aliases such as
-`itch` / `itch.io`, `PS` / `PlayStation` and `Epic` / `Epic Games Store` resolve to the same store.
+Editions** to pool owners of merged entries. Configured aliases, such as
+`Epic` and `Epic Games Store` in the initial registry, resolve to the same store.
 Console generations and unknown names remain separate unless explicitly listed.
 
 **Add Free Version** records free access for a specific mode and platform. For example,
@@ -431,7 +450,13 @@ them. A mod needs its own free versions, independent of the native profile.
 They select a mode, check the party against actual copies, then rank and collapse
 titles before paging. The default is zero purchases and verified mods are included.
 Use `allowUnknown` for mixed-store matches without confirmed cross-play.
-Use `includeUnverified` with the default mod setting to see unreviewed titles
+The web planner sends `status` as `both` (confirmed first), `confirmed` or
+`unverified` before paging and shortlist validation. Requiring or excluding
+mods forces confirmed matches. An omitted status preserves the older
+`includeUnverified` behavior. The planner sends no OS restrictions. Existing
+API callers can still request `systems`. The optional `checkPicks` list
+rechecks up to five draft entries from any page without sharing them.
+Use `includeUnverified` with the default mod setting on older clients to see unreviewed titles
 when enough players own the same edition. These results carry no player limits
 and never override an explicit solo decision. In-person plans can include LAN and
 local modes. A Multiplayer tag helps prioritize review. It cannot qualify a game by
