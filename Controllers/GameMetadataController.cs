@@ -256,6 +256,7 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
                 if (state.Root(gameId) != gameId) return Conflict("This game was merged. Refresh the list.");
                 var fields = SteamService.MetadataFields(details);
                 fields["appid"] = request.AppId;
+                LibraryGame.PreserveCopies(fields);
                 fields["editRevision"] = ManualGamesController.NextRevision();
                 var filter = identity & state.Roots & !HasSteamId & Games.Eq(item => item.IgdbId, game.IgdbId);
                 try

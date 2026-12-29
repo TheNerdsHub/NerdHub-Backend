@@ -307,6 +307,9 @@ public sealed class GameMetadataTests
             .AsBsonArray[0]["$set"].AsBsonDocument;
         Assert.Equal(81, fields["appid"].AsInt32);
         Assert.Equal("Steam description", fields["shortDescription"]["$cond"][1]["$literal"].AsString);
+        Assert.Contains("$ownedBy.libraryOwners", fields["ownedBy"].ToString());
+        Assert.Contains("$platformName", fields["ownedBy"].ToString());
+        Assert.False(fields.Contains("ownerLinks"));
         Assert.False(fields.Contains("igdbId"));
         Assert.False(fields.Contains("libraryGameKey"));
         Assert.False(fields.Contains("PlaytimeByUser"));
