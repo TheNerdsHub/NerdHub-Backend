@@ -199,6 +199,80 @@ public class PlatformTests
     }
 
     [Fact]
+    public async Task ImpactAndDeletionIncludeRestorableReferencesWithoutExpandingStartupScans()
+    {
+        using var host = new EndpointHost();
+        var usage = host.Services.GetRequiredService<PlatformUsage>();
+        var before = new PlatformMap([
+            new("computer", "Desktop") { Platform = true, Aliases = ["PC"] },
+            new("library", "Library") { Source = true, Aliases = ["Importer"] },
+            new("vintage-os", "Vintage OS") { System = true },
+            new("seller", "Shop") { Store = true, Group = "Retail" },
+            new("legacy", "Legacy Shop") { Store = true, Group = "Retail" }
+        ]);
+        EndpointHost.Find(host.Games, new GameDetails
+        {
+            Name = "Restorable", PlatformName = "Handheld", LibrarySource = "Local", Storefronts = [],
+            ManualFields = ["librarySource", "platformName", "platforms", "storefronts"],
+            ProviderDefaults = BsonDocument.Parse("""
+                { "librarySource": "Importer", "platformName": "PC", "platforms": { "vintage-os": true },
+                  "storefronts": [{ "storeId": "seller", "name": "Removed spelling" },
+                                  { "name": "Legacy Shop", "productId": "123" }] }
+                """)
+        });
+        string[] SavedFields()
+        {
+            var read = host.Games.Invocations.Last(call => call.Method.Name == "FindAsync");
+            var options = (FindOptions<GameDetails, GameDetails>)read.Arguments[1];
+            return options.Projection.Render(EndpointHost.RenderArgs(host.Games)).Document.Names
+                .Where(field => field.StartsWith("providerDefaults", StringComparison.Ordinal)).Order().ToArray();
+        }
+        var labels = await usage.Current(default);
+        Assert.Empty(SavedFields());
+        Assert.Equal(["Handheld", "Local"], labels.Select(item => item.Label).Order());
+        foreach (var entry in before.Entries)
+        {
+            var retired = new PlatformMap(before.Entries.Select(e => e == entry ? e with { Retired = true } : e).ToArray());
+            var impact = await usage.Preview(before, retired, default);
+            Assert.Equal(1, impact.Games);
+            Assert.Equal("Restorable", Assert.Single(impact.Examples));
+            var removed = new PlatformMap(before.Entries.Where(e => e != entry).ToArray());
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, removed, default));
+            Assert.Contains(entry.Name, error.Message);
+        }
+        Assert.Equal(["providerDefaults.librarySource", "providerDefaults.platformName", "providerDefaults.platforms",
+            "providerDefaults.storefronts.name", "providerDefaults.storefronts.productId",
+            "providerDefaults.storefronts.providerPlatform", "providerDefaults.storefronts.providerSource",
+            "providerDefaults.storefronts.storeId"], SavedFields());
+    }
+
+    [Fact]
+    public async Task ImpactResolvesSavedSourcesOnBothTheCurrentAndRestoredPlatform()
+    {
+        using var host = new EndpointHost();
+        var usage = host.Services.GetRequiredService<PlatformUsage>();
+        var pc = new PlatformEntry("pc", "Desktop") { Platform = true };
+        var scoped = new PlatformEntry("desktop-store", "Desktop Library")
+            { Source = true, Rules = [new("source", "Common", "pc")] };
+        var source = new PlatformEntry("general", "Common") { Source = true };
+        var unused = new PlatformEntry("other", "Other") { System = true };
+        var before = new PlatformMap([pc, source, scoped, unused]);
+        EndpointHost.Find(host.Games, new GameDetails
+        {
+            Name = "Original", PlatformName = "Handheld", ManualFields = ["librarySource", "platformName", "platforms"],
+            ProviderDefaults = BsonDocument.Parse("""
+                { "librarySource": "Common", "platformName": "Desktop", "platforms": { "other": false } }
+                """)
+        });
+        await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, new PlatformMap([pc, scoped]), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => usage.Preview(before, new PlatformMap([pc, source]), default));
+        var newRule = new PlatformMap([pc, source, scoped with { Rules = [] }]);
+        var preview = await usage.Preview(before, newRule, default);
+        Assert.Equal(1, preview.Compatibility);
+        Assert.Equal(1, preview.Games);
+    }
+
+    [Fact]
     public async Task CustomSystemIdsAreUsedForLookupAndCannotDisappearWhileReferenced()
     {
         using var host = new EndpointHost();
