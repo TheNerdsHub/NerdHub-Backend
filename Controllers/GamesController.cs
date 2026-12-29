@@ -248,10 +248,15 @@ namespace NerdHub.Controllers
         [ProducesResponseType(400)] // Bad Request
         [ProducesResponseType(409)] // Account already linked
         [ProducesResponseType(500)] // Internal Server Error
-        public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMapping userMapping, CancellationToken token)
+        public async Task<IActionResult> AddOrUpdateUserMapping([FromBody] UserMappingEdit edit, CancellationToken token)
         {
-            userMapping.SteamId = string.IsNullOrWhiteSpace(userMapping.SteamId) ? null : userMapping.SteamId.Trim();
-            userMapping.DiscordId = string.IsNullOrWhiteSpace(userMapping.DiscordId) ? null : userMapping.DiscordId.Trim();
+            if (edit.CreateOnly && edit.Expected != null) return BadRequest("Choose either add or edit.");
+            var userMapping = new UserMapping
+            {
+                SteamId = string.IsNullOrWhiteSpace(edit.SteamId) ? null : edit.SteamId.Trim(),
+                DiscordId = string.IsNullOrWhiteSpace(edit.DiscordId) ? null : edit.DiscordId.Trim(),
+                Username = edit.Username, Nickname = edit.Nickname
+            };
             if (userMapping.SteamId is null && userMapping.DiscordId is null)
             {
                 const string missingId = "Enter a Steam ID or a Discord ID.";
@@ -268,7 +273,8 @@ namespace NerdHub.Controllers
 
             try
             {
-                await _userMappingService.AddOrUpdateUserMappingAsync(userMapping, token);
+                if (!await _userMappingService.AddOrUpdateUserMappingAsync(userMapping, edit.Expected, edit.CreateOnly, token))
+                    return Conflict("This account changed. Reload accounts and review the current IDs before saving.");
                 changes.Publish();
                 return Ok(new { message = "Account saved." });
             }
@@ -283,7 +289,8 @@ namespace NerdHub.Controllers
             }
         }
 
-        public sealed record AccountPrimaryEdit([property: JsonRequired] string? PrimarySteamId);
+        public sealed record AccountPrimaryEdit([property: JsonRequired] string? PrimarySteamId,
+            UserMappingSnapshot? Expected = null, UserMappingSnapshot? ExpectedPrimary = null);
 
         [Authorize(Policy = Access.Admin)]
         [HttpPut("accounts/{steamId}/primary")]
@@ -293,7 +300,7 @@ namespace NerdHub.Controllers
             if (!IsSteamId(steamId) || primary != null && (!IsSteamId(primary) || primary == steamId))
                 return BadRequest("Choose two different Steam accounts with valid Steam IDs.");
 
-            var result = await _userMappingService.SetPrimaryAsync(steamId, primary, token);
+            var result = await _userMappingService.SetPrimaryAsync(steamId, primary, edit.Expected, edit.ExpectedPrimary, token);
             if (result == UserMappingService.LinkResult.Missing) return NotFound("A Steam account was not found.");
             if (result == UserMappingService.LinkResult.Conflict)
                 return Conflict("Choose an unlinked alternate and a primary account with a Discord ID. Refresh the account list if it changed.");

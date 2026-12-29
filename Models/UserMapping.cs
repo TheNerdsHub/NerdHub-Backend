@@ -30,4 +30,18 @@ namespace NerdHub.Models
     {
         internal string? AlternateOf { get; init; }
     }
+
+    // Keep the original identifiers separate from the proposed values. Null
+    // means the field was empty when reviewed, never "skip this comparison".
+    public sealed record UserMappingSnapshot(
+        [property: JsonRequired] string? SteamId,
+        [property: JsonRequired] string Username,
+        [property: JsonRequired] string? Nickname,
+        [property: JsonRequired] string? DiscordId,
+        [property: JsonRequired] string? PrimarySteamId);
+
+    public sealed record UserMappingEdit(
+        [property: JsonRequired] string Username,
+        string? SteamId = null, string? Nickname = null, string? DiscordId = null,
+        UserMappingSnapshot? Expected = null, bool CreateOnly = false);
 }

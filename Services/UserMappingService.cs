@@ -40,13 +40,28 @@ namespace NerdHub.Services
 
         internal enum LinkResult { Saved, Missing, Conflict }
 
-        internal async Task<LinkResult> SetPrimaryAsync(string steamId, string? primary, CancellationToken token)
+        private static FilterDefinition<UserMapping> Unchanged(UserMappingSnapshot expected)
+        {
+            var filter = Builders<UserMapping>.Filter;
+            // A reserved primary points at itself in Mongo, but the account
+            // list exposes a parent ID only for actual alternates.
+            var parent = expected.PrimarySteamId == null
+                ? filter.In(row => row.PrimarySteamId, [null, expected.SteamId])
+                : filter.Eq(row => row.PrimarySteamId, expected.PrimarySteamId);
+            return parent & filter.Eq(row => row.SteamId, expected.SteamId) &
+                filter.Eq(row => row.DiscordId, expected.DiscordId) &
+                filter.Eq(row => row.Username, expected.Username) & filter.Eq(row => row.Nickname, expected.Nickname);
+        }
+
+        internal async Task<LinkResult> SetPrimaryAsync(string steamId, string? primary, UserMappingSnapshot? expected,
+            UserMappingSnapshot? expectedPrimary, CancellationToken token)
         {
             var filter = Builders<UserMapping>.Filter;
             var update = Builders<UserMapping>.Update;
             var alternate = filter.Eq(account => account.SteamId, steamId);
+            if (expected != null) alternate &= Unchanged(expected);
             var mapping = await _userMappings.Find(alternate).FirstOrDefaultAsync(token);
-            if (mapping is null) return LinkResult.Missing;
+            if (mapping is null) return expected == null ? LinkResult.Missing : LinkResult.Conflict;
 
             if (primary is null)
             {
@@ -61,11 +76,13 @@ namespace NerdHub.Services
             if (mapping.PrimarySteamId != null || !string.IsNullOrWhiteSpace(mapping.DiscordId)) return LinkResult.Conflict;
 
             var target = filter.Eq(account => account.SteamId, primary);
+            if (expectedPrimary != null) target &= Unchanged(expectedPrimary);
             var anchor = await _userMappings.UpdateOneAsync(target & LinkedDiscordAccounts &
                 filter.In(account => account.PrimarySteamId, [null, primary]),
                 update.Set(account => account.PrimarySteamId, primary), cancellationToken: token);
             if (anchor.MatchedCount == 0)
-                return await _userMappings.Find(target).AnyAsync(token) ? LinkResult.Conflict : LinkResult.Missing;
+                return expectedPrimary != null || await _userMappings.Find(target).AnyAsync(token)
+                    ? LinkResult.Conflict : LinkResult.Missing;
 
             var link = await _userMappings.UpdateOneAsync(alternate &
                 filter.In(account => account.DiscordId, [null, ""]) &
@@ -74,17 +91,40 @@ namespace NerdHub.Services
             return link.MatchedCount == 1 ? LinkResult.Saved : LinkResult.Conflict;
         }
 
-        internal Task AddOrUpdateUserMappingAsync(UserMapping mapping, CancellationToken token)
+        internal async Task<bool> AddOrUpdateUserMappingAsync(UserMapping mapping, UserMappingSnapshot? expected,
+            bool createOnly, CancellationToken token)
         {
-            var filters = Builders<UserMapping>.Filter;
-            var byDiscordOnly = filters.Eq(account => account.DiscordId, mapping.DiscordId) &
-                filters.Exists(account => account.SteamId, false);
-            var filter = byDiscordOnly;
+            if (createOnly)
+            {
+                await _userMappings.InsertOneAsync(mapping, cancellationToken: token);
+                return true;
+            }
             var update = Builders<UserMapping>.Update
                 .Set(account => account.Username, mapping.Username)
                 .Set(account => account.Nickname, mapping.Nickname)
                 .Set(account => account.DiscordId, mapping.DiscordId);
+            if (mapping.SteamId != null) update = update.Set(account => account.SteamId, mapping.SteamId);
 
+            if (expected != null)
+            {
+                // Keep the Steam ID fixed, or keep the Discord ID fixed when
+                // attaching Steam to a Discord-only row. Never upsert a stale edit.
+                if (expected.SteamId != null && expected.SteamId != mapping.SteamId) return false;
+                if (expected.SteamId == null &&
+                    (string.IsNullOrEmpty(expected.DiscordId) || expected.DiscordId != mapping.DiscordId)) return false;
+                // The alternate editor hides Discord. Never clear a legacy ID
+                // silently or add a new one while the account is still an alt.
+                if (expected.PrimarySteamId != null &&
+                    (!string.IsNullOrEmpty(expected.DiscordId) || mapping.DiscordId != null)) return false;
+                var saved = await _userMappings.UpdateOneAsync(Unchanged(expected), update, cancellationToken: token);
+                return saved.MatchedCount == 1;
+            }
+
+            // Older API clients use this endpoint as an upsert without an original row.
+            var filters = Builders<UserMapping>.Filter;
+            var byDiscordOnly = filters.Eq(account => account.DiscordId, mapping.DiscordId) &
+                filters.Exists(account => account.SteamId, false);
+            var filter = byDiscordOnly;
             if (mapping.SteamId is { } steamId)
             {
                 filter = filters.Eq(account => account.SteamId, steamId);
@@ -95,9 +135,9 @@ namespace NerdHub.Services
                     filter &= filters.In(account => account.PrimarySteamId, [null, steamId]);
                     filter |= byDiscordOnly;
                 }
-                update = update.Set(account => account.SteamId, steamId);
             }
-            return _userMappings.UpdateOneAsync(filter, update, new UpdateOptions { IsUpsert = true }, token);
+            await _userMappings.UpdateOneAsync(filter, update, new UpdateOptions { IsUpsert = true }, token);
+            return true;
         }
     }
 }
