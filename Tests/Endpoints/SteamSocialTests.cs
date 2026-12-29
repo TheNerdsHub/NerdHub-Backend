@@ -87,6 +87,7 @@ public sealed class SteamSocialTests : IDisposable
     [InlineData("{}", "unavailable", false)]
     [InlineData("{\"items\":[]}", "synced", true)]
     [InlineData("{\"items\":[{\"appid\":620,\"priority\":7,\"date_added\":1700000000}]}", "synced", true)]
+    [InlineData("{\"items\":[{\"appid\":620,\"priority\":18},{\"appid\":620,\"priority\":7}]}", "synced", true)]
     public async Task WishlistSyncOnlyReplacesItemsWhenSteamReturnsAnExplicitList(string steamPayload,
         string expectedStatus, bool replacesItems)
     {
@@ -104,9 +105,10 @@ public sealed class SteamSocialTests : IDisposable
             .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
 
         await using var scope = _host.Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<SteamSocialService>().SyncWishlistsAsync("wishlist-test", default);
+        var result = await scope.ServiceProvider.GetRequiredService<SteamSocialService>().SyncWishlistsAsync("wishlist-test", default);
 
         Assert.NotNull(written);
+        Assert.Equal(steamPayload.Contains("620") ? 1 : 0, result.Items);
         var changes = written["$set"].AsBsonDocument;
         Assert.Equal(expectedStatus, changes["status"].AsString);
         Assert.Equal(replacesItems, changes.Contains("items"));

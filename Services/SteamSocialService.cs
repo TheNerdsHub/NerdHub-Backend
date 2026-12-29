@@ -63,7 +63,7 @@ public sealed class SteamSocialService(
             var update = Builders<SteamWishlist>.Update.Set(list => list.Status, status);
             if (status == "synced")
             {
-                var unique = entries!.DistinctBy(entry => entry.AppId).ToArray();
+                var unique = entries!.OrderBy(entry => entry.Priority).DistinctBy(entry => entry.AppId).ToArray();
                 await FetchTitlesAsync(unique.Select(entry => entry.AppId), titles, operationId, token);
                 var items = unique.Select(entry => new SteamWishlistItem(entry.AppId, titles.GetValueOrDefault(entry.AppId),
                     entry.Priority, FromUnixSeconds(entry.DateAdded))).ToArray();
@@ -84,7 +84,11 @@ public sealed class SteamSocialService(
         var accounts = (await users.GetSteamMappingsAsync(token)).OrderBy(DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
         var selected = accounts.FirstOrDefault(account => account.SteamId == steamId) ?? accounts.FirstOrDefault();
         var list = selected is null ? null : await _wishlists.Find(row => row.SteamId == selected.SteamId).FirstOrDefaultAsync(token);
-        var items = list?.Status == "synced" ? list.Items : [];
+        // Legacy lists can repeat an app. Keep its highest rank (lowest
+        // priority number) without rewriting the user's synced document.
+        var items = list?.Status == "synced"
+            ? list.Items.OrderBy(item => item.Priority).DistinctBy(item => item.AppId).ToArray()
+            : [];
         var appIds = items.Select(item => (int?)item.AppId).ToArray();
         var catalog = appIds.Length == 0 ? [] : await _games.Find(Builders<GameDetails>.Filter.In(game => game.Appid, appIds))
             .Project(game => new WishlistCatalogGame(game.Appid, game.Name)).ToListAsync(token);
