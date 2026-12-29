@@ -12,9 +12,12 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
     private const string GamesUrl = "https://api.igdb.com/v4/games";
     private const string MultiQueryUrl = "https://api.igdb.com/v4/multiquery";
     private const string SearchFields = "id,name,slug,first_release_date,cover.image_id,platforms.name,game_type.type";
+    private const string ImageFields = "cover.width,cover.height,cover.animated," +
+        "artworks.image_id,artworks.width,artworks.height,artworks.image_type.name,artworks.animated," +
+        "screenshots.image_id,screenshots.width,screenshots.height,screenshots.animated";
     private const string StoreFields = "external_games.external_game_source.name,external_games.uid,external_games.url," +
         "external_games.platform.name,external_games.countries,websites.url";
-    private const string MetadataFields = SearchFields + "," + StoreFields +
+    private const string MetadataFields = SearchFields + "," + StoreFields + "," + ImageFields +
         ",summary,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher";
     // IGDB's game_type IDs retain the values of the former category enum.
     private const int MainGame = 0;
@@ -57,6 +60,17 @@ public sealed class IgdbClient(IHttpClientFactory clients, IConfiguration config
     internal Task<IgdbGame?> SearchById(long id, CancellationToken token) => Find(id, SearchFields, token);
 
     internal Task<IgdbGame?> Get(long id, CancellationToken token) => Find(id, MetadataFields, token);
+
+    internal Task<IgdbGame?> Art(long id, CancellationToken token) =>
+        Find(id, "id,name,cover.image_id," + ImageFields, token);
+
+    internal Task<IgdbGame[]> ArtBatch(IEnumerable<long> ids, CancellationToken token)
+    {
+        var selected = ids.Distinct().Take(20).ToArray();
+        if (selected.Length == 0) return Task.FromResult(Array.Empty<IgdbGame>());
+        var filter = string.Join(',', selected.Select(id => id.ToString(CultureInfo.InvariantCulture)));
+        return Query<IgdbGame>(GamesUrl, $"fields id,name,cover.image_id,{ImageFields}; where id = ({filter}); limit 20;", token);
+    }
 
     internal Task<IgdbGame[]> Stores(IEnumerable<long> ids, CancellationToken token) =>
         Query<IgdbGame>(GamesUrl, $"fields id,{StoreFields}; where id = ({string.Join(',', ids)}); limit 200;", token);
@@ -136,7 +150,9 @@ internal sealed class IgdbUnavailableException(string message, Exception cause) 
 
 internal sealed record IgdbName(long Id, string Name);
 internal sealed record IgdbType(string Type);
-internal sealed record IgdbCover([property: JsonPropertyName("image_id")] string ImageId);
+internal sealed record IgdbCover([property: JsonPropertyName("image_id")] string ImageId,
+    int Width = 0, int Height = 0, bool Animated = false,
+    [property: JsonPropertyName("image_type")] IgdbName? ImageType = null);
 internal sealed record IgdbCompany(IgdbName Company, bool Developer, bool Publisher);
 
 internal sealed record IgdbListing([property: JsonPropertyName("external_game_source")] IgdbName? Source,
@@ -148,7 +164,8 @@ internal sealed record IgdbGame(long Id, string Name, string? Slug, string? Summ
     [property: JsonPropertyName("first_release_date")] long? FirstReleaseDate,
     [property: JsonPropertyName("game_type")] IgdbType? GameType,
     [property: JsonPropertyName("involved_companies")] IgdbCompany[]? InvolvedCompanies,
-    [property: JsonPropertyName("external_games")] IgdbListing[]? ExternalGames = null, IgdbWebsite[]? Websites = null)
+    [property: JsonPropertyName("external_games")] IgdbListing[]? ExternalGames = null, IgdbWebsite[]? Websites = null,
+    IgdbCover[]? Artworks = null, IgdbCover[]? Screenshots = null)
 {
     internal Storefront[] Listings(PlatformMap map)
     {
@@ -161,7 +178,7 @@ internal sealed record IgdbGame(long Id, string Name, string? Slug, string? Summ
             .OrderBy(store => store.Priority).ToArray();
     }
 
-    internal string? CoverUrl(string size) => Cover?.ImageId is { Length: > 0 } imageId
+    internal string? CoverUrl(string size) => Cover is { Animated: false, ImageId: { } imageId } && GameArtwork.ValidId(imageId)
         ? $"https://images.igdb.com/igdb/image/upload/t_{size}/{Uri.EscapeDataString(imageId)}.jpg" : null;
 
     internal DateTimeOffset? ReleasedAt => FirstReleaseDate is >= -62135596800 and <= 253402300799

@@ -273,6 +273,50 @@ public sealed class GameMetadataController(IMongoClient client, GameMerges merge
         finally { blacklist.Mutations.Release(); }
     }
 
+    [HttpGet("artwork")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> Artwork([FromQuery] string? after, [FromQuery] string? id, CancellationToken token)
+    {
+        if (!igdb.Enabled) return Problem("IGDB is not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
+        var filter = Games.Gt(item => item.IgdbId, 0L);
+        if (id != null)
+        {
+            if (after != null || !ObjectId.TryParse(id, out var exact)) return BadRequest("Choose one edition.");
+            filter &= Games.Eq(item => item.Id, exact);
+        }
+        if (after != null)
+        {
+            if (!ObjectId.TryParse(after, out var cursor)) return BadRequest("Invalid artwork page.");
+            filter &= Games.Gt(item => item.Id, cursor);
+        }
+        // Treat legacy binary uploads as manual even when they have no URL or override marker.
+        // Only send the marker across the wire, never the potentially multi-megabyte image.
+        var projection = new BsonDocument
+        {
+            { "igdbId", 1 }, { "appid", 1 }, { "name", 1 }, { "platformName", 1 }, { "headerImage", 1 },
+            { "manualFields", new BsonDocument("$cond", new BsonArray
+                {
+                    new BsonDocument("$eq", new BsonArray { new BsonDocument("$type", "$manualCover"), "binData" }),
+                    new BsonArray { "headerImage" }, "$manualFields"
+                }) }
+        };
+        var rows = await _games.Find(filter).SortBy(item => item.Id).Limit(21)
+            .Project<GameDetails>(projection).ToListAsync(token);
+        var batch = rows.Take(20).ToArray();
+        try
+        {
+            var matches = id == null ? await igdb.ArtBatch(batch.Select(row => row.IgdbId!.Value), token)
+                : batch.FirstOrDefault()?.IgdbId is long gameId && await igdb.Art(gameId, token) is { } match
+                    ? [match] : Array.Empty<IgdbGame>();
+            return Ok(new
+            {
+                items = batch.Select(row => GameArtwork.Preview(row, matches.FirstOrDefault(m => m.Id == row.IgdbId))),
+                next = rows.Count > batch.Length ? batch[^1].Id.ToString() : null
+            });
+        }
+        catch (IgdbUnavailableException error) { return Problem(error.Message, statusCode: StatusCodes.Status502BadGateway); }
+    }
+
     [HttpGet("igdb")]
     public async Task<IActionResult> Search([FromQuery, StringLength(200)] string? title, [FromQuery] long? id,
         CancellationToken token)

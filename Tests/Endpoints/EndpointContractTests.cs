@@ -65,6 +65,7 @@ public sealed class EndpointContractTests : IDisposable
         { "POST", "/api/Games/merge-suggestions/dismiss", "admin", 400, "{}" },
         { "GET", "/api/Games/metadata/unlinked", "admin", 200, null },
         { "GET", "/api/Games/metadata/igdb", "admin", 400, null },
+        { "GET", "/api/Games/metadata/artwork", "admin", 503, null },
         { "GET", "/api/Games/metadata/steam", "admin", 400, null },
         { "POST", "/api/Games/metadata/by-id/{id}/igdb", "admin", 400, "{}" },
         { "GET", "/api/Games/metadata/pending-steam", "admin", 200, null },
