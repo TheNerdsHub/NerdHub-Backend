@@ -16,7 +16,7 @@ internal sealed class GameSubmissionCatalog
         foreach (var game in games)
         {
             var root = byId.GetValueOrDefault(state.Root(game.Id)) ?? game;
-            var platform = game.PlatformName ?? (game.Appid > 0 ? "Steam" : game.LibrarySource);
+            var platform = Platform(game);
             void Add(string? label, bool alias)
             {
                 if (alias && string.IsNullOrWhiteSpace(label)) return;
@@ -31,6 +31,19 @@ internal sealed class GameSubmissionCatalog
 
     private static string Normalize(string value) =>
         PlayniteDuplicateIndex.Normalize(value) is { Length: > 0 } term ? term : value.Trim().ToUpperInvariant();
+
+    private static string? Platform(GameDetails game) =>
+        game.PlatformName ?? (game.Appid > 0 ? "Steam" : game.LibrarySource);
+
+    private static bool SamePlatform(string system, string? candidate, PlatformMap map) =>
+        system.Length > 0 && system.Equals(map.Id(candidate), StringComparison.OrdinalIgnoreCase);
+
+    internal static bool HasDuplicate(IEnumerable<GameDetails> games, string title, string platform, PlatformMap map)
+    {
+        var query = Normalize(title);
+        var system = map.Id(platform);
+        return games.Any(game => query == Normalize(game.Name ?? "") && SamePlatform(system, Platform(game), map));
+    }
 
     internal sealed record Suggestion(string Id, string Name, string? Platform, int? AppId, long? IgdbId,
         string Reason, string? MatchedAs, bool Duplicate);
@@ -51,8 +64,7 @@ internal sealed class GameSubmissionCatalog
             if (query == entry.Term)
             {
                 if (entry.IsAlias) return 3;
-                return manual && system.Length > 0 && system.Equals(map.Id(entry.Platform), StringComparison.OrdinalIgnoreCase)
-                    ? 1 : 2;
+                return manual && SamePlatform(system, entry.Platform, map) ? 1 : 2;
             }
             if (query.Length >= 8 && PlayniteDuplicateIndex.IsCloseTitle(query, entry.Term)) return 4;
             if (query.Length >= 3 && entry.Term.Contains(query, StringComparison.Ordinal)) return 5;

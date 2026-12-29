@@ -55,8 +55,12 @@ public sealed partial class ManualGamesController
     {
         if (form.AppId is { } appId) return await _games.Find(game => game.Appid == appId).AnyAsync(token);
         if (form.IgdbId is { } igdbId) return await _games.Find(game => game.IgdbId == igdbId).AnyAsync(token);
-        return (await SubmissionCatalog(token)).Find(form.Name, form.Platform, null, null, platforms.Current)
-            .Any(item => item.Duplicate);
+        // A running import can have saved editions since the cached suggestion
+        // index was built. Read only the fields that can establish a duplicate.
+        var games = await _games.Find(_ => true).Project<GameDetails>(Builders<GameDetails>.Projection
+            .Include(game => game.Name).Include(game => game.Appid)
+            .Include(game => game.PlatformName).Include(game => game.LibrarySource)).ToListAsync(token);
+        return GameSubmissionCatalog.HasDuplicate(games, form.Name!, form.Platform!, platforms.Current);
     }
 
     [HttpGet("submissions/suggestions")]

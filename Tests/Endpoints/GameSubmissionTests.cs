@@ -107,6 +107,20 @@ public sealed class GameSubmissionTests
     }
 
     [Fact]
+    public async Task AnUnpublishedImportBlocksManualCreationEvenWithACachedEmptySuggestionList()
+    {
+        using var host = new EndpointHost();
+        using var member = await host.ClientAsync(Actor.Member);
+        var suggestions = Path + "/suggestions?title=Arcade+Racer&platform=Arcade";
+        Assert.Empty((await member.GetFromJsonAsync<JsonElement[]>(suggestions))!);
+        EndpointHost.Find(host.Games, new GameDetails { Name = "Arcade-Rácer™", LibrarySource = "arcade" });
+        using var form = Form();
+        using var response = await member.PostAsync(Path, form);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.DoesNotContain(host.Games.Invocations, call => call.Method.Name is "InsertOneAsync" or "FindOneAndUpdateAsync");
+    }
+
+    [Fact]
     public async Task DuplicateNamesAreRecheckedAfterAnEarlierSuggestionAndProviderMatchesSkipExternalCalls()
     {
         using var host = new EndpointHost();
