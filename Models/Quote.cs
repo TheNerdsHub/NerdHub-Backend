@@ -70,11 +70,13 @@ namespace NerdHub.Models
     public sealed record QuoteArchiveRequest(string[] Ids, bool? Archived);
     public sealed record SpeakerCorrection(string Actor, string? Issuer, DateTime At, long Revision,
         List<string> PreviousPersons, string PreviousText);
-    public sealed record QuoteGroup(string Label, int Total);
+    public sealed record QuoteGroup(string Label, int Total,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SpeakerGroupId = null);
     // A conversation can appear in several groups. Send its text and source only once.
     public sealed record QuoteCard(string Id, string QuoteText, List<string> QuotedPersons, string Submitter,
         DateTime Timestamp, string? GuildId, string ChannelId, string ChannelName, string MessageId);
-    public sealed record QuoteLibraryGroup(string Label, int[] Indexes);
+    public sealed record QuoteLibraryGroup(string Label, int[] Indexes,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SpeakerGroupId = null);
     public sealed record QuoteLibrary(QuoteCard[] Items, QuoteLibraryGroup[] Groups, long UnfilteredTotal);
     public sealed record QuotePage(List<Quote> Items, long? Total, bool HasMore, long? UnfilteredTotal, long? GroupedTotal = null)
         : PageResult<Quote>(Items, Total, HasMore, UnfilteredTotal);

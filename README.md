@@ -314,6 +314,20 @@ contains one `items` entry per quote, ordered `groups` with a label and zero-bas
 The library omits Discord user IDs and edit history. A multi-person conversation
 can appear in several groups without sending its text more than once.
 
+**Edit Quotes → Manage Speaker Groups** lets admins organize speakers under
+headings such as **Professors**. Grouping applies after speaker aliases and
+only changes **Group By → Person**. Each conversation appears once per section
+and retains every speaker credit. Membership covers past, archived and future
+quotes across the installation. A speaker can belong to one group. If two
+speakers belong to different groups, remove one membership before merging them.
+
+When groups are present, the browser's `filters` response includes
+`speakerGroups` with the IDs and names represented in that view. Send repeated
+`speakerGroups` IDs and/or `persons` names to match any selected quotee.
+Group IDs survive renames. A deleted group alone matches no quotes. Grouped
+sections carry `speakerGroupId` so an individual can share the same label.
+Discord continues to use individual speakers.
+
 The tab keeps its most recent library in memory and rechecks it with
 `If-None-Match` on return or focus. After checking access and the current visible
 results, the API can reply with HTTP 304. The tab clears the copy when the
@@ -326,7 +340,7 @@ the archive or use the browser library routes.
 
 `GET /api/Quotes/page` accepts `groupBy=quotedPersons`, `submitter` or `channel`.
 The API groups the matches before taking a 48-card window. Each card includes
-`group.label` and `group.total`. Conversations appear under each participating speaker.
+`group.label` and `group.total`. Conversations appear under each matching section.
 `total` counts distinct quotes and `groupedTotal` counts all card placements. Omitting
 `groupBy` keeps the flat list used by Discord. The server resolves each logger's
 Discord ID to a unique account nickname or username. The original submitter is the
@@ -348,8 +362,10 @@ Discord bot credentials cannot access these routes.
 | `GET /api/Quotes/selection?person=Parker&archived=false` | Select matching IDs across all pages, including merged names. |
 | `GET /api/Quotes/selection/visible?submitters=Parker&archived=false` | Return one ID for each filtered quote before grouping. The browser checks this list for changes and selects the unique quotes in expanded groups. Set `archived=true` for the archive. |
 | `PUT /api/Quotes/archive` | Send `{"ids":["..."],"archived":true}` to archive or `false` to restore. The response includes the number changed. |
-| `GET /api/Quotes/speakers` | Show speaker counts across active and archived quotes, current alias rules and a revision. |
+| `GET /api/Quotes/speakers` | Show speakers, group memberships, distinct quote counts including the archive, alias rules and a shared revision. |
 | `PUT /api/Quotes/speakers` | Send `{"source":"Alex","target":"Alexander","revision":0}` with the current revision. Set `target` to `null` to undo an existing merge. A stale revision returns HTTP 409. |
+| `PUT /api/Quotes/speakers/groups` | Create with `{"name":"Professors","members":["Dr. Jones"],"revision":0}` using the current revision. Include the group `id` to rename or replace its membership. |
+| `DELETE /api/Quotes/speakers/groups/{id}?revision=1` | Delete a group using the current revision. Speakers return to their own sections. |
 | `GET /api/Quotes/{id}/speakers` | Read one quote's original and resolved speakers, text, archive status and revision numbers. |
 | `POST /api/Quotes/{id}/speakers/preview` | Review a correction to this quote. Check exact dialogue prefixes and ambiguous lines before confirming. |
 | `PATCH /api/Quotes/{id}/speakers` | Send the preview token and quote revision. The server stores the corrected speakers, confirmed text and audit entry in one write. An expired preview or changed quote requires a fresh review. |

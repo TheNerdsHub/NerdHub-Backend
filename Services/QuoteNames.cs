@@ -13,12 +13,12 @@ public sealed class QuoteNames(IMongoClient client, UserMappingService mappings)
     public async Task<QuoteAliases> Aliases(CancellationToken token) =>
         await _aliases.Find(book => book.Id == "speakers").FirstOrDefaultAsync(token) ?? new();
 
-    public async Task<QuoteLabels> Load(CancellationToken token) =>
-        new(await Aliases(token), await mappings.GetAllUserMappingsAsync(token));
+    public async Task<QuoteLabels> Load(CancellationToken token, bool includeGroups = true) =>
+        new(await Aliases(token), await mappings.GetAllUserMappingsAsync(token), includeGroups);
 
-    public async Task<bool> Save(QuoteAliases previous, List<SpeakerAlias> rules, CancellationToken token)
+    public async Task<bool> Save(QuoteAliases previous, List<SpeakerAlias> rules, List<SpeakerGroup> groups, CancellationToken token)
     {
-        var next = new QuoteAliases { Revision = previous.Revision + 1, Rules = rules };
+        var next = new QuoteAliases { Revision = previous.Revision + 1, Rules = rules, Groups = groups };
         try
         {
             var result = await _aliases.ReplaceOneAsync(
@@ -37,11 +37,13 @@ public sealed class QuoteNames(IMongoClient client, UserMappingService mappings)
 public sealed class QuoteLabels
 {
     private readonly Dictionary<string, string> _speakers;
+    private readonly Dictionary<string, SpeakerGroup> _membership = new(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyList<SpeakerGroup> Groups { get; }
     internal long AliasRevision { get; }
     public IReadOnlyDictionary<string, string> Loggers { get; }
     public bool HasAliases => _speakers.Count != 0;
 
-    public QuoteLabels(QuoteAliases aliases, IEnumerable<UserMapping> accounts)
+    public QuoteLabels(QuoteAliases aliases, IEnumerable<UserMapping> accounts, bool includeGroups = true)
     {
         AliasRevision = aliases.Revision;
         // Keep the original edges for Undo, but resolve chains just once per request.
@@ -55,6 +57,13 @@ public sealed class QuoteLabels
             _speakers[source] = target;
         }
 
+        Groups = includeGroups
+            ? aliases.Groups.Select(group => group with { Members = Speakers(group.Members) }).ToArray()
+            : [];
+        foreach (var group in Groups)
+            foreach (var member in group.Members)
+                _membership.Add(member, group);
+
         Loggers = accounts.Where(account => !string.IsNullOrWhiteSpace(account.DiscordId))
             .GroupBy(account => account.DiscordId!, StringComparer.Ordinal)
             .Where(group => group.Count() == 1)
@@ -66,6 +75,18 @@ public sealed class QuoteLabels
     public string Speaker(string name) => _speakers.GetValueOrDefault(name, name);
     public List<string> Speakers(IEnumerable<string> names) =>
         names.Select(Speaker).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    public SpeakerGroup? GroupFor(string resolvedSpeaker) => _membership.GetValueOrDefault(resolvedSpeaker);
+
+    // A missing or empty group must match nothing, even in an old bookmark.
+    public HashSet<string>? SelectedSpeakers(QuoteQuery query)
+    {
+        if (query.Persons.Length == 0 && query.SpeakerGroups.Length == 0) return null;
+        var selected = query.Persons.Select(name => Speaker(name.Trim())).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in Groups)
+            if (query.SpeakerGroups.Contains(group.Id)) selected.UnionWith(group.Members);
+        return selected;
+    }
 
     public IEnumerable<string> Originals(IEnumerable<string> names)
     {

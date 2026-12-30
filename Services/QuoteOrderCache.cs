@@ -26,7 +26,7 @@ public sealed class QuoteOrderCache : IDisposable
         {
             subject, issuer = user.FindFirstValue("iss"), session, revision, archived,
             query.GuildId, query.Search, query.GroupBy, query.Sort,
-            query.Descending, query.Persons, query.Submitters, query.Channels, query.From, query.Before,
+            query.Descending, query.Persons, query.SpeakerGroups, query.Submitters, query.Channels, query.From, query.Before,
             names.AliasRevision, names.Loggers
         };
         return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(inputs)));

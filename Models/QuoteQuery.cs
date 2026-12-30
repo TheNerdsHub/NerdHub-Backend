@@ -10,6 +10,7 @@ public class QuoteQuery
     public string? Search { get; set; }
     public string? GroupBy { get; set; }
     public string[] Persons { get; set; } = [];
+    public string[] SpeakerGroups { get; set; } = [];
     public string[] Submitters { get; set; } = [];
     public string[] Channels { get; set; } = [];
     public DateTimeOffset? From { get; set; }

@@ -15,33 +15,27 @@ public sealed class QuoteSpeakersController(IMongoClient client, QuoteNames name
 {
     private readonly IMongoCollection<Quote> _quotes = client.GetDatabase("NH-Quotes").GetCollection<Quote>("quotes");
 
-    // A merge is installation-wide. Count each quote once per resolved speaker, including
-    // the archive, and never send the quotes themselves to the merge dialog.
-    private async Task<Dictionary<string, int>> Counts(QuoteAliases book, CancellationToken token)
-    {
-        var labels = new QuoteLabels(book, []);
-        var rows = await _quotes.Find(Builders<Quote>.Filter.Empty).Project(q => q.QuotedPersons).ToListAsync(token);
-        return rows.SelectMany(labels.Speakers).Where(name => !string.IsNullOrWhiteSpace(name))
-            .CountBy(name => name, StringComparer.OrdinalIgnoreCase).ToDictionary(StringComparer.OrdinalIgnoreCase);
-    }
+    private const string Changed = "The speaker list changed. Reload it before editing.";
+
+    private async Task<SpeakerDirectory> Directory(QuoteAliases book, CancellationToken token) =>
+        new(book, await _quotes.Find(Builders<Quote>.Filter.Empty).Project(q => q.QuotedPersons).ToListAsync(token));
 
     [HttpGet]
     public async Task<IActionResult> GetSpeakers(CancellationToken token)
     {
         var book = await names.Aliases(token);
-        var counts = await Counts(book, token);
-        var speakers = counts.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-            .Select(pair => new { name = pair.Key, count = pair.Value });
-        return Ok(new { book.Revision, book.Rules, speakers });
+        var directory = await Directory(book, token);
+        var speakers = directory.Speakers.Select(pair => new { name = pair.Key, count = pair.Value });
+        var groups = directory.Groups.Select(group => new { group.Id, group.Name, group.Members, count = directory.Count(group) });
+        return Ok(new { book.Revision, book.Rules, speakers, groups });
     }
 
     [HttpPut]
     public async Task<IActionResult> ChangeSpeaker([FromBody] SpeakerChange change, CancellationToken token)
     {
-        const string changed = "The speaker list changed. Reload it before editing.";
         if (string.IsNullOrWhiteSpace(change.Source)) return BadRequest("Choose a speaker.");
         var book = await names.Aliases(token);
-        if (book.Revision != change.Revision) return Conflict(changed);
+        if (book.Revision != change.Revision) return Conflict(Changed);
         var rules = book.Rules.ToList();
         if (change.Target is null)
         {
@@ -51,15 +45,37 @@ public sealed class QuoteSpeakersController(IMongoClient client, QuoteNames name
         else
         {
             // Only roots may be joined, so there can never be a cycle.
-            var speakers = await Counts(book, token);
-            if (string.Equals(change.Source, change.Target, StringComparison.OrdinalIgnoreCase)
-                || !speakers.Keys.Contains(change.Source, StringComparer.Ordinal)
-                || !speakers.Keys.Contains(change.Target, StringComparer.Ordinal))
-                return BadRequest("Choose two different speakers from the list.");
+            var directory = await Directory(book, token);
+            if (directory.ValidateMerge(change.Source, change.Target) is { } error) return BadRequest(error);
             rules.Add(new SpeakerAlias(change.Source, change.Target));
         }
 
-        if (!await names.Save(book, rules, token)) return Conflict(changed);
+        if (!await names.Save(book, rules, book.Groups, token)) return Conflict(Changed);
         return Ok(new { revision = book.Revision + 1 });
+    }
+
+    [HttpPut("groups")]
+    public async Task<IActionResult> SaveGroup([FromBody] SpeakerGroupEdit edit, CancellationToken token)
+    {
+        if (edit.Revision == null) return BadRequest("Include the speaker list revision.");
+        var book = await names.Aliases(token);
+        if (book.Revision != edit.Revision) return Conflict(Changed);
+        var directory = await Directory(book, token);
+        var groups = book.Groups.ToList();
+        if (directory.Edit(edit, groups, out var saved) is { } error) return BadRequest(error);
+        if (!await names.Save(book, book.Rules, groups, token)) return Conflict(Changed);
+        return Ok(new { saved!.Id, revision = book.Revision + 1 });
+    }
+
+    [HttpDelete("groups/{id}")]
+    public async Task<IActionResult> DeleteGroup(string id, [FromQuery] long? revision, CancellationToken token)
+    {
+        if (revision == null) return BadRequest("Include the speaker list revision.");
+        var book = await names.Aliases(token);
+        if (book.Revision != revision) return Conflict(Changed);
+        var groups = book.Groups.Where(group => group.Id != id).ToList();
+        if (groups.Count == book.Groups.Count) return NotFound("This group does not exist.");
+        if (!await names.Save(book, book.Rules, groups, token)) return Conflict(Changed);
+        return NoContent();
     }
 }

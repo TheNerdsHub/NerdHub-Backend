@@ -161,6 +161,8 @@ public sealed class EndpointContractTests : IDisposable
         { "PATCH", "/api/Quotes/selection/speakers", "admin", 409, """{"token":"stale"}""" },
         { "GET", "/api/Quotes/speakers", "admin", 200, null },
         { "PUT", "/api/Quotes/speakers", "admin", 400, """{"source":"missing","target":"missing","revision":0}""" },
+        { "PUT", "/api/Quotes/speakers/groups", "admin", 400, """{"name":"Group","members":["missing"],"revision":0}""" },
+        { "DELETE", "/api/Quotes/speakers/groups/{id}", "admin", 400, null },
         { "GET", "/api/Quotes/{id}/speakers", "admin", 404, null },
         { "POST", "/api/Quotes/{id}/speakers/preview", "admin", 404, """{"revision":0,"aliasRevision":0,"speakers":[]}""" },
         { "PATCH", "/api/Quotes/{id}/speakers", "admin", 409, """{"revision":0,"token":"stale"}""" },
@@ -302,6 +304,8 @@ public sealed class EndpointContractTests : IDisposable
     [InlineData("POST", "/api/Quotes/selection/speakers/page", """{"token":"stale","page":1}""")]
     [InlineData("PATCH", "/api/Quotes/selection/speakers", """{"token":"stale"}""")]
     [InlineData("PUT", "/api/Quotes/speakers", """{"source":"Alex","target":"Alexander","revision":0}""")]
+    [InlineData("PUT", "/api/Quotes/speakers/groups", """{"name":"Group","members":[],"revision":0}""")]
+    [InlineData("DELETE", "/api/Quotes/speakers/groups/0123456789abcdef01234567?revision=1", null)]
     [InlineData("POST", "/api/Quotes/0123456789abcdef01234567/speakers/preview", """{"revision":0,"aliasRevision":0,"speakers":[]}""")]
     [InlineData("PATCH", "/api/Quotes/0123456789abcdef01234567/speakers", """{"revision":0,"token":"stale"}""")]
     [InlineData("DELETE", "/api/Quotes/0123456789abcdef01234567", null)]

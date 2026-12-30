@@ -273,7 +273,7 @@ public class QuoteOrderCacheTests
         QuoteQuery[] variations =
         [
             new() { GuildId = "71" }, new() { Search = "fixture" }, new() { Persons = ["Alice"] },
-            new() { Submitters = ["Alice"] }, new() { Channels = ["Alice"] },
+            new() { Submitters = ["Alice"] }, new() { Channels = ["Alice"] }, new() { SpeakerGroups = ["Alice"] },
             new() { From = DateTimeOffset.UnixEpoch }, new() { Before = DateTimeOffset.UnixEpoch },
             new() { Sort = "submitter" }, new() { Descending = false }, new() { GroupBy = "channel" }
         ];

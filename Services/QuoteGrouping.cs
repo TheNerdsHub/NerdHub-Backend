@@ -17,7 +17,8 @@ public static class QuoteGrouping
             labels.Logger(q.DiscordUserId, q.Submitter), q.Timestamp, q.GuildId, q.ChannelId, q.ChannelName, q.MessageId)).ToArray();
         var indexes = items.Select((item, index) => (item.Id, index)).ToDictionary(pair => pair.Id, pair => pair.index);
         var groups = Groups(Sorted(headers, query, labels), query, labels)
-            .Select(group => new QuoteLibraryGroup(group.Key, group.Select(id => indexes[id]).ToArray())).ToArray();
+            .Select(group => new QuoteLibraryGroup(group.Key.Label, group.Select(id => indexes[id]).ToArray(),
+                group.Key.SpeakerGroupId)).ToArray();
         return new QuoteLibrary(items, groups, unfilteredTotal);
     }
 
@@ -27,7 +28,7 @@ public static class QuoteGrouping
         if (query.GroupBy is null) return entries.Select(row => new QuotePlacement(row.Id, null)).ToList();
         return Groups(entries, query, labels).SelectMany(group =>
         {
-            var info = new QuoteGroup(group.Key, group.Count());
+            var info = new QuoteGroup(group.Key.Label, group.Count(), group.Key.SpeakerGroupId);
             return group.Select(id => new QuotePlacement(id, info));
         }).ToList();
     }
@@ -46,47 +47,57 @@ public static class QuoteGrouping
         return query.Descending ? ordered.Reverse() : ordered;
     }
 
-    private static IEnumerable<IGrouping<string, string>> Groups(IEnumerable<QuoteHeader> entries, QuoteQuery query, QuoteLabels labels)
+    // A real speaker can have the same name as a group, including on future captures.
+    private readonly record struct Section(string Label, string? SpeakerGroupId = null)
     {
-        IEnumerable<(string Label, string Id)> Placements()
+        public bool Equals(Section other) => SpeakerGroupId == other.SpeakerGroupId &&
+            StringComparer.OrdinalIgnoreCase.Equals(Label, other.Label);
+        public override int GetHashCode() => HashCode.Combine(SpeakerGroupId, StringComparer.OrdinalIgnoreCase.GetHashCode(Label));
+    }
+
+    private static IEnumerable<IGrouping<Section, string>> Groups(IEnumerable<QuoteHeader> entries, QuoteQuery query, QuoteLabels labels)
+    {
+        IEnumerable<(Section Section, string Id)> Placements()
         {
-            var selected = query.Persons.Select(name => labels.Speaker(name.Trim())).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var selected = labels.SelectedSpeakers(query);
+            var seen = new HashSet<Section>();
             foreach (var row in entries)
             {
                 if (query.GroupBy == "channel")
-                    yield return (string.IsNullOrEmpty(row.Channel) ? "Unknown Channel" : row.Channel, row.Id);
+                    yield return (new(string.IsNullOrEmpty(row.Channel) ? "Unknown Channel" : row.Channel), row.Id);
                 else if (query.GroupBy == "submitter")
                 {
                     var logger = labels.Logger(row.DiscordUserId, row.Submitter);
-                    yield return (string.IsNullOrEmpty(logger) ? "Unknown" : logger, row.Id);
+                    yield return (new(string.IsNullOrEmpty(logger) ? "Unknown" : logger), row.Id);
                 }
                 else if (row.Persons.Count == 0)
-                    yield return ("Unknown", row.Id);
+                    yield return (new("Unknown"), row.Id);
                 else
                 {
-                    // Reuse one set to collapse aliases in each conversation.
+                    // Filter people first, then place a conversation once per visible section.
                     seen.Clear();
                     foreach (var original in row.Persons)
                     {
                         var name = labels.Speaker(original);
-                        if ((selected.Count == 0 || selected.Contains(name)) && seen.Add(name))
-                            yield return (name, row.Id);
+                        if (selected != null && !selected.Contains(name)) continue;
+                        var group = labels.GroupFor(name);
+                        var section = new Section(group?.Name ?? name, group?.Id);
+                        if (seen.Add(section)) yield return (section, row.Id);
                     }
                 }
             }
         }
 
         // GroupBy preserves both the first appearance of each group and the order within
-        // it. A conversation appears once per participating speaker, once in the total.
-        var groups = Placements().GroupBy(item => item.Label, item => item.Id, StringComparer.OrdinalIgnoreCase);
+        // it. A conversation appears once per participating section, once in the total.
+        var groups = Placements().GroupBy(item => item.Section, item => item.Id);
         if (query.Sort == QuoteQuery.SortByQuoteCount)
             groups = (query.Descending ? groups.OrderByDescending(group => group.Count()) : groups.OrderBy(group => group.Count()))
-                .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
+                .ThenBy(group => group.Key.Label, StringComparer.OrdinalIgnoreCase);
         else if (query.GroupBy == "quotedPersons" && query.Sort == "quotedPersons")
             groups = query.Descending
-                ? groups.OrderByDescending(group => group.Key, StringComparer.OrdinalIgnoreCase)
-                : groups.OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
+                ? groups.OrderByDescending(group => group.Key.Label, StringComparer.OrdinalIgnoreCase)
+                : groups.OrderBy(group => group.Key.Label, StringComparer.OrdinalIgnoreCase);
 
         return groups;
     }

@@ -136,6 +136,8 @@ namespace NerdHub.Controllers
             if (Resolve(query.GuildId, out guild) is { } invalid) return invalid;
             if (query.GroupBy is not (null or "quotedPersons" or "submitter" or "channel"))
                 return BadRequest("Invalid quote grouping.");
+            if (query.SpeakerGroups.Length > 0 && (Access.IsBot(User) || query.SpeakerGroups.Any(id => !ObjectId.TryParse(id, out _))))
+                return BadRequest("Invalid speaker group filter.");
             if (query.Quote != null && !ObjectId.TryParse(query.Quote, out _))
                 return BadRequest("Invalid quote ID.");
             return null;
@@ -160,8 +162,8 @@ namespace NerdHub.Controllers
                 filter &= match;
             }
 
-            if (query.Persons.Length > 0)
-                filter &= Speakers(names.Originals(query.Persons));
+            if (names.SelectedSpeakers(query) is { } selected)
+                filter &= Speakers(names.Originals(selected));
             if (query.Submitters.Length > 0)
             {
                 var submitters = filters.In(quote => quote.Submitter, query.Submitters);
@@ -186,7 +188,7 @@ namespace NerdHub.Controllers
             if (ResolveQuery(query, out var guild) is { } invalid) return invalid;
             if (query.Sort == QuoteQuery.SortByQuoteCount && query.Quote == null)
                 query.GroupBy = "quotedPersons";
-            var names = await _names.Load(cancellationToken);
+            var names = await _names.Load(cancellationToken, includeGroups: !Access.IsBot(User));
             var archive = Visible(guild, archived);
             var filter = ApplyFilters(archive, query, names);
             var filters = Builders<Quote>.Filter;
@@ -276,15 +278,19 @@ namespace NerdHub.Controllers
         {
             if (Resolve(guildId, out var guild) is { } invalid) return invalid;
             var headers = (await Headers(guild, archived, cancellationToken)).Items;
-            var names = await _names.Load(cancellationToken);
+            var names = await _names.Load(cancellationToken, includeGroups: !Access.IsBot(User));
             static string[] Distinct(IEnumerable<string> labels) => labels.Where(label => !string.IsNullOrEmpty(label))
                 .Distinct().Order(StringComparer.OrdinalIgnoreCase).ToArray();
-            return Ok(new
-            {
-                persons = Distinct(headers.SelectMany(entry => entry.Persons).Select(names.Speaker)),
-                submitters = Distinct(headers.Select(entry => names.Logger(entry.DiscordUserId, entry.Submitter))),
-                channels = Distinct(headers.Select(entry => entry.Channel))
-            });
+            var persons = Distinct(headers.SelectMany(entry => entry.Persons).Select(names.Speaker));
+            var submitters = Distinct(headers.Select(entry => names.Logger(entry.DiscordUserId, entry.Submitter)));
+            var channels = Distinct(headers.Select(entry => entry.Channel));
+            // Reveal only groups represented in this archive and server. The full
+            // membership list, including inactive speakers, stays in the admin API.
+            var speakerGroups = persons.Select(names.GroupFor).OfType<SpeakerGroup>().DistinctBy(group => group.Id)
+                .OrderBy(group => group.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(group => new { group.Id, group.Name }).ToArray();
+            if (speakerGroups.Length == 0) return Ok(new { persons, submitters, channels });
+            return Ok(new { persons, submitters, channels, speakerGroups });
         }
 
         private Task<List<QuoteHeader>> ReadHeaders(FilterDefinition<Quote> scope, CancellationToken token) =>
