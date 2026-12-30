@@ -36,6 +36,67 @@ public class QuoteOrderCacheTests
         call.Method.Name == "FindAsync" && call.Arguments[1] is FindOptions<Quote, QuoteHeader>);
 
     [Fact]
+    public async Task LibrarySendsEachQuoteOnceAndValidatesTheCurrentRepresentation()
+    {
+        using var host = new EndpointHost();
+        var quotes = Seed(host);
+        using var member = await host.ClientAsync(Actor.Member);
+        const string path = "/api/Quotes/library?guildId=71&groupBy=quotedPersons";
+        using var first = await member.GetAsync(path);
+        first.EnsureSuccessStatusCode();
+        Assert.True(first.Headers.CacheControl?.NoStore);
+        Assert.NotNull(first.Headers.ETag);
+        var json = await first.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("discordUserId", json);
+        Assert.DoesNotContain("speakerHistory", json);
+        var result = JsonSerializer.Deserialize<QuoteLibrary>(json, JsonSerializerOptions.Web)!;
+        Assert.Equal(quotes.Length, result.UnfilteredTotal);
+        Assert.Equal(quotes.Length, result.Items.Length);
+        Assert.Equal(["Alice", "Bob"], result.Groups.Select(group => group.Label));
+        foreach (var group in result.Groups)
+            Assert.Equal(quotes.Reverse().Select(q => q.Id), group.Indexes.Select(index => result.Items[index].Id));
+        Assert.Equal(0, HeaderReads(host));
+
+        member.DefaultRequestHeaders.IfNoneMatch.Add(first.Headers.ETag);
+        using var unchanged = await member.GetAsync(path);
+        Assert.Equal(HttpStatusCode.NotModified, unchanged.StatusCode);
+        Assert.Equal(first.Headers.ETag, unchanged.Headers.ETag);
+        Assert.Empty(await unchanged.Content.ReadAsByteArrayAsync());
+
+        quotes[0].QuoteText = "Updated on a different instance";
+        using var changed = await member.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        Assert.NotEqual(first.Headers.ETag, changed.Headers.ETag);
+        Assert.Contains(quotes[0].QuoteText, await changed.Content.ReadAsStringAsync());
+        using var regrouped = await member.GetAsync(path.Replace("quotedPersons", "submitter"));
+        var library = await regrouped.Content.ReadFromJsonAsync<QuoteLibrary>();
+        Assert.Equal("Logger", Assert.Single(library!.Groups).Label);
+    }
+
+    [Fact]
+    public async Task BrowserLibraryHonorsAccessBeforeConditionalRequests()
+    {
+        using var host = new EndpointHost();
+        Seed(host);
+        const string active = "/api/Quotes/library";
+        const string archived = "/api/Quotes/archived/library";
+        using var admin = await host.ClientAsync(Actor.Admin);
+        using var allowed = await admin.GetAsync(archived);
+        allowed.EnsureSuccessStatusCode();
+        using var member = await host.ClientAsync(Actor.Member);
+        member.DefaultRequestHeaders.IfNoneMatch.Add(allowed.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.NotModified, (await member.GetAsync(archived)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await member.GetAsync(active + "?groupBy=invalid")).StatusCode);
+        foreach (var actor in new[] { Actor.Anonymous, Actor.Bot })
+        {
+            using var client = await host.ClientAsync(actor);
+            client.DefaultRequestHeaders.IfNoneMatch.Add(allowed.Headers.ETag!);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(active)).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(archived)).StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task SuccessivePagesReuseOneOrderButRefetchVisibleCardsAndKeepSeparateTotals()
     {
         using var host = new EndpointHost();
@@ -120,12 +181,11 @@ public class QuoteOrderCacheTests
         await member.GetFromJsonAsync<JsonElement>(Search);
         await member.GetFromJsonAsync<JsonElement>(Search + "&page=2");
         await other.GetFromJsonAsync<JsonElement>(Search);
-        using var forbidden = await member.GetAsync(archived);
-        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
-        Assert.Equal(4, HeaderReads(host));
+        await member.GetFromJsonAsync<JsonElement>(archived);
+        Assert.Equal(5, HeaderReads(host));
         await bot.GetFromJsonAsync<JsonElement>(Search);
         await bot.GetFromJsonAsync<JsonElement>(Search);
-        Assert.Equal(6, HeaderReads(host));
+        Assert.Equal(7, HeaderReads(host));
     }
 
     [Fact]

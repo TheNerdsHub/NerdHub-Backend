@@ -48,7 +48,8 @@ public sealed record PlatformEntry(string Id, string Name)
 }
 
 public sealed record PlatformDocument([property: BsonId] string Id, long Revision, PlatformEntry[] Entries,
-    PlatformEntry[]? Previous = null, bool Collected = false, bool AvailabilityConfigured = false);
+    PlatformEntry[]? Previous = null, bool Collected = false, bool AvailabilityConfigured = false,
+    bool ProfileFieldsConfigured = false);
 
 // Import observations live separately from editable aliases. Re-scanning a file can never recreate an alias.
 public sealed record PlatformObservation([property: BsonId] string Id, string Role, string Label,

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using NerdHub.Authentication;
@@ -92,10 +93,43 @@ namespace NerdHub.Controllers
         public Task<ActionResult<QuotePage>> GetPage([FromQuery] QuoteQuery query, CancellationToken cancellationToken) =>
             PageOfQuotes(query, false, cancellationToken);
 
-        [Authorize(Policy = Access.Admin)]
+        [Authorize(Policy = Access.Member)]
         [HttpGet("archived/page")]
         public Task<ActionResult<QuotePage>> GetArchivedPage([FromQuery] QuoteQuery query, CancellationToken cancellationToken) =>
             PageOfQuotes(query, true, cancellationToken);
+
+        [Authorize(Policy = Access.Member)]
+        [HttpGet("library")]
+        [ProducesResponseType<QuoteLibrary>(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status304NotModified)]
+        public Task<ActionResult<QuoteLibrary>> GetLibrary([FromQuery] QuoteQuery query, CancellationToken token) =>
+            Library(query, false, token);
+
+        [Authorize(Policy = Access.Member)]
+        [HttpGet("archived/library")]
+        [ProducesResponseType<QuoteLibrary>(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status304NotModified)]
+        public Task<ActionResult<QuoteLibrary>> GetArchivedLibrary([FromQuery] QuoteQuery query, CancellationToken token) =>
+            Library(query, true, token);
+
+        private async Task<ActionResult<QuoteLibrary>> Library(QuoteQuery query, bool archived, CancellationToken token)
+        {
+            if (ResolveQuery(query, out var guild) is { } invalid) return invalid;
+            if (query.GroupBy == null || query.Sort == QuoteQuery.SortByQuoteCount) query.GroupBy = "quotedPersons";
+            var names = await _names.Load(token);
+            var scope = Visible(guild, archived);
+            var filter = ApplyFilters(scope, query, names);
+            var quotes = await _quotes.Find(filter).SortBy(q => q.Id)
+                .Project<Quote>(Builders<Quote>.Projection.Exclude(q => q.SpeakerHistory)).ToListAsync(token);
+            var total = ReferenceEquals(filter, scope) ? quotes.Count : await _quotes.CountDocumentsAsync(scope, cancellationToken: token);
+            var library = QuoteGrouping.Library(quotes, query, names, total);
+
+            // Recheck permissions and the actual visible data before returning 304. An
+            // edit on a different replica need not advance this process's revision.
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(library, JsonSerializerOptions.Web);
+            var tag = new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{Convert.ToHexString(SHA256.HashData(bytes))}\"", isWeak: true);
+            return File(bytes, "application/json", lastModified: null, entityTag: tag);
+        }
 
         private ActionResult? ResolveQuery(QuoteQuery query, out string? guild)
         {
@@ -230,7 +264,7 @@ namespace NerdHub.Controllers
         public Task<IActionResult> GetFilters([FromQuery] string? guildId, CancellationToken cancellationToken) =>
             QuoteFilters(guildId, false, cancellationToken);
 
-        [Authorize(Policy = Access.Admin)]
+        [Authorize(Policy = Access.Member)]
         [HttpGet("archived/filters")]
         public Task<IActionResult> GetArchivedFilters([FromQuery] string? guildId, CancellationToken cancellationToken) =>
             QuoteFilters(guildId, true, cancellationToken);

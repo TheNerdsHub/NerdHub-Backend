@@ -148,9 +148,11 @@ public sealed class EndpointContractTests : IDisposable
         { "GET", "/api/Games/providers", "admin", 200, null },
         { "GET", "/api/Quotes", "admin-bot", 200, null },
         { "GET", "/api/Quotes/page", "member-bot", 200, null },
+        { "GET", "/api/Quotes/library", "session", 200, null },
         { "GET", "/api/Quotes/filters", "member-bot", 200, null },
-        { "GET", "/api/Quotes/archived/page", "admin", 200, null },
-        { "GET", "/api/Quotes/archived/filters", "admin", 200, null },
+        { "GET", "/api/Quotes/archived/page", "session", 200, null },
+        { "GET", "/api/Quotes/archived/library", "session", 200, null },
+        { "GET", "/api/Quotes/archived/filters", "session", 200, null },
         { "GET", "/api/Quotes/selection", "admin", 400, null },
         { "GET", "/api/Quotes/selection/visible", "admin", 200, null },
         { "POST", "/api/Quotes/selection/speakers", "admin", 400, """{"ids":[],"archived":false}""" },
@@ -242,6 +244,11 @@ public sealed class EndpointContractTests : IDisposable
         Assert.Equal(201, (int)capture.StatusCode);
         using var denied = await Send(bot, "POST", "/api/Games/add-or-update-user-mapping", "{}");
         Assert.Equal(401, (int)denied.StatusCode);
+        foreach (var endpoint in new[] { "page", "library", "filters" })
+        {
+            using var archive = await bot.GetAsync($"/api/Quotes/archived/{endpoint}?guildId=71");
+            Assert.Equal(HttpStatusCode.Unauthorized, archive.StatusCode);
+        }
     }
 
     [Fact]

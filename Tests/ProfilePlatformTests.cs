@@ -14,6 +14,8 @@ public class ProfilePlatformTests
     [InlineData("epic", "🌟.player.2")]
     [InlineData("meta", "some_player")]
     [InlineData("battlenet", "Name#0003")]
+    [InlineData("riot", "Player One#NA1")]
+    [InlineData("ubisoft", "Some.Player-3")]
     public async Task OptionalHandlesAndUrlsRoundTripWithoutChangingIdentity(string key, string code)
     {
         using var host = new EndpointHost();

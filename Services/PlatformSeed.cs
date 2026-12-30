@@ -5,6 +5,11 @@ namespace NerdHub.Services;
 /// <summary>Install and one-time upgrade defaults. Live lookups always use the saved registry.</summary>
 internal static class PlatformSeed
 {
+    private static PlatformEntry Riot() => new("riot", "Riot")
+    {
+        ShowOnProfile = true, Hint = "Riot ID (Name#Tag)", Order = 8
+    };
+
     internal static PlatformEntry[] Create()
     {
         const string pc = "First-Party PC";
@@ -32,11 +37,12 @@ internal static class PlatformSeed
             },
             Store("itch", "itch.io", 4, pc, ["itch.io"], ["itch"]),
             Store("ea", "EA app", 5, pc, [], []),
-            Store("ubisoft", "Ubisoft Connect", 6, pc, [], []),
+            Store("ubisoft", "Ubisoft Connect", 6, pc, [], []) with { ShowOnProfile = true },
             new("battlenet", "Battle.net")
             {
                 Source = true, ShowOnProfile = true, Hint = "BattleTag including the # suffix", Order = 7
             },
+            Riot(),
             new("windows", "Windows")
             {
                 Platform = true, System = true, CardLabel = "PC", Order = 10,
@@ -94,18 +100,36 @@ internal static class PlatformSeed
         ]);
     }
 
-    // Only fill the new display settings and previously unclaimed provider spellings.
-    // Never restore a legacy alias, replace an administrator's rule or recreate a removed store.
-    internal static PlatformDocument? Upgrade(PlatformDocument saved)
+    // Apply each set of defaults once to both the active registry and its undo snapshot.
+    internal static PlatformDocument? Upgrade(PlatformDocument saved, bool hasUbisoftHandles = false)
     {
-        if (saved.AvailabilityConfigured) return null;
-        var entries = WithAvailability(saved.Entries);
-        var previous = saved.Previous == null ? null : WithAvailability(saved.Previous);
+        if (saved.AvailabilityConfigured && saved.ProfileFieldsConfigured) return null;
+
+        // A service added, removed or enabled by an admin in either revision is already configured.
+        var history = saved.Entries.Concat(saved.Previous ?? []);
+        var addRiot = !history.Any(e => e.Id == "riot" || PlatformMap.Key(e.ProfileLabel ?? e.Name) is "riot" or "riotgames");
+        var enableUbisoft = !hasUbisoftHandles && !history.Any(e => e.ShowOnProfile &&
+            (e.Id == "ubisoft" || PlatformMap.Key(e.ProfileLabel ?? e.Name) == "ubisoftconnect"));
+
+        PlatformEntry[] Configure(PlatformEntry[] entries)
+        {
+            if (!saved.AvailabilityConfigured) entries = WithAvailability(entries);
+            if (saved.ProfileFieldsConfigured || !entries.Any(e => e.HasRole("profile"))) return entries;
+
+            if (enableUbisoft)
+                entries = entries.Select(e => e is { Id: "ubisoft", Store: true, Retired: false }
+                    ? e with { ShowOnProfile = true } : e).ToArray();
+            if (addRiot && entries.Length < 1000) entries = [.. entries, Riot()];
+            return entries;
+        }
+        var entries = Configure(saved.Entries);
+        var previous = saved.Previous == null ? null : Configure(saved.Previous);
         if (entries.SequenceEqual(saved.Entries) && (previous == null || previous.SequenceEqual(saved.Previous!)))
             return null;
         return saved with
         {
-            Revision = checked(saved.Revision + 1), Entries = entries, Previous = previous, AvailabilityConfigured = true
+            Revision = checked(saved.Revision + 1), Entries = entries, Previous = previous,
+            AvailabilityConfigured = true, ProfileFieldsConfigured = true
         };
     }
 

@@ -139,7 +139,7 @@ Keep the existing [daily command][daily] and the server’s own quote. Give it t
 
 **Behavior change · Frontend and Docker · Coordinate with 06 and 07**
 
-**Implemented.** Kanban appends at either edge and restores the active column and its vertical position. Table keeps page controls. The browser suite covers split columns, retries, canceled loads, collapsed boards, conversations and Back in both archives.
+**Updated 30 December 2026.** The [quote library](../README.md#quote-library) now loads the full matching set in one compressed response for Grid, Kanban and Table. The original paging requirements below have been superseded. Back restores the opened quote and board position. Collapsed groups keep their data and counts, and a shared conversation is sent once.
 
 [Archive.svelte][archive] gives Grid infinite loading and sends Kanban and Table through the pager. [The browser test][quote-tests] explicitly expects this. The board scrolls **horizontally** while each column scrolls **vertically**. The [API groups results](../Services/QuoteGrouping.cs) before returning batches of 48 placements, so a batch can end halfway through a column.
 
@@ -151,7 +151,7 @@ Keep the existing [daily command][daily] and the server’s own quote. Give it t
 
 **Feature · Frontend · Build on 07**
 
-**Implemented.** The default applies across the filtered result and exceptions apply per group. The quote selection still spans the entire matching set. Changing the search or filters starts a fresh expanded view.
+**Updated 30 December 2026.** The default applies across the filtered result and exceptions apply per group. **Select All Visible** replaces the selection with unique quotes from expanded groups. Changing the search or filters starts a fresh expanded view.
 
 Add **Collapse All** and **Expand All** once in the shared quote toolbar for Grid, Table and Kanban. Proposed scope is the entire filtered result, including groups loaded later.
 

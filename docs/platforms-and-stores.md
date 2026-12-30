@@ -38,6 +38,14 @@ storefront groups stay in place. The `availabilityConfigured` marker keeps
 later restarts from reapplying defaults after an administrator clears a
 group, removes a mapping or chooses text only.
 
+The profile update adds Riot as a profile-only service and enables the
+existing Ubisoft Connect store on profiles. It applies once to the active
+registry and its undo snapshot. It skips registries with no active profile
+fields, leaves removed or retired stores alone and respects existing Riot
+entries. If Ubisoft was disabled after members saved handles, it stays
+disabled. Review **Show on Profile** before enabling it again. Members'
+saved handles and sharing choices stay in place.
+
 ## Group platforms on game cards
 
 1. Open **Admin → Platforms & Stores**, then edit a store or platform.

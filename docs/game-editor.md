@@ -2,7 +2,9 @@
 
 Open the game, choose **Edit Game**, then check **Edition to Edit**. The record line gives the exact document ID, current revision and provider when known. The main entry supplies the combined title and card. A merged sibling retains its own metadata, links, artwork, copies and Party Play settings. Opening a sibling starts on that record. Switching editions asks before discarding a draft.
 
-**Collapse All** and **Expand All** fold or reveal every section. The draft, selected images, edition and save controls stay in place. Each heading also works independently.
+The editor opens on **Basic Information**. Select a heading to change that section, or use **Collapse All** and **Expand All** to fold or reveal every section. The draft, selected images and edition stay in place. **Save Changes** and **Cancel** sit at the bottom, after **Provider Match** and **Related Settings**. Saving an invalid field opens its section for correction.
+
+Open **Related Settings** for **Edit Party Play**, **Platforms & Stores** and the game management tools. Use **Admin → Maintenance** for game metadata refreshes.
 
 ## Saving and restoring
 

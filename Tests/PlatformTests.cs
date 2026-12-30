@@ -73,8 +73,10 @@ public class PlatformTests
             Assert.Equal(group[0], map.Label("  " + group[^1].Replace(" ", "-").ToUpperInvariant() + " "));
         }
         Assert.Equal(40, groups.Sum(group => group.Length));
-        Assert.Equal(["battlenet", "discord", "epic", "gog", "meta", "nintendo", "playstation", "plex", "steam", "xbox"],
+        Assert.Equal(["battlenet", "discord", "epic", "gog", "meta", "nintendo", "playstation", "plex", "riot", "steam", "ubisoft", "xbox"],
             map.Entries.Where(e => e.ShowOnProfile).Select(e => e.Id).Order());
+        Assert.Null(map.Resolve("Riot"));
+        Assert.Equal("ubisoft", map.Resolve("Ubisoft Connect", "store")?.Id);
         Assert.Null(map.Resolve("Discord"));
         Assert.Null(map.Resolve("Plex"));
         Assert.Equal("PC", map.Resolve("PC (Windows)", "platform")?.CardLabel);
@@ -83,6 +85,46 @@ public class PlatformTests
         Assert.Equal("microsoft", map.Resolve("Xbox", "store", "PC (Windows)")?.Id);
         Assert.Equal("xbox", map.Resolve("Microsoft", "store", "Xbox One")?.Id);
         Assert.NotEqual(map.Id("PS4"), map.Id("PS5"));
+    }
+
+    [Fact]
+    public void ProfileUpgradeIsIndependentOfAvailabilityAndRespectsLaterAdminChanges()
+    {
+        MongoMapping.Register();
+        var steam = new PlatformEntry("steam", "Steam") { ShowOnProfile = true };
+        var ubisoft = new PlatformEntry("ubisoft", "Ubisoft Connect")
+            { Store = true, Group = "Custom", Hint = "Nickname", Aliases = ["Uplay"] };
+        var old = new PlatformDocument("registry", 7, [steam, ubisoft], [steam], true, true).ToBsonDocument();
+        old.Remove("profileFieldsConfigured");
+        var saved = BsonSerializer.Deserialize<PlatformDocument>(old);
+        var upgraded = PlatformSeed.Upgrade(saved)!;
+        Assert.Equal(8, upgraded.Revision);
+        Assert.True(upgraded.ProfileFieldsConfigured);
+        var map = new PlatformMap(upgraded.Entries);
+        Assert.True(map.ById("riot")!.HasRole("profile"));
+        Assert.Equal(saved.Entries[1] with { ShowOnProfile = true }, map.Resolve("Uplay", "store"));
+        Assert.Null(map.ById("steam")!.Icon);
+        Assert.Contains(upgraded.Previous!, e => e.Id == "riot" && e.ShowOnProfile);
+        Assert.DoesNotContain(upgraded.Previous!, e => e.Id == "ubisoft");
+        Assert.Null(PlatformSeed.Upgrade(upgraded with { Entries = saved.Entries }));
+        var disabled = PlatformSeed.Upgrade(saved, hasUbisoftHandles: true)!;
+        Assert.False(disabled.Entries.Single(e => e.Id == "ubisoft").ShowOnProfile);
+    }
+
+    [Fact]
+    public void ProfileUpgradeLeavesCustomServicesAndRetiredOrDisabledProfilesAlone()
+    {
+        var service = new PlatformEntry("social", "Friends") { ShowOnProfile = true };
+        var ubisoft = new PlatformEntry("ubisoft", "Ubisoft Connect") { Store = true, Group = "PC", Retired = true };
+        var saved = new PlatformDocument("registry", 7, [service, ubisoft, new("riot", "Custom")], AvailabilityConfigured: true);
+        Assert.Null(PlatformSeed.Upgrade(saved));
+        Assert.Null(PlatformSeed.Upgrade(saved with { Entries = [service, new("custom", "Riot Games")] }));
+        Assert.Null(PlatformSeed.Upgrade(saved with { Entries = [service with { ShowOnProfile = false }] }));
+        Assert.Null(PlatformSeed.Upgrade(saved with
+        {
+            Entries = [service, ubisoft with { Retired = false }],
+            Previous = [service, ubisoft with { Retired = false, ShowOnProfile = true }, new("riot", "Custom")]
+        }));
     }
 
     [Fact]

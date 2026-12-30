@@ -37,14 +37,15 @@ public sealed class PlatformRegistry(IMongoClient mongo, CatalogChanges changes,
         {
             // Only the absence of the entire document denotes an unmigrated installation.
             // An empty entries array, missing alias or database error must never seed defaults.
-            document = new PlatformDocument(Key, 1, PlatformSeed.Create(), AvailabilityConfigured: true);
+            document = new PlatformDocument(Key, 1, PlatformSeed.Create(), AvailabilityConfigured: true,
+                ProfileFieldsConfigured: true);
             try { await Documents.InsertOneAsync(document, cancellationToken: token); }
             catch (MongoWriteException error) when (error.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
                 document = await Read(token);
             }
         }
-        while (PlatformSeed.Upgrade(document) is { } upgraded)
+        while (await Upgrade(document, token) is { } upgraded)
         {
             // A second API replica may already have installed the new defaults or accepted an admin save.
             var revision = document.Revision;
@@ -67,6 +68,16 @@ public sealed class PlatformRegistry(IMongoClient mongo, CatalogChanges changes,
         await base.StartAsync(token);
     }
 
+    private async Task<PlatformDocument?> Upgrade(PlatformDocument document, CancellationToken token)
+    {
+        // A site could have enabled Ubisoft manually, then disabled it. Never republish those handles.
+        var hasUbisoftHandles = !document.ProfileFieldsConfigured &&
+            document.Entries.Any(e => e is { Id: "ubisoft", Store: true, Retired: false, ShowOnProfile: false }) &&
+            await mongo.GetDatabase("NH-Games").GetCollection<MemberProfile>("memberProfiles")
+                .Find(Builders<MemberProfile>.Filter.Exists("platforms.ubisoft")).AnyAsync(token);
+        return PlatformSeed.Upgrade(document, hasUbisoftHandles);
+    }
+
     private Task<PlatformDocument?> Find(CancellationToken token) =>
         Documents.Find(d => d.Id == Key).FirstOrDefaultAsync(token)!;
 
@@ -80,7 +91,7 @@ public sealed class PlatformRegistry(IMongoClient mongo, CatalogChanges changes,
     internal async Task<bool> Save(PlatformDocument previous, PlatformMap proposed, CancellationToken token)
     {
         var next = new PlatformDocument(Key, checked(previous.Revision + 1), proposed.Entries, previous.Entries,
-            Collected: true, AvailabilityConfigured: true);
+            Collected: true, AvailabilityConfigured: true, ProfileFieldsConfigured: true);
         var result = await Documents.ReplaceOneAsync(d => d.Id == Key && d.Revision == previous.Revision, next,
             cancellationToken: token);
         if (result.MatchedCount != 1) return false;

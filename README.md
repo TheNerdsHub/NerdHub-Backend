@@ -201,7 +201,7 @@ The unified app image builds from this checkout and NerdHub-Frontend through the
 alongside the API. The published static asset manifest supplies compressed scripts and
 styles. Only the SvelteKit paths under `/_app/immutable` get a year of immutable caching.
 The server supplies `/config.js` at runtime. Production Compose defaults to `latest` for the app and bot.
-The browser uses `/api/catalog`, `/api/catalog/owners` and `/api/Quotes/page`.
+The browser uses `/api/catalog`, `/api/catalog/owners` and `/api/Quotes/library`. Individual quote links use `/api/Quotes/page`.
 The paged endpoints return `total` for matching entries and `unfilteredTotal` for the
 same collection before search and filters. Both count merged titles once or respect the
 requested quote archive. Use `includeTotal=false` on subsequent pages to skip both counts.
@@ -308,6 +308,22 @@ before using cached artwork. Grant **Attach Files** to enable the image.
 
 ### Quote library
 
+The browser fetches every matching quote with `GET /api/Quotes/library`. The response
+contains one `items` entry per quote, ordered `groups` with a label and zero-based
+`indexes` into that array, and `unfilteredTotal`. The default grouping is by person.
+The library omits Discord user IDs and edit history. A multi-person conversation
+can appear in several groups without sending its text more than once.
+
+The tab keeps its most recent library in memory and rechecks it with
+`If-None-Match` on return or focus. After checking access and the current visible
+results, the API can reply with HTTP 304. The tab clears the copy when the
+session changes. Keep shared proxy caching disabled for these `no-store` responses.
+
+Signed-in members can also read `/api/Quotes/archived/library`,
+`/api/Quotes/archived/page` and `/api/Quotes/archived/filters`. With sign-in disabled
+these views are available to all browsers. Discord bot credentials cannot read
+the archive or use the browser library routes.
+
 `GET /api/Quotes/page` accepts `groupBy=quotedPersons`, `submitter` or `channel`.
 The API groups the matches before taking a 48-card window. Each card includes
 `group.label` and `group.total`. Conversations appear under each participating speaker.
@@ -324,14 +340,13 @@ content and bulk selections still use live visibility checks. Other instances
 and direct database writes cannot invalidate in-process caches immediately.
 
 The following routes use the existing admin policy. With OIDC disabled, every browser
-has admin access. Enable OIDC to keep the archive private from ordinary site visitors.
+has admin access. Enable OIDC to restrict quote editing to administrators.
 Discord bot credentials cannot access these routes.
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/Quotes/archived/page` and `/api/Quotes/archived/filters` | Browse archived quotes and the corresponding filters. |
 | `GET /api/Quotes/selection?person=Parker&archived=false` | Select matching IDs across all pages, including merged names. |
-| `GET /api/Quotes/selection/visible?submitters=Parker&archived=false` | Return one ID for each quote matching the page filters across all pages, before grouping. Set `archived=true` to select only archived matches. |
+| `GET /api/Quotes/selection/visible?submitters=Parker&archived=false` | Return one ID for each filtered quote before grouping. The browser checks this list for changes and selects the unique quotes in expanded groups. Set `archived=true` for the archive. |
 | `PUT /api/Quotes/archive` | Send `{"ids":["..."],"archived":true}` to archive or `false` to restore. The response includes the number changed. |
 | `GET /api/Quotes/speakers` | Show speaker counts across active and archived quotes, current alias rules and a revision. |
 | `PUT /api/Quotes/speakers` | Send `{"source":"Alex","target":"Alexander","revision":0}` with the current revision. Set `target` to `null` to undo an existing merge. A stale revision returns HTTP 409. |
